@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { recommend, type UserAccess } from './recommend.ts';
+
+const antoine: UserAccess = { subscriptions: ['anthropic', 'google'], apiKeys: [], monthlyBudgetUsd: 0 };
+
+test('code : Claude Opus par le connecteur', () => {
+  const [first] = recommend({ kind: 'code' }, antoine);
+  assert.equal(first.model.id, 'claude-opus-5-5');
+  assert.equal(first.route.channel, 'subscription_mcp');
+  assert.equal(first.reason, 'Excellent en code, par ton abonnement, via le connecteur.');
+});
+
+test('recherche : Gemini (recherche Google intégrée) devant Claude', () => {
+  const [first] = recommend({ kind: 'research' }, antoine);
+  assert.equal(first.model.id, 'gemini-4-hydrogen');
+  assert.equal(first.route.channel, 'manual');
+});
+
+test('image : jamais un modèle sans génération d’images', () => {
+  const list = recommend({ kind: 'image' }, antoine);
+  assert.ok(list.length > 0);
+  assert.ok(list.every((r) => r.model.strengths.image > 0));
+  assert.equal(list[0].model.id, 'gemini-4-hydrogen');
+});
+
+test('budget à 0 € : aucun accès payant, Fable écarté', () => {
+  const list = recommend({ kind: 'code' }, { ...antoine, apiKeys: ['anthropic'] });
+  assert.ok(list.every((r) => r.route.cost !== 'paid'));
+  assert.ok(!list.some((r) => r.model.id === 'claude-fable-5-2'));
+});
+
+test('avec un budget et une clé, Fable devient possible', () => {
+  const list = recommend({ kind: 'code' }, { ...antoine, apiKeys: ['anthropic'], monthlyBudgetUsd: 20 });
+  assert.ok(list.some((r) => r.model.id === 'claude-fable-5-2' && r.route.cost === 'paid'));
+});
+
+test('données sensibles : pas d’accès gratuit qui entraîne sur les données', () => {
+  const list = recommend({ kind: 'translation', sensitive: true }, { ...antoine, apiKeys: ['google'] });
+  assert.ok(list.every((r) => !r.route.trainsOnData));
+  assert.ok(!list.some((r) => r.model.id === 'mistral-le-chat'));
+});
+
+test('gros contexte : l’API Gemini gratuite passe devant l’app limitée à 128k', () => {
+  const list = recommend({ kind: 'document_analysis', contextK: 500 }, { ...antoine, apiKeys: ['google'] });
+  assert.ok(list.length > 0);
+  assert.ok(list.every((r) => r.route.contextK >= 500));
+  assert.equal(list[0].model.provider, 'google');
+});
+
+test('les avis 👎 répétés font descendre un modèle', () => {
+  const before = recommend({ kind: 'writing' }, antoine);
+  assert.equal(before[0].model.id, 'claude-opus-5-5');
+  const after = recommend(
+    { kind: 'writing', feedback: { 'claude-opus-5-5': { up: 0, down: 6 } } },
+    antoine,
+  );
+  assert.notEqual(after[0].model.id, 'claude-opus-5-5');
+  assert.match(after.find((r) => r.model.id === 'claude-opus-5-5')!.reason, /mitigés/);
+});
+
+test('sans aucun abonnement ni clé : seule l’app gratuite reste', () => {
+  const list = recommend({ kind: 'writing' }, { subscriptions: [], apiKeys: [], monthlyBudgetUsd: 0 });
+  assert.deepEqual(
+    list.map((r) => r.model.id),
+    ['mistral-le-chat'],
+  );
+});

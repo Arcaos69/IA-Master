@@ -1,19 +1,32 @@
-import { StyleSheet, View } from 'react-native';
+import { LABELS, type AiProvider } from '@ia-master/core';
+import { useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Spacing } from '@/constants/theme';
+import { Chip } from '@/components/ui/chip';
+import { TextField } from '@/components/ui/text-field';
+import { Accent, Spacing } from '@/constants/theme';
+import { useAsync } from '@/hooks/use-async';
 import { useAuth } from '@/lib/auth';
+import { addSubscription, deleteAccount, listAccounts } from '@/lib/data';
 import { supabase } from '@/lib/supabase';
 
 const MCP_URL = `${process.env.EXPO_PUBLIC_SUPABASE_URL ?? ''}/functions/v1/mcp`;
+
+const SUBSCRIPTION_PRESETS: { provider: AiProvider; label: string }[] = [
+  { provider: 'anthropic', label: 'Claude Pro' },
+  { provider: 'google', label: 'Google AI Plus' },
+];
 
 export default function ReglagesScreen() {
   const { session } = useAuth();
   return (
     <Screen title="Réglages">
+      <Subscriptions />
+
       <ThemedView type="backgroundElement" style={styles.card}>
         <ThemedText type="smallBold">Connecteur pour Claude et Gemini</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
@@ -36,7 +49,76 @@ export default function ReglagesScreen() {
   );
 }
 
+/** Abonnements déclarés : servent à la recommandation. Aucun identifiant n'est demandé. */
+function Subscriptions() {
+  const accounts = useAsync(listAccounts);
+  const [provider, setProvider] = useState<AiProvider>('anthropic');
+  const [label, setLabel] = useState('Claude Pro');
+  const [error, setError] = useState<string | null>(null);
+
+  async function act(action: () => Promise<void>) {
+    setError(null);
+    try {
+      await action();
+      await accounts.reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const subscriptions = accounts.data?.filter((a) => a.kind === 'subscription') ?? [];
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Mes abonnements</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        IA Master s’en sert pour te conseiller la bonne IA. Aucun mot de passe n’est demandé : tu restes connecté dans
+        les apps officielles.
+      </ThemedText>
+
+      {subscriptions.map((a) => (
+        <View key={a.id} style={styles.line}>
+          <ThemedText style={styles.grow}>
+            {a.label} <ThemedText type="small" themeColor="textSecondary">· {LABELS.provider[a.provider]}</ThemedText>
+          </ThemedText>
+          <Pressable role="button" aria-label={`Retirer ${a.label}`} hitSlop={8} onPress={() => act(() => deleteAccount(a.id))}>
+            <ThemedText type="small" style={styles.danger}>
+              Retirer
+            </ThemedText>
+          </Pressable>
+        </View>
+      ))}
+
+      <View style={styles.row}>
+        {SUBSCRIPTION_PRESETS.map((p) => (
+          <Chip
+            key={p.provider}
+            label={p.label}
+            selected={provider === p.provider}
+            onPress={() => {
+              setProvider(p.provider);
+              setLabel(p.label);
+            }}
+          />
+        ))}
+      </View>
+      <View style={styles.addLine}>
+        <View style={styles.grow}>
+          <TextField label="Nom affiché" value={label} onChangeText={setLabel} maxLength={80} />
+        </View>
+        <Button label="Ajouter" onPress={() => act(() => addSubscription(provider, label.trim()))} disabled={!label.trim()} />
+      </View>
+      {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
+    </ThemedView>
+  );
+}
+
 const styles = StyleSheet.create({
   card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
   account: { alignItems: 'flex-start', gap: Spacing.one },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  line: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minHeight: 32 },
+  addLine: { flexDirection: 'row', alignItems: 'flex-end', gap: Spacing.two },
+  grow: { flex: 1 },
+  danger: { color: Accent.danger },
 });

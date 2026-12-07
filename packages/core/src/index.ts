@@ -2,3 +2,5 @@
 export * from './domain.ts';
 export * from './database.ts';
 export * from './context.ts';
+export * from './models.ts';
+export * from './recommend.ts';

@@ -1,6 +1,13 @@
-import { buildTaskPrompt, LABELS, type AiProvider, type Run, type Task } from '@ia-master/core';
+import {
+  buildTaskPrompt,
+  LABELS,
+  type AiProvider,
+  type Recommendation,
+  type Run,
+  type Task,
+} from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Link, Stack, useLocalSearchParams } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -24,16 +31,25 @@ import {
   saveManualRun,
   updateTaskStatus,
 } from '@/lib/data';
+import { loadRecommendationContext, recommendFor } from '@/lib/recommendation';
 
 async function loadTaskBundle(taskId: string) {
   const task = await getTask(taskId);
-  const [project, tasks, notes, runs] = await Promise.all([
+  const [project, tasks, notes, runs, reco] = await Promise.all([
     getProject(task.project_id),
     listTasks(task.project_id),
     listNotes(task.project_id),
     listRuns(taskId),
+    loadRecommendationContext(),
   ]);
-  return { task, project, runs, prompt: buildTaskPrompt({ project, tasks, notes, task }) };
+  return {
+    task,
+    project,
+    runs,
+    prompt: buildTaskPrompt({ project, tasks, notes, task }),
+    recommendations: recommendFor(reco, task.kind),
+    hasAccounts: reco.hasAccounts,
+  };
 }
 
 export default function TacheScreen() {
@@ -54,12 +70,63 @@ export default function TacheScreen() {
           </ThemedText>
           {data.task.description ? <ThemedText>{data.task.description}</ThemedText> : null}
 
+          <RecommendationCard recommendations={data.recommendations} hasAccounts={data.hasAccounts} />
           <Gateway prompt={data.prompt} />
-          <PasteResult task={data.task} prompt={data.prompt} onSaved={bundle.reload} />
+          <PasteResult
+            key={data.recommendations[0]?.model.id}
+            task={data.task}
+            prompt={data.prompt}
+            suggested={data.recommendations.find((r) => r.route.channel === 'manual')}
+            onSaved={bundle.reload}
+          />
           <Results task={data.task} runs={data.runs} onChange={bundle.reload} />
         </>
       )}
     </Screen>
+  );
+}
+
+const ROUTE_HINT: Record<string, string> = {
+  subscription_mcp: 'Dans Claude.ai ou Claude Code, demande : « prends la prochaine tâche dans IA Master ».',
+  manual: 'Copie la consigne ci-dessous et colle-la dans l’app officielle.',
+  api: 'Lancement direct depuis IA Master : arrive avec les clés API.',
+};
+
+function RecommendationCard({
+  recommendations,
+  hasAccounts,
+}: {
+  recommendations: Recommendation[];
+  hasAccounts: boolean;
+}) {
+  const [first, ...others] = recommendations;
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">IA conseillée</ThemedText>
+      {first ? (
+        <>
+          <ThemedText type="subtitle" style={styles.recoTitle}>
+            {first.model.label}
+          </ThemedText>
+          <ThemedText>{first.reason}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            {ROUTE_HINT[first.route.channel]}
+          </ThemedText>
+          {others.length > 0 && (
+            <ThemedText type="small" themeColor="textSecondary">
+              Sinon : {others.slice(0, 2).map((r) => r.model.label).join(', ')}.
+            </ThemedText>
+          )}
+        </>
+      ) : (
+        <ThemedText themeColor="textSecondary">Aucune IA disponible pour ce type de tâche.</ThemedText>
+      )}
+      {!hasAccounts && (
+        <Link href="/reglages">
+          <ThemedText type="linkPrimary">Déclare tes abonnements dans Réglages pour des conseils sur mesure →</ThemedText>
+        </Link>
+      )}
+    </ThemedView>
   );
 }
 
@@ -95,9 +162,19 @@ function Gateway({ prompt }: { prompt: string }) {
   );
 }
 
-function PasteResult({ task, prompt, onSaved }: { task: Task; prompt: string; onSaved: () => void }) {
-  const [provider, setProvider] = useState<AiProvider>('google');
-  const [model, setModel] = useState('gemini');
+function PasteResult({
+  task,
+  prompt,
+  suggested,
+  onSaved,
+}: {
+  task: Task;
+  prompt: string;
+  suggested?: Recommendation;
+  onSaved: () => void;
+}) {
+  const [provider, setProvider] = useState<AiProvider>(suggested?.model.provider ?? 'google');
+  const [model, setModel] = useState(suggested?.model.id ?? 'gemini');
   const [output, setOutput] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -206,5 +283,6 @@ const styles = StyleSheet.create({
   actionsStart: { flexDirection: 'row' },
   spacer: { flex: 1 },
   tall: { minHeight: 160, paddingTop: Spacing.two, textAlignVertical: 'top' },
+  recoTitle: { fontSize: 24, lineHeight: 32 },
   error: { color: Accent.danger },
 });

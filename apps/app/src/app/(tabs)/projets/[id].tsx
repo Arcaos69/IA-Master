@@ -1,4 +1,5 @@
 import {
+  findModel,
   LABELS,
   TASK_KINDS,
   TASK_STATUSES,
@@ -18,6 +19,7 @@ import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
 import { Accent, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { loadRecommendationContext, recommendFor } from '@/lib/recommendation';
 import {
   createTask,
   deleteTask,
@@ -32,6 +34,7 @@ export default function ProjetScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const project = useAsync(useCallback(() => getProject(id), [id]));
   const tasks = useAsync(useCallback(() => listTasks(id), [id]));
+  const reco = useAsync(loadRecommendationContext);
   const [error, setError] = useState<string | null>(null);
 
   async function run(action: () => Promise<void>) {
@@ -54,7 +57,14 @@ export default function ProjetScreen() {
 
       {project.data && <ProjectHeader project={project.data} onSaved={project.reload} />}
 
-      <NewTaskForm onSubmit={(title, kind) => run(() => createTask({ projectId: id, title, kind }).then(() => {}))} />
+      <NewTaskForm
+        onSubmit={(title, kind) =>
+          run(async () => {
+            const best = reco.data ? recommendFor(reco.data, kind)[0] : undefined;
+            await createTask({ projectId: id, title, kind, recommendedModelId: best?.model.id ?? null });
+          })
+        }
+      />
 
       {tasks.data?.length === 0 && (
         <ThemedText type="small" themeColor="textSecondary">
@@ -185,7 +195,8 @@ function TaskRow({ task, onAdvance, onDelete }: { task: Task; onAdvance: () => v
         <Pressable style={({ pressed }) => [styles.taskText, pressed && { opacity: 0.6 }]}>
           <ThemedText style={done && styles.done}>{task.title}</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            {LABELS.taskKind[task.kind]} · ouvrir
+            {LABELS.taskKind[task.kind]}
+            {findModel(task.recommended_model_id) ? ` · conseillé : ${findModel(task.recommended_model_id)!.label}` : ''}
           </ThemedText>
         </Pressable>
       </Link>
