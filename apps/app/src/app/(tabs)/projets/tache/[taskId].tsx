@@ -1,5 +1,6 @@
 import {
   buildTaskPrompt,
+  recommend,
   LABELS,
   type AiProvider,
   type Recommendation,
@@ -28,6 +29,7 @@ import {
   listRuns,
   listTasks,
   rateRun,
+  runTaskViaApi,
   saveManualRun,
   updateTaskStatus,
 } from '@/lib/data';
@@ -48,6 +50,7 @@ async function loadTaskBundle(taskId: string) {
     runs,
     prompt: buildTaskPrompt({ project, tasks, notes, task }),
     recommendations: recommendFor(reco, task.kind),
+    apiOptions: recommend({ kind: task.kind, channels: ['api'], feedback: reco.feedback[task.kind] }, reco.access),
     hasAccounts: reco.hasAccounts,
   };
 }
@@ -71,12 +74,15 @@ export default function TacheScreen() {
           {data.task.description ? <ThemedText>{data.task.description}</ThemedText> : null}
 
           <RecommendationCard recommendations={data.recommendations} hasAccounts={data.hasAccounts} />
+          {data.apiOptions.length > 0 && (
+            <LaunchViaApi task={data.task} options={data.apiOptions} onDone={bundle.reload} />
+          )}
           <Gateway prompt={data.prompt} />
           <PasteResult
             key={data.recommendations[0]?.model.id}
             task={data.task}
             prompt={data.prompt}
-            suggested={data.recommendations.find((r) => r.route.channel === 'manual')}
+            suggested={data.recommendations[0]}
             onSaved={bundle.reload}
           />
           <Results task={data.task} runs={data.runs} onChange={bundle.reload} />
@@ -89,7 +95,7 @@ export default function TacheScreen() {
 const ROUTE_HINT: Record<string, string> = {
   subscription_mcp: 'Dans Claude.ai ou Claude Code, demande : « prends la prochaine tâche dans IA Master ».',
   manual: 'Copie la consigne ci-dessous et colle-la dans l’app officielle.',
-  api: 'Lancement direct depuis IA Master : arrive avec les clés API.',
+  api: 'Utilise « Lancer directement » ci-dessous : la réponse arrive ici.',
 };
 
 function RecommendationCard({
@@ -126,6 +132,48 @@ function RecommendationCard({
           <ThemedText type="linkPrimary">Déclare tes abonnements dans Réglages pour des conseils sur mesure →</ThemedText>
         </Link>
       )}
+    </ThemedView>
+  );
+}
+
+/** Canal B : lancement direct par API, avec les clés enregistrées. */
+function LaunchViaApi({ task, options, onDone }: { task: Task; options: Recommendation[]; onDone: () => void }) {
+  const [running, setRunning] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+
+  async function launch(option: Recommendation) {
+    setRunning(option.model.id);
+    setMessage(null);
+    try {
+      const { cost_usd } = await runTaskViaApi(task.id, option.model.id);
+      setMessage({ error: false, text: cost_usd > 0 ? `Terminé. Coût estimé : ${cost_usd.toFixed(3)} $.` : 'Terminé.' });
+      onDone();
+    } catch (e) {
+      setMessage({ error: true, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRunning(null);
+    }
+  }
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Lancer directement</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        IA Master envoie la consigne avec ta clé API et enregistre la réponse. Cela peut prendre une minute.
+      </ThemedText>
+      <View style={styles.row}>
+        {options.slice(0, 3).map((o, i) => (
+          <Button
+            key={o.model.id}
+            variant={i === 0 ? 'primary' : 'secondary'}
+            label={`${o.model.label}${o.route.cost === 'paid' ? ' (payant)' : ' (gratuit)'}`}
+            onPress={() => launch(o)}
+            loading={running === o.model.id}
+            disabled={running !== null}
+          />
+        ))}
+      </View>
+      {message && <ThemedText style={message.error ? styles.error : undefined}>{message.text}</ThemedText>}
     </ThemedView>
   );
 }

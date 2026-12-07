@@ -1,48 +1,8 @@
 // Test des outils MCP de bout en bout (JSON-RPC), avec une base simulée en mémoire.
 // Lancer : deno test --allow-env supabase/functions/mcp/
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
-import type { SupabaseClient } from '@supabase/supabase-js';
-
+import { assert, fakeDb, type Row } from '../_shared/fake-db.ts';
 import { registerTools } from './tools.ts';
-
-type Row = Record<string, unknown>;
-
-function fakeDb(tables: Record<string, Row[]>) {
-  let seq = 0;
-  return {
-    from(table: string) {
-      let op: 'select' | 'insert' | 'update' = 'select';
-      let payload: Row = {};
-      let single = false;
-      let limit = Infinity;
-      const filters: ((r: Row) => boolean)[] = [];
-      const builder = {
-        select: () => builder,
-        insert: (p: Row) => ((op = 'insert'), (payload = p), builder),
-        update: (p: Row) => ((op = 'update'), (payload = p), builder),
-        eq: (k: string, v: unknown) => (filters.push((r) => r[k] === v), builder),
-        neq: (k: string, v: unknown) => (filters.push((r) => r[k] !== v), builder),
-        order: () => builder,
-        limit: (n: number) => ((limit = n), builder),
-        single: () => ((single = true), builder),
-        then(resolve: (v: { data: unknown; error: null }) => void) {
-          const rows = (tables[table] ??= []);
-          let out: Row[];
-          if (op === 'insert') {
-            const row = { id: `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`, created_at: new Date().toISOString(), ...(table === 'tasks' ? { status: 'todo', position: 0 } : {}), ...payload };
-            rows.push(row);
-            out = [row];
-          } else {
-            out = rows.filter((r) => filters.every((f) => f(r))).slice(0, limit);
-            if (op === 'update') out.forEach((r) => Object.assign(r, payload));
-          }
-          resolve({ data: single ? out[0] : out, error: null });
-        },
-      };
-      return builder;
-    },
-  } as unknown as SupabaseClient;
-}
 
 const P = '11111111-1111-4111-8111-111111111111';
 const T1 = '22222222-2222-4222-8222-222222222222';
@@ -78,10 +38,6 @@ async function call(tables: Record<string, Row[]>, name: string, args: Row = {})
   const json = raw.startsWith('{') ? JSON.parse(raw) : JSON.parse(raw.split('\n').find((l) => l.startsWith('data:'))!.slice(5));
   if (json.error) throw new Error(JSON.stringify(json.error));
   return json.result as { content: { text: string }[]; isError?: boolean };
-}
-
-function assert(cond: unknown, msg: string): asserts cond {
-  if (!cond) throw new Error(msg);
 }
 
 Deno.test('lister_projets compte les tâches ouvertes', async () => {

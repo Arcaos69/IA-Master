@@ -58,3 +58,9 @@ Aucune clé dans le dépôt : `.env*` est ignoré, sauf `.env.example` qui ne co
 ```bash
 cd supabase/functions/mcp && deno test --allow-env --allow-read .
 ```
+
+## Lancement par API (canal B)
+
+`supabase/functions/run-task` : l'app envoie `{ task_id, model_id }`, la fonction vérifie que le compte
+appartient à l'utilisateur (RLS), contrôle le budget mensuel pour les API payantes, déchiffre la clé côté
+serveur, appelle le modèle (SDK Anthropic pour Claude, Vercel AI SDK pour Gemini) et enregistre le résultat.

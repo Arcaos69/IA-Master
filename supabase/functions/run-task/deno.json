@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "@ia-master/core": "../../../packages/core/src/index.ts",
+    "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@1.17.0",
+    "@ai-sdk/google": "npm:@ai-sdk/google@4.0.133",
+    "@supabase/server": "npm:@supabase/server@1.10.0",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.120.0",
+    "ai": "npm:ai@7.1.1"
+  }
+}

@@ -11,7 +11,7 @@ import { TextField } from '@/components/ui/text-field';
 import { Accent, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useAuth } from '@/lib/auth';
-import { addSubscription, deleteAccount, listAccounts } from '@/lib/data';
+import { addApiKey, addSubscription, deleteAccount, listAccounts } from '@/lib/data';
 import { supabase } from '@/lib/supabase';
 
 const MCP_URL = `${process.env.EXPO_PUBLIC_SUPABASE_URL ?? ''}/functions/v1/mcp`;
@@ -26,6 +26,7 @@ export default function ReglagesScreen() {
   return (
     <Screen title="Réglages">
       <Subscriptions />
+      <ApiKeys />
 
       <ThemedView type="backgroundElement" style={styles.card}>
         <ThemedText type="smallBold">Connecteur pour Claude et Gemini</ThemedText>
@@ -107,6 +108,102 @@ function Subscriptions() {
           <TextField label="Nom affiché" value={label} onChangeText={setLabel} maxLength={80} />
         </View>
         <Button label="Ajouter" onPress={() => act(() => addSubscription(provider, label.trim()))} disabled={!label.trim()} />
+      </View>
+      {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
+    </ThemedView>
+  );
+}
+
+const API_PRESETS: { provider: AiProvider; label: string; hint: string }[] = [
+  { provider: 'google', label: 'Gemini (gratuit)', hint: 'Clé gratuite sur aistudio.google.com. Les données peuvent servir à entraîner les modèles.' },
+  { provider: 'anthropic', label: 'Claude (payant)', hint: 'Clé sur platform.claude.com, facturée à l’usage. Fixe un budget mensuel.' },
+];
+
+/** Clés API : saisies une fois, chiffrées côté serveur, jamais réaffichées. */
+function ApiKeys() {
+  const accounts = useAsync(listAccounts);
+  const [preset, setPreset] = useState(API_PRESETS[0]);
+  const [apiKey, setApiKey] = useState('');
+  const [budget, setBudget] = useState('0');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const keys = accounts.data?.filter((a) => a.kind === 'api_key') ?? [];
+
+  async function act(action: () => Promise<void>) {
+    setError(null);
+    setSaving(true);
+    try {
+      await action();
+      await accounts.reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Clés API</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Pour lancer une tâche directement depuis IA Master. La clé est chiffrée sur le serveur et ne s’affiche plus
+        jamais ici. Une API payante n’est utilisée que si tu lui donnes un budget.
+      </ThemedText>
+
+      {keys.map((a) => (
+        <View key={a.id} style={styles.line}>
+          <ThemedText style={styles.grow}>
+            {a.label}{' '}
+            <ThemedText type="small" themeColor="textSecondary">
+              · •••• {a.key_hint ?? '?'} · budget {Number(a.monthly_budget_usd)} $/mois
+            </ThemedText>
+          </ThemedText>
+          <Pressable role="button" aria-label={`Supprimer la clé ${a.label}`} hitSlop={8} onPress={() => act(() => deleteAccount(a.id))}>
+            <ThemedText type="small" style={styles.danger}>
+              Supprimer
+            </ThemedText>
+          </Pressable>
+        </View>
+      ))}
+
+      <View style={styles.row}>
+        {API_PRESETS.map((p) => (
+          <Chip key={p.provider} label={p.label} selected={preset.provider === p.provider} onPress={() => setPreset(p)} />
+        ))}
+      </View>
+      <ThemedText type="small" themeColor="textSecondary">
+        {preset.hint}
+      </ThemedText>
+      <TextField
+        label="Clé API"
+        value={apiKey}
+        onChangeText={setApiKey}
+        secureTextEntry
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="off"
+      />
+      <View style={styles.addLine}>
+        <View style={styles.grow}>
+          <TextField label="Budget mensuel ($)" value={budget} onChangeText={setBudget} inputMode="decimal" />
+        </View>
+        <Button
+          label="Enregistrer la clé"
+          loading={saving}
+          disabled={apiKey.trim().length < 8}
+          onPress={() =>
+            act(async () => {
+              await addApiKey({
+                provider: preset.provider,
+                label: preset.label,
+                apiKey: apiKey.trim(),
+                monthlyBudgetUsd: Math.max(0, Number(budget.replace(',', '.')) || 0),
+              });
+              setApiKey('');
+            })
+          }
+        />
       </View>
       {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
     </ThemedView>

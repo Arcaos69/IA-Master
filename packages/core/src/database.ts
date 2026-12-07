@@ -92,6 +92,8 @@ export type Database = {
     Views: Record<never, never>;
     Functions: {
       set_provider_key: { Args: { p_account_id: string; p_api_key: string }; Returns: undefined };
+      /** Réservé au service_role (fonctions serveur). */
+      get_provider_key: { Args: { p_account_id: string }; Returns: string | null };
     };
     Enums: {
       project_status: ProjectStatus;

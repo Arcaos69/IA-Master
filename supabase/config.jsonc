@@ -479,6 +479,10 @@
     // la découverte OAuth, qui arrive sans jeton.
     "mcp": {
       "verify_jwt": false
+    },
+    // Lancement d'une tâche par API : @supabase/server vérifie le jeton de l'utilisateur.
+    "run-task": {
+      "verify_jwt": false
     }
   },
 

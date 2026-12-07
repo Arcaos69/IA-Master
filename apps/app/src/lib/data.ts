@@ -206,3 +206,36 @@ export async function setRecommendedModel(taskId: string, modelId: string | null
   const { error } = await client().from('tasks').update({ recommended_model_id: modelId }).eq('id', taskId);
   if (error) throw error;
 }
+
+/** Enregistre une clé API : le compte est créé, puis la clé part chiffrée dans Vault (jamais relue par l'app). */
+export async function addApiKey(input: {
+  provider: AiProvider;
+  label: string;
+  apiKey: string;
+  monthlyBudgetUsd: number;
+}): Promise<void> {
+  const db = client();
+  const { data, error } = await db
+    .from('provider_accounts')
+    .insert({ provider: input.provider, label: input.label, kind: 'api_key', monthly_budget_usd: input.monthlyBudgetUsd })
+    .select('id')
+    .single();
+  if (error) throw error;
+  const saved = await db.rpc('set_provider_key', { p_account_id: data.id, p_api_key: input.apiKey });
+  if (saved.error) {
+    await db.from('provider_accounts').delete().eq('id', data.id);
+    throw saved.error;
+  }
+}
+
+/** Canal B : lance la tâche par API, côté serveur (la clé ne transite jamais par l'app). */
+export async function runTaskViaApi(taskId: string, modelId: string): Promise<{ cost_usd: number }> {
+  const { data, error } = await client().functions.invoke<{ cost_usd: number; error?: string }>('run-task', {
+    body: { task_id: taskId, model_id: modelId },
+  });
+  if (error) {
+    const detail = await (error as { context?: Response }).context?.json?.().catch(() => null);
+    throw new Error(detail?.error ?? error.message);
+  }
+  return data!;
+}

@@ -67,3 +67,17 @@ test('sans aucun abonnement ni clé : seule l’app gratuite reste', () => {
     ['mistral-le-chat'],
   );
 });
+
+test('filtre par canal : options de lancement direct par API', () => {
+  const list = recommend({ kind: 'code', channels: ['api'] }, { ...antoine, apiKeys: ['google'] });
+  assert.ok(list.length > 0);
+  assert.ok(list.every((r) => r.route.channel === 'api' && r.route.apiModel));
+});
+
+test('coût estimé : payant facturé, gratuit à 0', async () => {
+  const { estimateCostUsd, findModel } = await import('./models.ts');
+  const opusApi = findModel('claude-opus-5-5')!.routes.find((r) => r.channel === 'api')!;
+  assert.equal(estimateCostUsd(opusApi, 1_000_000, 100_000), 6);
+  const flash = findModel('gemini-3.8-flash')!.routes[0];
+  assert.equal(estimateCostUsd(flash, 1_000_000, 1_000_000), 0);
+});

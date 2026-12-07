@@ -38,6 +38,8 @@ jobs:
       - name: Appliquer les migrations
         if: env.skip != 'true'
         run: supabase db push --password "$SUPABASE_DB_PASSWORD"
-      - name: Déployer le serveur MCP
+      - name: Déployer les fonctions (serveur MCP, lancement par API)
         if: env.skip != 'true'
-        run: supabase functions deploy mcp --use-api --project-ref "$PROJECT_REF"
+        run: |
+          supabase functions deploy mcp --use-api --project-ref "$PROJECT_REF"
+          supabase functions deploy run-task --use-api --project-ref "$PROJECT_REF"

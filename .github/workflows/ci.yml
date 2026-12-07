@@ -22,8 +22,9 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Serveur MCP (types et tests)
-        working-directory: supabase/functions/mcp
+      - name: Fonctions Supabase (types et tests)
+        working-directory: supabase/functions
         run: |
-          deno check index.ts
-          deno test --allow-env --allow-read .
+          for f in mcp run-task; do
+            (cd "$f" && deno check index.ts && deno test --allow-env --allow-read .)
+          done

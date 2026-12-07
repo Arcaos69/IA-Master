@@ -18,6 +18,8 @@ export type RecommendInput = {
   sensitive?: boolean;
   /** Taille approximative du contexte nécessaire, en milliers de tokens. */
   contextK?: number;
+  /** Ne garder que ces canaux (ex. ['api'] pour les lancements directs). */
+  channels?: WorkChannel[];
   /** Avis passés par modèle pour ce type de tâche (👍 = up, 👎 = down). */
   feedback?: Record<string, { up: number; down: number }>;
 };
@@ -45,6 +47,7 @@ function canUse(route: AccessRoute, model: ModelProfile, access: UserAccess, inp
   if (route.cost === 'paid' && access.monthlyBudgetUsd <= 0) return false;
   if (input.sensitive && route.trainsOnData) return false;
   if (input.contextK && route.contextK < input.contextK) return false;
+  if (input.channels && !input.channels.includes(route.channel)) return false;
   // Seuls les modèles Claude se branchent sur le connecteur MCP via Claude.ai / Claude Code.
   if (route.channel === 'subscription_mcp' && model.provider !== 'anthropic') return false;
   return true;
@@ -76,7 +79,7 @@ function describe(model: ModelProfile, route: AccessRoute, input: RecommendInput
   const parts = [`${level} en ${LABELS.taskKind[input.kind].toLowerCase()}`, `par ${via}`];
   if (adj > 0) parts.push('tes avis passés sont positifs');
   if (adj < 0) parts.push('tes avis passés sont mitigés');
-  if (route.trainsOnData) parts.push('gratuit : évite les données sensibles');
+  if (route.trainsOnData) parts.push('à éviter pour des données sensibles (offre gratuite)');
   const sentence = parts.join(', ');
   return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
 }
