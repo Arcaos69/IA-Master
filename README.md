@@ -64,3 +64,12 @@ cd supabase/functions/mcp && deno test --allow-env --allow-read .
 `supabase/functions/run-task` : l'app envoie `{ task_id, model_id }`, la fonction vérifie que le compte
 appartient à l'utilisateur (RLS), contrôle le budget mensuel pour les API payantes, déchiffre la clé côté
 serveur, appelle le modèle (SDK Anthropic pour Claude, Vercel AI SDK pour Gemini) et enregistre le résultat.
+
+## Installer l'app
+
+- **Ordinateur et mobile (web)** : ouvrir le site, puis « Installer l'application » dans Chrome/Edge, ou
+  « Partager > Sur l'écran d'accueil » dans Safari (manifeste PWA dans `apps/app/public`).
+- **App native Android / iPhone** : `cd apps/app && npx eas-cli@latest build --profile apercu`
+  (compte Expo gratuit requis ; pour iPhone, un compte Apple Developer est nécessaire). Définir
+  `EXPO_PUBLIC_SUPABASE_URL` et `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` dans les variables d'environnement EAS.
+- Icônes : `python3 apps/app/scripts/generate-icons.py`.
