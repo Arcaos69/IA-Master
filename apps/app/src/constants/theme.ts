@@ -51,6 +51,13 @@ export const Fonts = Platform.select({
   },
 });
 
+/** Couleurs d'accent communes aux deux thèmes. */
+export const Accent = {
+  primary: '#3c87f7',
+  danger: '#d93025',
+  onPrimary: '#ffffff',
+} as const;
+
 export const Spacing = {
   half: 2,
   one: 4,

@@ -1,10 +1,5 @@
-import { PlaceholderScreen } from '@/components/placeholder-screen';
+import { Redirect } from 'expo-router';
 
-export default function ProjetsScreen() {
-  return (
-    <PlaceholderScreen
-      title="Projets"
-      description="Tes projets et leurs tâches apparaîtront ici, avec l'IA recommandée pour chaque tâche."
-    />
-  );
+export default function Index() {
+  return <Redirect href="/projets" />;
 }

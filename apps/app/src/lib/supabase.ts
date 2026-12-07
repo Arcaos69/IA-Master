@@ -1,5 +1,5 @@
 import 'react-native-url-polyfill/auto';
-import 'expo-sqlite/localStorage/install';
+import './storage-polyfill';
 
 import type { Database } from '@ia-master/core';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';

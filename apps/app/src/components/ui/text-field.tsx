@@ -12,10 +12,11 @@ export function TextField({ label, style, ...props }: Props) {
     <View style={styles.wrapper}>
       <ThemedText type="smallBold">{label}</ThemedText>
       <TextInput
+        aria-label={label}
         placeholderTextColor={theme.textSecondary}
         style={[
           styles.input,
-          { color: theme.text, backgroundColor: theme.backgroundElement },
+          { color: theme.text, backgroundColor: theme.background, borderColor: theme.backgroundSelected },
           style,
         ]}
         {...props}
@@ -29,6 +30,7 @@ const styles = StyleSheet.create({
   input: {
     minHeight: 44,
     borderRadius: Spacing.two,
+    borderWidth: 1,
     paddingHorizontal: Spacing.three,
     fontSize: 16,
   },

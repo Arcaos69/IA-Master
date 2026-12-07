@@ -1,6 +1,6 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
 
-import { Spacing } from '@/constants/theme';
+import { Accent, Spacing } from '@/constants/theme';
 
 type Props = {
   label: string;
@@ -14,7 +14,7 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled 
   const primary = variant === 'primary';
   return (
     <Pressable
-      accessibilityRole="button"
+      role="button"
       onPress={onPress}
       disabled={disabled || loading}
       style={({ pressed }) => [
@@ -23,7 +23,7 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled 
         (pressed || disabled) && styles.dimmed,
       ]}>
       {loading ? (
-        <ActivityIndicator color={primary ? '#ffffff' : '#3c87f7'} />
+        <ActivityIndicator color={primary ? Accent.onPrimary : Accent.primary} />
       ) : (
         <Text style={[styles.label, primary ? styles.primaryLabel : styles.secondaryLabel]}>
           {label}
@@ -41,10 +41,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primary: { backgroundColor: '#3c87f7' },
+  primary: { backgroundColor: Accent.primary },
   secondary: { backgroundColor: 'transparent' },
   dimmed: { opacity: 0.6 },
   label: { fontSize: 16, fontWeight: 600 },
-  primaryLabel: { color: '#ffffff' },
-  secondaryLabel: { color: '#3c87f7' },
+  primaryLabel: { color: Accent.onPrimary },
+  secondaryLabel: { color: Accent.primary },
 });
