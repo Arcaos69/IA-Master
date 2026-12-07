@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -8,10 +9,11 @@ import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 type Props = {
   title: string;
   description: string;
+  children?: ReactNode;
 };
 
 /** Écran temporaire, remplacé au fil des étapes du plan. */
-export function PlaceholderScreen({ title, description }: Props) {
+export function PlaceholderScreen({ title, description, children }: Props) {
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea}>
@@ -19,6 +21,7 @@ export function PlaceholderScreen({ title, description }: Props) {
         <ThemedText themeColor="textSecondary" style={styles.description}>
           {description}
         </ThemedText>
+        {children}
       </SafeAreaView>
     </ThemedView>
   );

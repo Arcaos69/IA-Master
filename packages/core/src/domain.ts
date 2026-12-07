@@ -1,0 +1,66 @@
+// Valeurs des types énumérés de la base (supabase/migrations). À garder synchronisé avec le SQL.
+
+export const PROJECT_STATUSES = ['active', 'paused', 'archived'] as const;
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
+
+export const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const TASK_KINDS = [
+  'code',
+  'writing',
+  'document_analysis',
+  'research',
+  'brainstorming',
+  'translation',
+  'image',
+  'other',
+] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+
+/** A : abonnement via le connecteur MCP. B : clé API. C : copier/coller manuel. */
+export const WORK_CHANNELS = ['subscription_mcp', 'api', 'manual'] as const;
+export type WorkChannel = (typeof WORK_CHANNELS)[number];
+
+export const AI_PROVIDERS = ['anthropic', 'google', 'mistral', 'groq', 'openrouter', 'other'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+export const ACCOUNT_KINDS = ['subscription', 'api_key'] as const;
+export type AccountKind = (typeof ACCOUNT_KINDS)[number];
+
+/** Libellés affichés dans l'interface. */
+export const LABELS = {
+  projectStatus: { active: 'Actif', paused: 'En pause', archived: 'Archivé' },
+  taskStatus: { todo: 'À faire', in_progress: 'En cours', review: 'À valider', done: 'Terminée' },
+  taskKind: {
+    code: 'Code',
+    writing: 'Rédaction',
+    document_analysis: 'Analyse de document',
+    research: 'Recherche',
+    brainstorming: 'Brainstorming',
+    translation: 'Traduction',
+    image: 'Image',
+    other: 'Autre',
+  },
+  workChannel: {
+    subscription_mcp: 'Abonnement (connecteur)',
+    api: 'Clé API',
+    manual: 'Copier / coller',
+  },
+  provider: {
+    anthropic: 'Anthropic (Claude)',
+    google: 'Google (Gemini)',
+    mistral: 'Mistral',
+    groq: 'Groq',
+    openrouter: 'OpenRouter',
+    other: 'Autre',
+  },
+  accountKind: { subscription: 'Abonnement', api_key: 'Clé API' },
+} as const satisfies {
+  projectStatus: Record<ProjectStatus, string>;
+  taskStatus: Record<TaskStatus, string>;
+  taskKind: Record<TaskKind, string>;
+  workChannel: Record<WorkChannel, string>;
+  provider: Record<AiProvider, string>;
+  accountKind: Record<AccountKind, string>;
+};
