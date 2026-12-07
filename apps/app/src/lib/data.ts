@@ -1,4 +1,13 @@
-import { TASK_STATUSES, type Project, type Task, type TaskKind, type TaskStatus } from '@ia-master/core';
+import {
+  TASK_STATUSES,
+  type AiProvider,
+  type Note,
+  type Project,
+  type Run,
+  type Task,
+  type TaskKind,
+  type TaskStatus,
+} from '@ia-master/core';
 
 import { supabase } from '@/lib/supabase';
 
@@ -82,4 +91,61 @@ export async function deleteTask(id: string): Promise<void> {
 export function nextStatus(status: TaskStatus): TaskStatus {
   const index = TASK_STATUSES.indexOf(status);
   return TASK_STATUSES[(index + 1) % TASK_STATUSES.length];
+}
+
+export async function getTask(id: string): Promise<Task> {
+  const { data, error } = await client().from('tasks').select('*').eq('id', id).single();
+  if (error) throw error;
+  return data;
+}
+
+export async function listNotes(projectId: string): Promise<Note[]> {
+  const { data, error } = await client()
+    .from('notes')
+    .select('*')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: false })
+    .limit(5);
+  if (error) throw error;
+  return data;
+}
+
+export async function listRuns(taskId: string): Promise<Run[]> {
+  const { data, error } = await client()
+    .from('runs')
+    .select('*')
+    .eq('task_id', taskId)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data;
+}
+
+/** Canal C : enregistre une réponse collée depuis une app officielle et passe la tâche « À valider ». */
+export async function saveManualRun(input: {
+  task: Task;
+  provider: AiProvider;
+  modelId: string;
+  prompt: string;
+  output: string;
+}): Promise<void> {
+  const db = client();
+  const run = await db.from('runs').insert({
+    task_id: input.task.id,
+    provider: input.provider,
+    model_id: input.modelId,
+    channel: 'manual',
+    prompt: input.prompt,
+    output: input.output,
+  });
+  if (run.error) throw run.error;
+  const task = await db
+    .from('tasks')
+    .update({ status: 'review', chosen_model_id: input.modelId, channel: 'manual' })
+    .eq('id', input.task.id);
+  if (task.error) throw task.error;
+}
+
+export async function rateRun(id: string, rating: -1 | 1 | null): Promise<void> {
+  const { error } = await client().from('runs').update({ rating }).eq('id', id);
+  if (error) throw error;
 }

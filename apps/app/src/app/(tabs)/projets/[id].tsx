@@ -6,7 +6,7 @@ import {
   type Task,
   type TaskKind,
 } from '@ia-master/core';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Link, Stack, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -181,12 +181,14 @@ function TaskRow({ task, onAdvance, onDelete }: { task: Task; onAdvance: () => v
   const done = task.status === 'done';
   return (
     <ThemedView type="backgroundElement" style={styles.task}>
-      <View style={styles.taskText}>
-        <ThemedText style={done && styles.done}>{task.title}</ThemedText>
-        <ThemedText type="small" themeColor="textSecondary">
-          {LABELS.taskKind[task.kind]}
-        </ThemedText>
-      </View>
+      <Link href={`/projets/tache/${task.id}`} asChild>
+        <Pressable style={({ pressed }) => [styles.taskText, pressed && { opacity: 0.6 }]}>
+          <ThemedText style={done && styles.done}>{task.title}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            {LABELS.taskKind[task.kind]} · ouvrir
+          </ThemedText>
+        </Pressable>
+      </Link>
       <Chip
         label={LABELS.taskStatus[task.status]}
         selected={task.status === 'in_progress' || task.status === 'review'}

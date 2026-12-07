@@ -5,5 +5,14 @@
   "buildCommand": "npm run build:web",
   "outputDirectory": "apps/app/dist",
   "cleanUrls": true,
-  "rewrites": [{ "source": "/projets/:id", "destination": "/projets/[id].html" }]
+  "rewrites": [
+    {
+      "source": "/projets/tache/:taskId",
+      "destination": "/projets/tache/[taskId].html"
+    },
+    {
+      "source": "/projets/:id",
+      "destination": "/projets/[id].html"
+    }
+  ]
 }

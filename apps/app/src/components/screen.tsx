@@ -1,4 +1,4 @@
-import { Link } from 'expo-router';
+import { Link, type Href } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Platform, ScrollView, StyleSheet } from 'react-native';
 
@@ -10,7 +10,7 @@ type Props = {
   /** Titre affiché dans la page sur le web (sur mobile, la barre de navigation l'affiche). */
   title?: string;
   /** Lien de retour affiché au-dessus du titre sur le web. */
-  back?: { href: '/projets'; label: string };
+  back?: { href: Href; label: string };
   children: ReactNode;
 };
 
