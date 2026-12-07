@@ -1,0 +1,7 @@
+{
+  "model": "sonnet",
+  "advisorModel": "opus",
+  "env": {
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "75"
+  }
+}
