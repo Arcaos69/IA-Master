@@ -33,3 +33,28 @@ npm run web
 ## Sécurité
 
 Aucune clé dans le dépôt : `.env*` est ignoré, sauf `.env.example` qui ne contient que des noms de variables.
+
+## Mise en ligne (une seule fois)
+
+1. **Supabase** : créer un projet gratuit sur supabase.com, puis dans le tableau de bord :
+   - *Authentication > OAuth Server* : activer le serveur OAuth 2.1, chemin d'autorisation `/oauth/consent`,
+     inscription dynamique des clients activée ;
+   - *Project Settings > JWT Keys* : passer aux clés de signature asymétriques (ES256 ou RS256) ;
+   - *Authentication > URL Configuration* : Site URL = l'adresse du site web (étape 3).
+2. **GitHub** (*Settings > Secrets and variables > Actions*) : créer `SUPABASE_ACCESS_TOKEN`,
+   `SUPABASE_PROJECT_REF` et `SUPABASE_DB_PASSWORD`. Le workflow « Déployer Supabase » applique alors
+   les migrations et déploie le serveur MCP à chaque mise à jour de `main`.
+3. **Site web** : importer le dépôt sur Vercel (offre gratuite, `vercel.json` déjà prêt) et y définir
+   `EXPO_PUBLIC_SUPABASE_URL` et `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
+4. **Connecteur** : dans Claude.ai, *Paramètres > Connecteurs > Ajouter un connecteur personnalisé*, coller
+   l'adresse affichée dans IA Master > Réglages (`https://<projet>.supabase.co/functions/v1/mcp`).
+   À refaire sur chaque compte Claude, et dans Claude Code ou Gemini CLI si besoin.
+
+## Serveur MCP
+
+`supabase/functions/mcp` : outils `lister_projets`, `contexte_projet`, `prochaine_tache`, `deposer_resultat`,
+`ajouter_note`, `creer_tache`. Chaque appel utilise le jeton OAuth de l'utilisateur, donc la RLS s'applique.
+
+```bash
+cd supabase/functions/mcp && deno test --allow-env --allow-read .
+```

@@ -1,6 +1,6 @@
 // Types de la base pour @supabase/supabase-js, écrits à la main à partir de la migration initiale.
 // À remplacer par `supabase gen types typescript` une fois le projet Supabase créé.
-import type { AccountKind, AiProvider, ProjectStatus, TaskKind, TaskStatus, WorkChannel } from './domain';
+import type { AccountKind, AiProvider, ProjectStatus, TaskKind, TaskStatus, WorkChannel } from './domain.ts';
 
 type Timestamps = { created_at: string; updated_at: string };
 

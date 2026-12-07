@@ -19,3 +19,11 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build:web
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Serveur MCP (types et tests)
+        working-directory: supabase/functions/mcp
+        run: |
+          deno check index.ts
+          deno test --allow-env --allow-read .

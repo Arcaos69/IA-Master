@@ -441,11 +441,12 @@
     // OAuth server configuration
     "oauth_server": {
       // Enable OAuth server functionality
-      "enabled": false,
-      // Path for OAuth consent flow UI
+      // Activé : Claude.ai, Claude Code et Gemini CLI se connectent au serveur MCP via OAuth.
+      "enabled": true,
+      // Path for OAuth consent flow UI (page src/app/oauth/consent.tsx de l'app)
       "authorization_url_path": "/oauth/consent",
-      // Allow dynamic client registration
-      "allow_dynamic_registration": false
+      // Les clients MCP s'enregistrent eux-mêmes.
+      "allow_dynamic_registration": true
     }
   },
 
@@ -470,6 +471,15 @@
     "port": 54327,
     // Configure one of the supported backends: `postgres`, `bigquery`.
     "backend": "postgres"
+  },
+
+  // Fonctions serveur
+  "functions": {
+    // Le serveur MCP vérifie lui-même les jetons (@supabase/server) et doit laisser passer
+    // la découverte OAuth, qui arrive sans jeton.
+    "mcp": {
+      "verify_jwt": false
+    }
   },
 
   // Experimental features may be deprecated any time

@@ -1,10 +1,9 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, useColorScheme, View } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
 import { SetupRequiredScreen } from '@/components/setup-required-screen';
 import { SignInScreen } from '@/components/sign-in-screen';
 import { AuthProvider, useAuth } from '@/lib/auth';
@@ -19,7 +18,8 @@ export default function RootLayout() {
       <AnimatedSplashOverlay />
       <AuthProvider>
         <AuthGate>
-          <AppTabs />
+          {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
+          <Stack screenOptions={{ headerShown: false }} />
         </AuthGate>
       </AuthProvider>
     </ThemeProvider>

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build:web",
+  "outputDirectory": "apps/app/dist",
+  "cleanUrls": true,
+  "rewrites": [{ "source": "/projets/:id", "destination": "/projets/[id].html" }]
+}
