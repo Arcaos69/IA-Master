@@ -9,7 +9,8 @@ import type { Db } from './supabase.ts';
 const HEARTBEAT_MS = 30_000;
 const POLL_MS = 10_000;
 const REDETECT_MS = 10 * 60_000;
-const MAX_PARALLEL = 2;
+/** Réponses en parallèle (1 sur les petites machines : réglé par le lanceur du serveur). */
+const MAX_PARALLEL = Math.max(1, Number(Deno.env.get('IA_MASTER_PARALLELE') ?? '2') || 2);
 
 export function supabaseStore(db: Db): JobStore {
   return {
