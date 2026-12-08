@@ -40,6 +40,9 @@ export function buildCloudInit(o: ServerSetupOptions): string {
   if (!/^[0-9a-f]{48}$/.test(o.pairingCode)) throw new Error('Code d’appairage invalide.');
   if (!/^[A-Za-z0-9]{16,}$/.test(o.keyringPassword)) throw new Error('Mot de passe du trousseau invalide.');
   const url = o.supabaseUrl.replace(/\/+$/, '');
+  const parsed = new URL(url);
+  const host = parsed.hostname;
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
   // https obligatoire, sauf base locale de test.
   if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(url)) {
     throw new Error('Adresse IA Master invalide.');
@@ -76,20 +79,30 @@ exec dbus-run-session -- bash -c 'printf "%s" "$IA_MASTER_TROUSSEAU" | gnome-key
 
   // Ubuntu/Debian (apt) ou Oracle Linux (dnf) ; mémoire d'appoint sur les machines de moins de 3 Go.
   const prepare = `#!/bin/bash
+# Lancé à chaque démarrage du service (en administrateur) : ne fait le travail qu'une fois.
+# Sans Internet (adresse IP publique oubliée), il échoue et le service réessaie toutes les 15 s :
+# tout se règle seul dès que le serveur a Internet.
 set -u
+mkdir -p /var/lib/ia-master
+chown iamaster: /var/lib/ia-master
+[ -f /var/lib/ia-master/.pret ] && exit 0
+# Test sans curl (il peut manquer avant l'installation des paquets).
+if ! timeout 15 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2> /dev/null; then
+  echo "Pas d'accès à Internet : ajoute une adresse IP publique à ce serveur (Networking, Public IP)."
+  exit 1
+fi
 if command -v apt-get > /dev/null; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y
-  apt-get install -y curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux
+  apt-get update -y || exit 1
+  apt-get install -y curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux || exit 1
 elif command -v dnf > /dev/null; then
-  dnf install -y --skip-broken curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux
+  dnf install -y --skip-broken curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux || exit 1
 fi
 if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ] && [ ! -f /swapfile ]; then
   fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
   chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
-mkdir -p /var/lib/ia-master
-chown iamaster: /var/lib/ia-master
+touch /var/lib/ia-master/.pret
 `;
 
   const service = `[Unit]
@@ -102,7 +115,10 @@ User=iamaster
 WorkingDirectory=/home/iamaster
 Environment=HOME=/home/iamaster
 EnvironmentFile=/etc/ia-master/moteur.env
+# « + » : préparation en administrateur (paquets), puis le moteur avec un compte limité.
+ExecStartPre=+/usr/local/bin/ia-master-preparer
 ExecStart=/usr/local/bin/ia-master-lancer
+TimeoutStartSec=900
 Restart=always
 RestartSec=15
 
@@ -136,7 +152,6 @@ ${indent(launcher, 6)}
     content: |
 ${indent(service, 6)}
 runcmd:
-  - [bash, /usr/local/bin/ia-master-preparer]
   - [systemctl, daemon-reload]
   - [systemctl, enable, --now, ia-master.service]
 `;

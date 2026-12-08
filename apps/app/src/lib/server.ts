@@ -76,3 +76,15 @@ export function watchCommands(onChange: () => void): () => void {
     db.removeChannel(channel);
   };
 }
+
+/** Dernier script créé : s'il n'a jamais servi après plusieurs minutes, le serveur n'a sans doute pas Internet. */
+export async function latestPairing(): Promise<{ created_at: string; used_at: string | null } | null> {
+  const { data, error } = await client()
+    .from('engine_pairings')
+    .select('created_at, used_at')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
