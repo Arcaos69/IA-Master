@@ -103,15 +103,22 @@ jobs:
       fail-fast: false
       matrix:
         image: ['ubuntu:24.04', 'oraclelinux:9']
+        platform: ['linux/amd64']
+        include:
+          # Serveurs Ampere d'Oracle : processeur ARM (émulé ici).
+          - image: 'ubuntu:22.04'
+            platform: 'linux/arm64'
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.platform == 'linux/arm64'
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
       - run: deno run --allow-all e2e/cloud-init-extraire.ts /tmp/serveur
-      - name: Préparer puis lancer le moteur dans ${{ matrix.image }}
+      - name: Préparer puis lancer le moteur dans ${{ matrix.image }} (${{ matrix.platform }})
         run: |
-          docker run --rm -v /tmp/serveur:/serveur ${{ matrix.image }} bash -c '
+          docker run --rm --platform ${{ matrix.platform }} -v /tmp/serveur:/serveur ${{ matrix.image }} bash -c '
             set -e
             (command -v useradd || (command -v dnf && dnf install -y shadow-utils)) > /dev/null
             useradd -m iamaster
@@ -121,7 +128,7 @@ jobs:
             for c in curl xz dbus-run-session gnome-keyring-daemon script; do command -v $c > /dev/null || { echo "manque $c"; exit 1; }; done
             IA_MASTER_TROUSSEAU=$(sed -n "s/^IA_MASTER_TROUSSEAU=//p" /serveur/moteur.env)
             IA_MASTER_CODE_APPAIRAGE=$(sed -n "s/^IA_MASTER_CODE_APPAIRAGE=//p" /serveur/moteur.env)
-            out=$(su iamaster -s /bin/bash -c "export IA_MASTER_TROUSSEAU=$IA_MASTER_TROUSSEAU IA_MASTER_CLAUDE_COMPTES=1 IA_MASTER_GEMINI=oui IA_MASTER_CODE_APPAIRAGE=$IA_MASTER_CODE_APPAIRAGE; cd ~; timeout 120 bash /serveur/ia-master-lancer" 2>&1 || true)
+            out=$(su iamaster -s /bin/bash -c "export IA_MASTER_TROUSSEAU=$IA_MASTER_TROUSSEAU IA_MASTER_CLAUDE_COMPTES=1 IA_MASTER_GEMINI=oui IA_MASTER_CODE_APPAIRAGE=$IA_MASTER_CODE_APPAIRAGE; cd ~; timeout 300 bash /serveur/ia-master-lancer" 2>&1 || true)
             echo "$out" | tail -15
             echo "$out" | grep -q "Appairage refusé\|Code d’appairage inconnu"
           '
