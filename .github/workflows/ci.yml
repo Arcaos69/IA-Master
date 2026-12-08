@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build:web
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Fonctions Supabase (types et tests)
+        working-directory: supabase/functions
+        run: |
+          for f in mcp run-task; do
+            (cd "$f" && deno check index.ts && deno test --allow-env --allow-read .)
+          done

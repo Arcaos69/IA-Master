@@ -1,0 +1,16 @@
+{
+  "name": "ia-master",
+  "private": true,
+  "description": "Hub multi-IA : projets, tâches et recommandation du bon modèle pour chaque tâche.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "web": "npm run web --workspace @ia-master/app",
+    "build:web": "npm run build:web --workspace @ia-master/app",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  }
+}

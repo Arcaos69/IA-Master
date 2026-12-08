@@ -1,0 +1,45 @@
+name: Déployer Supabase
+
+# Applique les migrations et déploie le serveur MCP quand main change.
+# Secrets GitHub à créer (Settings > Secrets and variables > Actions) :
+#   SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF, SUPABASE_DB_PASSWORD
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/**'
+      - 'packages/core/src/**'
+  workflow_dispatch:
+
+concurrency: deploy-supabase
+
+jobs:
+  deployer:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier les secrets
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$PROJECT_REF" ] || [ -z "$SUPABASE_DB_PASSWORD" ]; then
+            echo "::warning::Secrets Supabase absents : déploiement ignoré."
+            echo "skip=true" >> "$GITHUB_ENV"
+          fi
+      - uses: supabase/setup-cli@v1
+        if: env.skip != 'true'
+        with:
+          version: latest
+      - name: Lier le projet
+        if: env.skip != 'true'
+        run: supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+      - name: Appliquer les migrations
+        if: env.skip != 'true'
+        run: supabase db push --password "$SUPABASE_DB_PASSWORD"
+      - name: Déployer les fonctions (serveur MCP, lancement par API)
+        if: env.skip != 'true'
+        run: |
+          supabase functions deploy mcp --use-api --project-ref "$PROJECT_REF"
+          supabase functions deploy run-task --use-api --project-ref "$PROJECT_REF"

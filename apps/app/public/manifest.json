@@ -1,0 +1,13 @@
+{
+  "short_name": "IA Master",
+  "name": "IA Master : projets et IA au même endroit",
+  "lang": "fr",
+  "icons": [
+    { "src": "/logo192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/logo512.png", "type": "image/png", "sizes": "512x512" }
+  ],
+  "start_url": "/projets",
+  "display": "standalone",
+  "theme_color": "#3C87F7",
+  "background_color": "#ffffff"
+}
