@@ -162,6 +162,16 @@ export type EngineCommand = {
   message: string | null;
 } & Timestamps;
 
+/** Code d'appairage d'un serveur (seule son empreinte est gardée). */
+export type EnginePairing = {
+  id: string;
+  owner_id: string;
+  code_hash: string;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
+};
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -190,6 +200,7 @@ export type Database = {
       chats: TableDef<Chat, Partial<Omit<Chat, Generated>>>;
       chat_messages: TableDef<ChatMessage, InsertOf<ChatMessage, 'chat_id' | 'role'>>;
       engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
+      engine_pairings: TableDef<EnginePairing, Record<never, never>>;
     };
     Views: Record<never, never>;
     Functions: {

@@ -15,7 +15,15 @@ import { Accent, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { deleteEngine } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
-import { cancelCommand, createServerSetup, listCommands, sendCommand, sendLoginCode, watchCommands } from '@/lib/server';
+import {
+  cancelCommand,
+  createServerSetup,
+  latestPairing,
+  listCommands,
+  sendCommand,
+  sendLoginCode,
+  watchCommands,
+} from '@/lib/server';
 
 function open(url: string) {
   if (Platform.OS === 'web') Linking.openURL(url);
@@ -31,6 +39,26 @@ export function ServerCard() {
   const ids = servers.map((s) => s.id).join(',');
 
   const [tick, setTick] = useState(0);
+  const [pairing, setPairing] = useState<{ created_at: string; used_at: string | null } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      latestPairing()
+        .then((p) => alive && (setPairing(p), setNow(Date.now())))
+        .catch(() => {});
+    const first = setTimeout(load, 0);
+    const timer = setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [tick]);
+  // Script créé il y a plus de 12 minutes et jamais utilisé : le serveur n'a pas réussi à joindre IA Master.
+  const stuck =
+    !!pairing && !pairing.used_at && now - new Date(pairing.created_at).getTime() > 12 * 60_000 && !servers.some(isOnline);
 
   useEffect(() => {
     let alive = true;
@@ -66,6 +94,22 @@ export function ServerCard() {
     <ThemedView type="backgroundElement" style={styles.card}>
       <ThemedText type="smallBold">Mon serveur IA (toujours allumé, gratuit)</ThemedText>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {stuck && (
+        <View style={styles.alert}>
+          <ThemedText type="smallBold" style={styles.error}>
+            Ton serveur ne s’est pas encore relié à IA Master.
+          </ThemedText>
+          <ThemedText type="small">
+            Cause la plus fréquente : il n’a pas d’adresse IP publique, donc pas Internet. Chez Oracle, ouvre ton instance,
+            onglet « Networking », clique sur la carte réseau (VNIC), puis « IP administration » (ou « IPv4 Addresses »), les « ⋯ » de la ligne,
+            « Edit », coche « Ephemeral public IP » et enregistre. Le serveur se termine d’installer tout seul dans les 10
+            minutes qui suivent.
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Vérifie aussi que l’instance est « Running » et que tu as collé le dernier script créé ici.
+          </ThemedText>
+        </View>
+      )}
       {servers.length === 0 ? (
         <ServerInstall />
       ) : (
@@ -315,10 +359,16 @@ function ServerInstall() {
         3. Shape : « Change shape », « Ampere », coche « VM.Standard.A1.Flex », règle 2 OCPU et 12 GB, puis « Select
         shape ».
       </ThemedText>
-      <ThemedText type="small">
-        4. Networking : laisse « Create new virtual cloud network ». Important : mets « Automatically assign public IPv4
-        address » sur Yes (sinon le serveur n’a pas Internet). SSH keys : « No SSH keys ».
-      </ThemedText>
+      <View style={styles.alert}>
+        <ThemedText type="smallBold" style={styles.error}>
+          4. Networking : coche « Automatically assign public IPv4 address » (Oracle la laisse décochée). Sans elle, le
+          serveur n’a pas Internet et rien ne marche.
+        </ThemedText>
+        <ThemedText type="small">
+          Laisse « Create new virtual cloud network ». SSH keys : « No SSH keys ». Avant « Create », la page « Review »
+          doit afficher « Public IPv4 address : Yes ».
+        </ThemedText>
+      </View>
       <ThemedText type="small">
         5. « Show advanced options », onglet « Management », « Paste cloud-init script ». Vide d’abord la zone si elle
         contient déjà du texte, puis colle le script une seule fois (il doit commencer par #cloud-config une seule
@@ -348,4 +398,5 @@ const styles = StyleSheet.create({
   steps: { gap: Spacing.two },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   error: { color: Accent.danger },
+  alert: { gap: Spacing.one, padding: Spacing.two, borderRadius: Spacing.two, borderWidth: 2, borderColor: Accent.danger },
 });

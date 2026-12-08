@@ -27,7 +27,10 @@ test('cloud-init : service permanent, code d’appairage, binaire adapté au pro
   assert.match(y, /apt-get install/);
   assert.match(y, /dnf install/);
   assert.match(y, /mkswap \/swapfile/);
-  assert.ok(y.indexOf('ia-master-preparer]') < y.indexOf('enable, --now'));
+  // Préparation relancée à chaque démarrage jusqu'à réussite (IP publique ajoutée après coup).
+  assert.match(y, /ExecStartPre=\+\/usr\/local\/bin\/ia-master-preparer/);
+  assert.match(y, /TimeoutStartSec=900/);
+  assert.match(y, /Pas d'accès à Internet/);
   assert.ok(!/^packages:/m.test(y));
   // Indentation YAML cohérente : chaque ligne des blocs est décalée de 6 espaces.
   assert.match(y, /content: \|\n {6}#!\/bin\/bash\n/);
