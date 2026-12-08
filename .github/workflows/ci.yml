@@ -122,6 +122,7 @@ jobs:
             set -e
             (command -v useradd || (command -v dnf && dnf install -y shadow-utils)) > /dev/null
             useradd -m iamaster
+            cp /serveur/ia-master-signaler.sh /usr/local/lib/
             # Pas de mémoire d appoint dans un conteneur : on saute cette partie.
             sed -i "s/-lt 3000000 \] \&\& \[ ! -f \/swapfile \]/-lt 0 ]/" /serveur/ia-master-preparer
             bash /serveur/ia-master-preparer > /tmp/preparation.log 2>&1 || (tail -30 /tmp/preparation.log; exit 1)

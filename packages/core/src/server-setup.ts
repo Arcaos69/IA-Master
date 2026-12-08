@@ -21,11 +21,13 @@ export type ServerSetupOptions = {
 const REPORT_LIB = String.raw`# Bibliothèque IA Master : suivi de l'installation.
 signaler() {
   command -v curl > /dev/null || return 0
-  local t
+  local t u k c
+  u=$(printenv IA_MASTER_URL); k=$(printenv IA_MASTER_CLE_PUBLIQUE); c=$(printenv IA_MASTER_CODE_APPAIRAGE)
+  [ -n "$u" ] && [ -n "$k" ] && [ -n "$c" ] || return 0
   t=$(printf '%s' "$1" | tail -c 3000 | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\t\r' '  ' | awk 'BEGIN{ORS="\\n"}{print}')
-  curl -s -o /dev/null --max-time 10 -X POST "$IA_MASTER_URL/functions/v1/engine-pair" \
-    -H "apikey: $IA_MASTER_CLE_PUBLIQUE" -H "content-type: application/json" \
-    --data "{\"code\":\"$IA_MASTER_CODE_APPAIRAGE\",\"report\":\"$(date -u +%H:%M) UTC : $t\"}" || true
+  curl -s -o /dev/null --max-time 10 -X POST "$u/functions/v1/engine-pair" \
+    -H "apikey: $k" -H "content-type: application/json" \
+    --data "{\"code\":\"$c\",\"report\":\"$(date -u +%H:%M) UTC : $t\"}" || true
 }
 `;
 
@@ -77,7 +79,7 @@ export function buildCloudInit(o: ServerSetupOptions): string {
   const launcher = `#!/bin/bash
 # Lance le moteur IA Master (dernière version) avec un trousseau pour la connexion Google.
 set -uo pipefail
-. /usr/local/lib/ia-master-signaler.sh
+. /usr/local/lib/ia-master-signaler.sh 2> /dev/null || signaler() { :; }
 case "$(uname -m)" in
   aarch64|arm64) f=${ENGINE_BINARIES.arm64} ;;
   *) f=${ENGINE_BINARIES.x64} ;;
@@ -106,7 +108,7 @@ set -u
 mkdir -p /var/lib/ia-master
 chown iamaster: /var/lib/ia-master
 [ -f /var/lib/ia-master/.pret ] && exit 0
-. /usr/local/lib/ia-master-signaler.sh
+. /usr/local/lib/ia-master-signaler.sh 2> /dev/null || signaler() { :; }
 # Test sans curl (il peut manquer avant l'installation des paquets).
 if ! timeout 15 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2> /dev/null; then
   echo "Pas d'accès à Internet : ajoute une adresse IP publique à ce serveur (Networking, Public IP)."
