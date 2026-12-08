@@ -131,20 +131,32 @@ end;
 $$;
 reset role;
 
--- Régénérer le script invalide l'ancien code encore inutilisé (script partagé par erreur).
+-- Plusieurs scripts restent valables tant qu'aucun serveur n'est relié ; le premier utilisé annule les autres.
 set role authenticated;
 set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
 create temp table code_ancien as select public.create_engine_pairing() as code;
 create temp table code_nouveau as select public.create_engine_pairing() as code;
-grant select on code_ancien, code_nouveau to service_role;
+create temp table code_annule as select public.create_engine_pairing() as code;
+grant select on code_ancien, code_nouveau, code_annule to service_role, authenticated;
 reset role;
 set role service_role;
 do $$
 begin
-  assert public.consume_engine_pairing((select code from code_ancien)) is null, 'ancien code invalidé';
-  assert public.consume_engine_pairing((select code from code_nouveau)) is not null, 'nouveau code valable';
+  assert public.consume_engine_pairing((select code from code_ancien)) is not null, 'ancien script toujours valable';
+  assert public.consume_engine_pairing((select code from code_nouveau)) is null, 'les autres scripts sont annulés après appairage';
 end;
 $$;
+reset role;
+-- Annulation explicite (script partagé par erreur).
+set role authenticated;
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+drop table code_annule;
+create temp table code_annule as select public.create_engine_pairing() as code;
+grant select on code_annule to service_role;
+do $$ begin assert public.revoke_engine_pairings() = 1, 'un script annulé'; end; $$;
+reset role;
+set role service_role;
+do $$ begin assert public.consume_engine_pairing((select code from code_annule)) is null, 'script annulé refusé'; end; $$;
 reset role;
 
 -- Commandes à distance : visibles par le seul propriétaire.

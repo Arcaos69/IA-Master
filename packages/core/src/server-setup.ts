@@ -119,6 +119,9 @@ EnvironmentFile=/etc/ia-master/moteur.env
 ExecStartPre=+/usr/local/bin/ia-master-preparer
 ExecStart=/usr/local/bin/ia-master-lancer
 TimeoutStartSec=900
+# Journal visible sans connexion dans la console Oracle (« Console history »).
+StandardOutput=journal+console
+StandardError=journal+console
 Restart=always
 RestartSec=15
 

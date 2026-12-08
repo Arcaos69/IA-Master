@@ -224,6 +224,8 @@ export type Database = {
       create_engine_pairing: { Args: Record<never, never>; Returns: string };
       /** Réservé au service_role (fonction engine-pair). */
       consume_engine_pairing: { Args: { p_code: string }; Returns: string | null };
+      /** Annule les scripts de serveur pas encore utilisés ; renvoie leur nombre. */
+      revoke_engine_pairings: { Args: Record<never, never>; Returns: number };
     };
     Enums: {
       project_status: ProjectStatus;

@@ -88,3 +88,10 @@ export async function latestPairing(): Promise<{ created_at: string; used_at: st
   if (error) throw error;
   return data;
 }
+
+/** Annule les scripts pas encore utilisés (partagés par erreur). */
+export async function revokePairings(): Promise<number> {
+  const { data, error } = await client().rpc('revoke_engine_pairings');
+  if (error) throw error;
+  return data;
+}
