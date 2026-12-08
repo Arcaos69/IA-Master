@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errors';
 import { Link, Stack } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -84,7 +85,7 @@ function NewProjectForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
       await createProject({ name: name.trim(), goal: goal.trim() });
       onCreated();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
       setSaving(false);
     }
   }

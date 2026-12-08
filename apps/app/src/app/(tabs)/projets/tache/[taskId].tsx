@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errors';
 import {
   buildTaskPrompt,
   recommend,
@@ -149,7 +150,7 @@ function LaunchViaApi({ task, options, onDone }: { task: Task; options: Recommen
       setMessage({ error: false, text: cost_usd > 0 ? `Terminé. Coût estimé : ${cost_usd.toFixed(3)} $.` : 'Terminé.' });
       onDone();
     } catch (e) {
-      setMessage({ error: true, text: e instanceof Error ? e.message : String(e) });
+      setMessage({ error: true, text: errorMessage(e) });
     } finally {
       setRunning(null);
     }
@@ -235,7 +236,7 @@ function PasteResult({
       setOutput('');
       onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setSaving(false);
     }

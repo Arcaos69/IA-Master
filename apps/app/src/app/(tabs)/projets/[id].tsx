@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errors';
 import {
   findModel,
   LABELS,
@@ -43,7 +44,7 @@ export default function ProjetScreen() {
       await action();
       await tasks.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 

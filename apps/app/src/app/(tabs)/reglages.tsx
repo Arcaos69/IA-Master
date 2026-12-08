@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errors';
 import { LABELS, type AiProvider } from '@ia-master/core';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -63,7 +64,7 @@ function Subscriptions() {
       await action();
       await accounts.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -137,7 +138,7 @@ function ApiKeys() {
       await action();
       await accounts.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setSaving(false);
     }
