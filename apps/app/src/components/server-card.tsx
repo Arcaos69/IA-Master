@@ -19,6 +19,7 @@ import {
   cancelCommand,
   createServerSetup,
   latestPairing,
+  revokePairings,
   listCommands,
   sendCommand,
   sendLoginCode,
@@ -280,6 +281,18 @@ function ServerInstall() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [revoked, setRevoked] = useState<string | null>(null);
+
+  async function revoke() {
+    setError(null);
+    try {
+      const n = await revokePairings();
+      setScript(null);
+      setRevoked(n > 0 ? `${n} script(s) annulé(s). Crée un nouveau script pour ton prochain serveur.` : 'Aucun script à annuler.');
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   async function generate() {
     setBusy(true);
@@ -320,16 +333,17 @@ function ServerInstall() {
         <Chip label="Gemini (Google AI Plus)" selected={gemini} onPress={() => setGemini(!gemini)} />
       </View>
       <View style={styles.row}>
-        <Button label={script ? 'Créer un nouveau script' : 'Créer mon script'} loading={busy} onPress={generate} />
+        {!script && <Button label="Créer mon script" loading={busy} onPress={generate} />}
         {script && <Button variant="secondary" label={copied ? 'Copié ✓' : 'Copier le script'} onPress={copy} />}
       </View>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       {script && (
         <ThemedText type="small" themeColor="textSecondary">
-          Ce script contient un code à usage unique valable 7 jours, qui relie le serveur à ton compte IA Master. Ne le
-          partage pas.
+          Ce script contient un code valable 7 jours, qui relie le serveur à ton compte IA Master. Ne le partage pas. Tu
+          peux recopier le même script autant de fois que nécessaire.
         </ThemedText>
       )}
+      {revoked && <ThemedText type="small">{revoked}</ThemedText>}
 
       <ThemedText type="smallBold">Étape B : rends ton compte Oracle fiable (5 minutes, une seule fois)</ThemedText>
       <ThemedText type="small">
@@ -384,9 +398,12 @@ function ServerInstall() {
         à une seule discussion à la fois.
       </ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Le script contient un code secret : ne le colle nulle part ailleurs que chez Oracle. Si tu l’as partagé, clique
-        « Créer un nouveau script » : l’ancien code ne marche plus.
+        Le script contient un code secret : ne le colle nulle part ailleurs que chez Oracle. Si tu l’as partagé par
+        erreur, annule-le (un serveur pas encore relié ne pourra plus se connecter avec) :
       </ThemedText>
+      <View style={styles.row}>
+        <Button variant="secondary" label="Annuler mes scripts non utilisés" onPress={revoke} />
+      </View>
     </View>
   );
 }
