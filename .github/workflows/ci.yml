@@ -61,6 +61,18 @@ jobs:
             echo "SUPABASE_ANON_KEY=$(jq -r '.PUBLISHABLE_KEY // .ANON_KEY // .anon_key' /tmp/status.json)"
             echo "SUPABASE_SERVICE_KEY=$(jq -r '.SECRET_KEY // .SERVICE_ROLE_KEY // .service_role_key' /tmp/status.json)"
           } >> "$GITHUB_ENV"
+      - name: Sonde Antigravity CLI sous Linux (information)
+        continue-on-error: true
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh && head -40 /tmp/agy-install.sh
+          bash /tmp/agy-install.sh || true
+          export PATH="$HOME/.local/bin:$HOME/.antigravity/bin:$PATH"
+          command -v agy && agy --version
+          agy --help 2>&1 | head -60
+          echo "--- agy models (sans compte)"; timeout 30 agy models 2>&1 | head -20
+          echo "--- agy -p (sans compte)"; timeout 30 agy -p "bonjour" --output-format json 2>&1 | head -20
+          echo "--- agy interactif sans terminal"; timeout 20 agy < /dev/null 2>&1 | head -30
+          echo "--- agy interactif avec pseudo-terminal"; timeout 20 script -qc agy /dev/null < /dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | head -40
       - name: Moteur ↔ base (temps réel, reprise, arrêt, sécurité)
         working-directory: engine
         env:

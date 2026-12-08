@@ -93,7 +93,8 @@ Deno.test({
         throw new Error(`Statut ${statuses} non atteint. Journal du moteur : ${logs.join(' | ')}`);
       };
 
-      // 1. Premier message à Claude.
+      // 1. Premier message à Claude (l'outil prend 1 s : la réponse « en cours » doit être visible).
+      Deno.env.set('FAKE_SLEEP', '1');
       const first = await app.rpc('send_chat_message', {
         p_chat_id: chatId,
         p_content: 'Bonjour',
@@ -105,7 +106,13 @@ Deno.test({
       const reply = await waitFor(first.data!, ['done', 'error']);
       assertEquals(reply.status, 'done', reply.error ?? '');
       assertEquals(reply.content, 'Bonjour !');
-      assert(seen.some((m) => m.id === first.data && m.status === 'running'), 'l’app voit la réponse en cours en direct');
+      Deno.env.delete('FAKE_SLEEP');
+      for (let i = 0; i < 50 && !seen.some((m) => m.id === first.data && m.status === 'done'); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const live = seen.filter((m) => m.id === first.data).map((m) => `${m.status}:${m.content}`);
+      assert(live.includes('running:Bon'), `l’app voit le texte s’écrire en direct (reçu : ${JSON.stringify(live)})`);
+      assert(live.some((x) => x.startsWith('done:')), 'l’app reçoit la fin de la réponse en direct');
       const sessions = (await app.from('chats').select('sessions').eq('id', chatId).single()).data!.sessions;
       assertEquals(sessions['claude-1'], 'sess-123');
       let fake = Deno.readTextFileSync(log);
