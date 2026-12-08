@@ -59,8 +59,14 @@ jobs:
           ls -la dist
       - name: Déposer dans le stockage « moteur »
         run: |
+          # Après une fusion, la migration qui crée le stockage tourne en parallèle : on patiente.
+          for i in $(seq 1 20); do
+            curl -fsS "https://$PROJECT_REF.supabase.co/storage/v1/bucket/moteur" \
+              -H "Authorization: Bearer $SERVICE_KEY" -H "apikey: $SERVICE_KEY" > /dev/null && break
+            echo "Stockage « moteur » pas encore créé, nouvel essai dans 30 s ($i/20)"; sleep 30
+          done
           for f in ia-master-moteur-linux-x64.xz ia-master-moteur-linux-arm64.xz; do
-            curl -fsS -X POST "https://$PROJECT_REF.supabase.co/storage/v1/object/moteur/$f" \
+            curl -fsS --retry 3 -X POST "https://$PROJECT_REF.supabase.co/storage/v1/object/moteur/$f" \
               -H "Authorization: Bearer $SERVICE_KEY" -H "apikey: $SERVICE_KEY" \
               -H "x-upsert: true" -H "cache-control: max-age=60" \
               -H "content-type: application/octet-stream" --data-binary "@engine/dist/$f" > /dev/null
