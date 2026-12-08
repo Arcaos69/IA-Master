@@ -1,0 +1,2 @@
+{"event":"step_update","step_update":{"conversation_id":"conv-9","text_delta":"Salut Antoine"}}
+{"event":"result","result":{"conversation_id":"conv-9","status":"SUCCESS","response":"Salut Antoine"}}

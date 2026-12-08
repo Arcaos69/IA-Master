@@ -1,0 +1,82 @@
+// Antigravity CLI (agy), l'outil officiel de Google qui remplace Gemini CLI pour les abonnements
+// Google One / AI Plus depuis le 18/06/2026. Doc : https://antigravity.google/docs/cli/headless
+// (vérifiée le 08/12/2026). Usage décompté de l'abonnement, comme en mode interactif.
+import { num, parseJsonLine, str, type ToolEvent } from '../events.ts';
+
+export function antigravityArgs(o: { prompt: string; model?: string | null; conversation?: string | null }) {
+  const args = ['-p', o.prompt, '--output-format', 'stream-json', '--print-timeout', '15m'];
+  if (o.model) args.push('--model', o.model);
+  if (o.conversation) args.push('--conversation', o.conversation);
+  return args;
+}
+
+export function parseAntigravityLine(line: string): ToolEvent[] {
+  const o = parseJsonLine(line);
+  if (!o) return [];
+  const events: ToolEvent[] = [];
+  if (o.event === 'step_update') {
+    const s = (o.step_update ?? {}) as Record<string, unknown>;
+    const id = str(s.conversation_id);
+    if (id) events.push({ kind: 'session', id });
+    if (typeof s.text_delta === 'string' && s.text_delta) events.push({ kind: 'delta', text: s.text_delta });
+  } else if (o.event === 'result') {
+    events.push(...resultEvents((o.result ?? {}) as Record<string, unknown>));
+  } else if ('conversation_id' in o && 'response' in o) {
+    // Enveloppe JSON simple (--output-format json).
+    events.push(...resultEvents(o));
+  }
+  return events;
+}
+
+function resultEvents(r: Record<string, unknown>): ToolEvent[] {
+  const events: ToolEvent[] = [];
+  const id = str(r.conversation_id);
+  if (id) events.push({ kind: 'session', id });
+  const rawError =
+    typeof r.error === 'string'
+      ? r.error
+      : r.error && typeof r.error === 'object'
+        ? String((r.error as Record<string, unknown>).message ?? JSON.stringify(r.error))
+        : '';
+  const status = String(r.status ?? '').toUpperCase();
+  const failed = Boolean(rawError) || status === 'ERROR' || status === 'FAILED';
+  const usage = (r.usage ?? {}) as Record<string, unknown>;
+  const seconds = num(r.duration_seconds);
+  events.push({
+    kind: 'final',
+    text: failed ? '' : typeof r.response === 'string' ? r.response : '',
+    error: failed ? explainAntigravityError(rawError || status) : undefined,
+    usage: {
+      input_tokens: num(usage.input_tokens),
+      output_tokens: num(usage.output_tokens),
+      duration_ms: seconds === undefined ? undefined : Math.round(seconds * 1000),
+    },
+  });
+  return events;
+}
+
+export function explainAntigravityError(raw: string): string {
+  const t = raw.toLowerCase();
+  if (/authentication required|not signed in|login|unauthenticated|credentials/.test(t)) {
+    return 'Antigravity n’est pas connecté à ton compte Google sur ton PC. Relance le moteur et choisis « Connecter mes comptes ».';
+  }
+  if (/quota|rate limit|resource_exhausted|limit/.test(t)) {
+    return `Limite d’utilisation de ton abonnement Google atteinte pour l’instant. (${raw.trim().slice(0, 200)})`;
+  }
+  if (/conversation.*not found|unknown conversation/.test(t)) return 'SESSION_INTROUVABLE';
+  return raw.trim() || 'Antigravity a échoué sans message.';
+}
+
+/** Lit la sortie de « agy models » (texte) : un identifiant de modèle par ligne. */
+export function parseAntigravityModels(output: string): { id: string; label: string }[] {
+  const models: { id: string; label: string }[] = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^[-*•]\s*/, '');
+    const m = line.match(/^([a-z][a-z0-9._-]*[a-z0-9])(?:\s+[-–(:]?\s*(.*))?$/i);
+    if (!m || !/\d|gemini|flash|pro|neon|hydrogen/i.test(m[1])) continue;
+    if (models.some((x) => x.id === m[1])) continue;
+    const extra = (m[2] ?? '').replace(/[)]$/, '').trim();
+    models.push({ id: m[1], label: extra && extra.length < 60 ? `${m[1]} (${extra})` : m[1] });
+  }
+  return models;
+}

@@ -1,0 +1,12 @@
+{
+  "imports": {
+    "@ia-master/core": "../packages/core/src/index.ts",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.120.0"
+  },
+  "tasks": {
+    "start": "deno run --allow-all src/main.ts",
+    "test": "deno test --allow-all test/",
+    "check": "deno check src/main.ts test/",
+    "build:windows": "deno compile --allow-all --no-check --target x86_64-pc-windows-msvc --output dist/ia-master-moteur.exe src/main.ts"
+  }
+}

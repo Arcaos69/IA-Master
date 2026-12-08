@@ -55,6 +55,8 @@ export const Fonts = Platform.select({
 export const Accent = {
   primary: '#3c87f7',
   danger: '#d93025',
+  success: '#1e9e5a',
+  muted: '#8b8d98',
   onPrimary: '#ffffff',
 } as const;
 

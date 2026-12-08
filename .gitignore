@@ -7,3 +7,7 @@ node_modules/
 # Supabase local
 supabase/.branches/
 supabase/.temp/
+
+# Moteur local
+engine/dist/
+e2e/captures/

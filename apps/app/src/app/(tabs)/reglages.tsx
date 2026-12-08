@@ -3,6 +3,7 @@ import { LABELS, type AiProvider } from '@ia-master/core';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { EngineStatusCard } from '@/components/engine-status';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -26,14 +27,15 @@ export default function ReglagesScreen() {
   const { session } = useAuth();
   return (
     <Screen title="Réglages">
+      <EngineStatusCard />
       <Subscriptions />
       <ApiKeys />
 
       <ThemedView type="backgroundElement" style={styles.card}>
-        <ThemedText type="smallBold">Connecteur pour Claude et Gemini</ThemedText>
+        <ThemedText type="smallBold">Connecteur pour Claude.ai et Claude Code</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
           Ajoute cette adresse comme connecteur personnalisé dans Claude.ai (Paramètres, Connecteurs) sur chacun de tes
-          comptes, dans Claude Code ou dans Gemini CLI. Ils pourront lire tes projets et y déposer leurs résultats,
+          comptes, ou dans Claude Code. Ils pourront lire tes projets et y déposer leurs résultats,
           avec le quota de ton abonnement.
         </ThemedText>
         <ThemedText type="code" selectable>

@@ -13,6 +13,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
+import { StartChatButton } from '@/components/start-chat-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
@@ -57,6 +58,11 @@ export default function ProjetScreen() {
       )}
 
       {project.data && <ProjectHeader project={project.data} onSaved={project.reload} />}
+      {project.data && (
+        <View style={styles.actionsStart}>
+          <StartChatButton variant="secondary" label="Discuter de ce projet avec une IA" projectId={id} />
+        </View>
+      )}
 
       <NewTaskForm
         onSubmit={(title, kind) =>

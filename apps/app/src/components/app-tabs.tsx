@@ -20,6 +20,14 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
+      <NativeTabs.Trigger name="discussions">
+        <NativeTabs.Trigger.Label>Discussions</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          src={require('@/assets/images/tabIcons/home.png')}
+          renderingMode="template"
+        />
+      </NativeTabs.Trigger>
+
       <NativeTabs.Trigger name="reglages">
         <NativeTabs.Trigger.Label>Réglages</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon

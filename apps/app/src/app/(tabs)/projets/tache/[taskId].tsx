@@ -15,6 +15,7 @@ import { useCallback, useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
+import { StartChatButton } from '@/components/start-chat-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
@@ -74,7 +75,11 @@ export default function TacheScreen() {
           </ThemedText>
           {data.task.description ? <ThemedText>{data.task.description}</ThemedText> : null}
 
-          <RecommendationCard recommendations={data.recommendations} hasAccounts={data.hasAccounts} />
+          <RecommendationCard
+            recommendations={data.recommendations}
+            hasAccounts={data.hasAccounts}
+            taskId={data.task.id}
+          />
           {data.apiOptions.length > 0 && (
             <LaunchViaApi task={data.task} options={data.apiOptions} onDone={bundle.reload} />
           )}
@@ -94,6 +99,7 @@ export default function TacheScreen() {
 }
 
 const ROUTE_HINT: Record<string, string> = {
+  local_engine: 'Clique « Discuter » : la réponse s’écrit ici, avec ton abonnement, via le moteur sur ton PC.',
   subscription_mcp: 'Dans Claude.ai ou Claude Code, demande : « prends la prochaine tâche dans IA Master ».',
   manual: 'Copie la consigne ci-dessous et colle-la dans l’app officielle.',
   api: 'Utilise « Lancer directement » ci-dessous : la réponse arrive ici.',
@@ -102,10 +108,13 @@ const ROUTE_HINT: Record<string, string> = {
 function RecommendationCard({
   recommendations,
   hasAccounts,
+  taskId,
 }: {
   recommendations: Recommendation[];
   hasAccounts: boolean;
+  taskId: string;
 }) {
+  const viaEngine = recommendations.find((r) => r.route.channel === 'local_engine');
   const [first, ...others] = recommendations;
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
@@ -124,6 +133,14 @@ function RecommendationCard({
               Sinon : {others.slice(0, 2).map((r) => r.model.label).join(', ')}.
             </ThemedText>
           )}
+          <View style={styles.row}>
+            <StartChatButton
+              variant={viaEngine ? 'primary' : 'secondary'}
+              label={viaEngine ? `Discuter avec ${viaEngine.model.label}` : 'Discuter de cette tâche'}
+              taskId={taskId}
+              modelId={viaEngine?.model.id}
+            />
+          </View>
         </>
       ) : (
         <ThemedText themeColor="textSecondary">Aucune IA disponible pour ce type de tâche.</ThemedText>

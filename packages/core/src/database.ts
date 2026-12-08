@@ -1,6 +1,15 @@
 // Types de la base pour @supabase/supabase-js, écrits à la main à partir de la migration initiale.
 // À remplacer par `supabase gen types typescript` une fois le projet Supabase créé.
-import type { AccountKind, AiProvider, ProjectStatus, TaskKind, TaskStatus, WorkChannel } from './domain.ts';
+// Tables des discussions : migration 20261208090000_discussions_moteur_local.sql.
+import type {
+  AccountKind,
+  AiProvider,
+  EngineTool,
+  ProjectStatus,
+  TaskKind,
+  TaskStatus,
+  WorkChannel,
+} from './domain.ts';
 
 type Timestamps = { created_at: string; updated_at: string };
 
@@ -64,6 +73,67 @@ export type Note = {
   body: string;
 } & Timestamps;
 
+/** Un profil du moteur local : un outil officiel connecté à un compte (ex. « Claude, compte 2 »). */
+export type EngineProfile = {
+  id: string;
+  tool: EngineTool;
+  label: string;
+  /** Vrai quand l'outil est installé et connecté à un compte. */
+  ready: boolean;
+  /** Explication quand il n'est pas prêt (en français). */
+  detail?: string;
+  models: { id: string; label: string }[];
+};
+
+export type Engine = {
+  id: string;
+  owner_id: string;
+  name: string;
+  platform: string;
+  version: string;
+  profiles: EngineProfile[];
+  last_seen_at: string;
+  created_at: string;
+};
+
+export type Chat = {
+  id: string;
+  owner_id: string;
+  project_id: string | null;
+  task_id: string | null;
+  title: string;
+  engine_id: string | null;
+  profile_id: string | null;
+  model: string | null;
+  system_context: string;
+  sessions: Record<string, string>;
+} & Timestamps;
+
+export const CHAT_MESSAGE_STATUSES = ['pending', 'running', 'done', 'error', 'cancel_requested', 'cancelled'] as const;
+export type ChatMessageStatus = (typeof CHAT_MESSAGE_STATUSES)[number];
+
+export type ChatUsage = {
+  input_tokens?: number;
+  output_tokens?: number;
+  /** Estimation de l'outil ; avec un abonnement, rien n'est facturé en plus. */
+  cost_usd?: number;
+  duration_ms?: number;
+};
+
+export type ChatMessage = {
+  id: string;
+  owner_id: string;
+  chat_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  status: ChatMessageStatus;
+  engine_id: string | null;
+  profile_id: string | null;
+  model: string | null;
+  error: string | null;
+  usage: ChatUsage | null;
+} & Timestamps;
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -88,12 +158,28 @@ export type Database = {
       tasks: TableDef<Task, InsertOf<Task, 'project_id' | 'title'>>;
       runs: TableDef<Run, InsertOf<Run, 'task_id' | 'model_id' | 'provider' | 'channel'>>;
       notes: TableDef<Note, InsertOf<Note, 'project_id'>>;
+      engines: TableDef<Engine, InsertOf<Engine, 'name'>>;
+      chats: TableDef<Chat, Partial<Omit<Chat, Generated>>>;
+      chat_messages: TableDef<ChatMessage, InsertOf<ChatMessage, 'chat_id' | 'role'>>;
     };
     Views: Record<never, never>;
     Functions: {
       set_provider_key: { Args: { p_account_id: string; p_api_key: string }; Returns: undefined };
       /** Réservé au service_role (fonctions serveur). */
       get_provider_key: { Args: { p_account_id: string }; Returns: string | null };
+      /** Écrit le message et la réponse en attente ; renvoie l'id de la réponse. */
+      send_chat_message: {
+        Args: {
+          p_chat_id: string;
+          p_content: string;
+          p_engine_id: string | null;
+          p_profile_id: string | null;
+          p_model: string | null;
+        };
+        Returns: string;
+      };
+      /** Réserve la prochaine réponse à produire pour ce moteur (0 ou 1 ligne). */
+      claim_chat_job: { Args: { p_engine_id: string }; Returns: ChatMessage[] };
     };
     Enums: {
       project_status: ProjectStatus;
