@@ -1,4 +1,4 @@
-// POST /functions/v1/engine-pair { code } → { email, token_hash } (voir pair.ts).
+// POST /functions/v1/engine-pair { code } → { email, token_hash } ; { code, report } → suivi d'installation (voir pair.ts).
 import type { Database } from '@ia-master/core';
 import { withSupabase } from '@supabase/server';
 
@@ -14,6 +14,11 @@ export default {
           const { data, error } = await supabaseAdmin.rpc('consume_engine_pairing', { p_code: code });
           if (error) throw error;
           return (data as string | null) ?? null;
+        },
+        async report(code, text) {
+          const { data, error } = await supabaseAdmin.rpc('record_engine_report', { p_code: code, p_report: text });
+          if (error) throw error;
+          return data === true;
         },
         async emailOf(userId) {
           const { data } = await supabaseAdmin.auth.admin.getUserById(userId);

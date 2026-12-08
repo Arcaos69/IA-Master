@@ -199,7 +199,7 @@ Deno.test({
     const { detectProfiles } = await import('../src/detect.ts');
     const { registerEngine } = await import('../src/engine.ts');
     const { defaultLoginSpec, defaultLogout, startCommands } = await import('../src/commands.ts');
-    const { pairWithCode, serverConfig } = await import('../src/server.ts');
+    const { pairWithCode, reportInstall, serverConfig } = await import('../src/server.ts');
     const { createDb } = await import('../src/supabase.ts');
 
     const admin = createClient<Database>(url!, service!, { auth: { persistSession: false } });
@@ -217,6 +217,10 @@ Deno.test({
     const cfg = serverConfig(defaultConfig(), (k) => env[k]);
     saveConfig(cfg);
     const db = createDb(cfg);
+    // Suivi de l'installation : visible dans l'app avant l'appairage.
+    await reportInstall(cfg, code, 'Paquets installés.');
+    const suivi = await app.from('engine_pairings').select('last_report').is('used_at', null).single();
+    assertStringIncludes(suivi.data?.last_report ?? '', 'Paquets installés.');
     assertEquals(await pairWithCode(db, cfg, code), email);
     // Code à usage unique.
     const other = createDb({ ...cfg, auth: {} });

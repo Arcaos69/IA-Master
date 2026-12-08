@@ -7,6 +7,7 @@ const y = buildCloudInit({
   supabaseUrl: Deno.env.get('SUPABASE_PROD_URL') ?? 'https://cqdollkbaomjqxamtnsg.supabase.co',
   pairingCode: '0'.repeat(48),
   keyringPassword: 'TrousseauDeTest2345678',
+  publishableKey: 'sb_publishable_test_ci_sans_effet',
   claudeAccounts: 1,
   gemini: true,
   name: 'Test CI',

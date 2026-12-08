@@ -169,6 +169,9 @@ export type EnginePairing = {
   code_hash: string;
   expires_at: string;
   used_at: string | null;
+  /** Dernier message d'installation envoyé par le serveur avant d'être relié. */
+  last_report: string | null;
+  reported_at: string | null;
   created_at: string;
 };
 
@@ -226,6 +229,8 @@ export type Database = {
       consume_engine_pairing: { Args: { p_code: string }; Returns: string | null };
       /** Annule les scripts de serveur pas encore utilisés ; renvoie leur nombre. */
       revoke_engine_pairings: { Args: Record<never, never>; Returns: number };
+      /** Réservé au service_role (fonction engine-pair). */
+      record_engine_report: { Args: { p_code: string; p_report: string }; Returns: boolean };
     };
     Enums: {
       project_status: ProjectStatus;
