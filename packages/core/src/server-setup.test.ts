@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { buildCloudInit, randomKeyringPassword } from './server-setup.ts';
+
+const base = {
+  supabaseUrl: 'https://abc.supabase.co',
+  pairingCode: 'a'.repeat(48),
+  keyringPassword: 'Abcdefgh23456789Xyz',
+  claudeAccounts: 2,
+  gemini: true,
+  name: 'Serveur IA (Oracle)',
+};
+
+test('cloud-init : service permanent, code d’appairage, binaire adapté au processeur', () => {
+  const y = buildCloudInit(base);
+  assert.ok(y.startsWith('#cloud-config\n'));
+  assert.match(y, /IA_MASTER_CODE_APPAIRAGE=a{48}\n/);
+  assert.match(y, /IA_MASTER_CLAUDE_COMPTES=2\n/);
+  assert.match(y, /IA_MASTER_GEMINI=oui\n/);
+  assert.match(y, /https:\/\/abc\.supabase\.co\/storage\/v1\/object\/public\/moteur\/\$f/);
+  assert.match(y, /aarch64\|arm64\) f=ia-master-moteur-linux-arm64\.xz/);
+  assert.match(y, /Restart=always/);
+  assert.match(y, /permissions: '0600'/);
+  assert.match(y, /enable, --now, ia-master.service/);
+  // Indentation YAML cohérente : chaque ligne des blocs est décalée de 6 espaces.
+  assert.match(y, /content: \|\n {6}#!\/bin\/bash\n/);
+  assert.ok(!/\t/.test(y));
+});
+
+test('cloud-init : valeurs refusées ou nettoyées', () => {
+  assert.throws(() => buildCloudInit({ ...base, pairingCode: 'xyz' }));
+  assert.throws(() => buildCloudInit({ ...base, keyringPassword: 'court' }));
+  assert.throws(() => buildCloudInit({ ...base, supabaseUrl: 'http://abc' }));
+  const y = buildCloudInit({ ...base, name: 'A"$(rm -rf /)\nB', claudeAccounts: 9, gemini: false });
+  assert.match(y, /IA_MASTER_NOM=A\(rm -rf \/\)B\n/);
+  assert.match(y, /IA_MASTER_CLAUDE_COMPTES=5\n/);
+  assert.match(y, /IA_MASTER_GEMINI=non\n/);
+});
+
+test('mot de passe du trousseau aléatoire', () => {
+  const a = randomKeyringPassword();
+  assert.match(a, /^[A-Za-z0-9]{24}$/);
+  assert.notEqual(a, randomKeyringPassword());
+});

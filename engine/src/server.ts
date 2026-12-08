@@ -1,0 +1,128 @@
+// Mode serveur : le moteur tourne en permanence sur un serveur dans le cloud (Oracle Cloud gratuit),
+// sans écran. Il se relie au compte IA Master d'Antoine par un code d'appairage à usage unique,
+// installe lui-même les outils officiels, et les comptes se connectent depuis l'app (Réglages).
+import type { EngineProfile } from '@ia-master/core';
+
+import { type EngineConfig, loadConfig, saveConfig } from './config.ts';
+import { say, time } from './console.ts';
+import { defaultLoginSpec, defaultLogout, startCommands } from './commands.ts';
+import { detectProfiles } from './detect.ts';
+import { registerEngine, startEngine } from './engine.ts';
+import { resolveCommand, runTool } from './process.ts';
+import { runOfficialTool } from './runners.ts';
+import { createDb, type Db, supabaseSettings } from './supabase.ts';
+
+/** Installateurs officiels (Linux). Vérifiés le 08/12/2026. */
+export const INSTALLERS: Record<string, string> = {
+  claude: 'curl -fsSL https://claude.ai/install.sh | bash',
+  agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+};
+
+export function serverConfig(cfg: EngineConfig, env: (k: string) => string | undefined): EngineConfig {
+  const count = Math.min(Math.max(Number(env('IA_MASTER_CLAUDE_COMPTES') ?? '2') || 2, 0), 5);
+  const claudeProfiles = Array.from({ length: count }, (_, i) => {
+    const id = `claude-${i + 1}`;
+    return cfg.claudeProfiles.find((p) => p.id === id) ?? { id, label: `Claude (compte ${i + 1})` };
+  });
+  return {
+    ...cfg,
+    engineName: env('IA_MASTER_NOM') || (cfg.engineId ? cfg.engineName : 'Serveur IA (cloud)'),
+    claudeProfiles,
+    antigravity: env('IA_MASTER_GEMINI') !== 'non',
+    setupDone: true,
+  };
+}
+
+/** Échange le code d'appairage contre une session IA Master (fonction engine-pair). */
+export async function pairWithCode(db: Db, cfg: EngineConfig, code: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  const s = supabaseSettings(cfg);
+  if (!s) throw new Error('Adresse d’IA Master inconnue.');
+  const res = await fetchImpl(`${s.url}/functions/v1/engine-pair`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: s.key },
+    body: JSON.stringify({ code: code.trim() }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { email?: string; token_hash?: string; error?: string };
+  if (!res.ok || !body.token_hash) throw new Error(body.error ?? `Appairage refusé (HTTP ${res.status}).`);
+  const { error } = await db.auth.verifyOtp({ token_hash: body.token_hash, type: 'magiclink' });
+  if (error) throw new Error(`Appairage refusé : ${error.message}`);
+  return body.email ?? '';
+}
+
+async function installMissingTools(cfg: EngineConfig, log: (m: string) => void): Promise<void> {
+  const wanted = [...(cfg.claudeProfiles.length ? ['claude'] : []), ...(cfg.antigravity ? ['agy'] : [])];
+  for (const name of wanted) {
+    if (resolveCommand(name)) continue;
+    log(`Installation de ${name} (outil officiel)…`);
+    const r = await runTool({ tool: { path: '/bin/bash', viaCmd: false }, args: ['-c', INSTALLERS[name]], timeoutMs: 10 * 60_000 });
+    log(r.code === 0 && resolveCommand(name) ? `✓ ${name} installé.` : `✗ Installation de ${name} échouée : ${r.stderr.slice(-300)}`);
+  }
+}
+
+export async function runServer(): Promise<void> {
+  const log = (msg: string) => say(`[${time()}] ${msg}`);
+  const env = (k: string) => Deno.env.get(k);
+  let cfg = serverConfig(loadConfig(), env);
+  saveConfig(cfg);
+  if (!supabaseSettings(cfg)) throw new Error('Adresse d’IA Master inconnue : programme mal compilé.');
+  const db = createDb(cfg);
+
+  const { data } = await db.auth.getSession();
+  let user = data.session ? (await db.auth.getUser()).data.user : null;
+  if (!user) {
+    const code = env('IA_MASTER_CODE_APPAIRAGE');
+    if (!code) throw new Error('Pas encore relié à IA Master : il manque le code d’appairage (Réglages → Mon serveur IA).');
+    const email = await pairWithCode(db, cfg, code);
+    log(`✓ Relié au compte IA Master ${email}.`);
+    user = (await db.auth.getUser()).data.user;
+  }
+  log(`Compte IA Master : ${user?.email ?? '?'}`);
+
+  await installMissingTools(cfg, log);
+  cfg = loadConfig();
+  let profiles: EngineProfile[] = await detectProfiles(cfg);
+  for (const p of profiles) log(`${p.ready ? '✓' : '✗'} ${p.label}${p.ready ? '' : ` : ${p.detail ?? ''}`}`);
+
+  const engineId = await registerEngine(db, cfg, profiles, 'server');
+  await db
+    .from('chat_messages')
+    .update({ status: 'error', error: 'Le serveur a redémarré pendant la réponse. Renvoie ton message.' })
+    .eq('engine_id', engineId)
+    .in('status', ['running', 'cancel_requested']);
+  await db
+    .from('engine_commands')
+    .update({ status: 'error', code: null, message: 'Le serveur a redémarré. Recommence.' })
+    .eq('engine_id', engineId)
+    .in('status', ['running', 'waiting_code', 'code_sent']);
+
+  const redetect = async () => (profiles = await detectProfiles(cfg));
+  const engine = startEngine({ db, engineId, profiles: () => profiles, redetect, runTool: runOfficialTool, log });
+  const commands = startCommands({
+    db,
+    engineId,
+    deps: {
+      profiles: () => profiles,
+      redetect: async () => {
+        const list = await redetect();
+        await db.from('engines').update({ profiles: list, last_seen_at: new Date().toISOString() }).eq('id', engineId);
+        return list;
+      },
+      loginSpec: defaultLoginSpec,
+      logout: defaultLogout,
+      restart: () => setTimeout(() => stop(0), 500),
+      log,
+    },
+  });
+  log('✓ Serveur en ligne.');
+
+  let stopping = false;
+  const stop = async (code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    await commands.stop().catch(() => {});
+    await engine.stop().catch(() => {});
+    Deno.exit(code);
+  };
+  Deno.addSignalListener('SIGTERM', () => stop(0));
+  Deno.addSignalListener('SIGINT', () => stop(0));
+}

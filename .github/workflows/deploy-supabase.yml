@@ -45,3 +45,4 @@ jobs:
         run: |
           supabase functions deploy mcp --use-api --yes
           supabase functions deploy run-task --use-api --yes
+          supabase functions deploy engine-pair --use-api --yes

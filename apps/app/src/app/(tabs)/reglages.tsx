@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { EngineStatusCard } from '@/components/engine-status';
+import { ServerCard } from '@/components/server-card';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -27,6 +28,7 @@ export default function ReglagesScreen() {
   const { session } = useAuth();
   return (
     <Screen title="Réglages">
+      <ServerCard />
       <EngineStatusCard />
       <Subscriptions />
       <ApiKeys />

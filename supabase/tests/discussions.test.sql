@@ -96,3 +96,54 @@ exception when insufficient_privilege then null;
 end;
 $$;
 reset role;
+
+-- Appairage d'un serveur : code à usage unique, propriétaire retrouvé, empreinte seule stockée.
+set role authenticated;
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+create temp table code_test as select public.create_engine_pairing() as code;
+grant select on code_test to service_role, authenticated;
+do $$
+declare v_code text; v_n int;
+begin
+  select code into v_code from code_test;
+  assert length(v_code) = 48, 'code de 48 caractères';
+  select count(*) into v_n from public.engine_pairings where code_hash = v_code; assert v_n = 0, 'code jamais stocké en clair';
+  -- Un utilisateur ne peut pas consommer un code lui-même.
+  begin
+    perform public.consume_engine_pairing(v_code);
+    raise exception 'aurait dû être refusé';
+  exception when insufficient_privilege then null;
+  end;
+end;
+$$;
+reset role;
+set role service_role;
+do $$
+declare v_code text; v_owner uuid;
+begin
+  select code into v_code from code_test;
+  v_owner := public.consume_engine_pairing(v_code);
+  assert v_owner = 'aaaaaaaa-0000-0000-0000-000000000001', 'propriétaire retrouvé';
+  v_owner := public.consume_engine_pairing(v_code);
+  assert v_owner is null, 'code à usage unique';
+  assert public.consume_engine_pairing('faux') is null, 'faux code refusé';
+end;
+$$;
+reset role;
+
+-- Commandes à distance : visibles par le seul propriétaire.
+set role authenticated;
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+insert into public.engine_commands (engine_id, kind, profile_id) values ('eeeeeeee-0000-0000-0000-000000000001', 'login', 'claude-1');
+set request.jwt.claim.sub = 'bbbbbbbb-0000-0000-0000-000000000002';
+do $$
+begin
+  assert (select count(*) from public.engine_commands) = 0, 'commandes invisibles pour un autre';
+  begin
+    insert into public.engine_commands (engine_id, kind) values ('eeeeeeee-0000-0000-0000-000000000001', 'update');
+    raise exception 'aurait dû être refusé';
+  exception when foreign_key_violation then null;
+  end;
+end;
+$$;
+reset role;

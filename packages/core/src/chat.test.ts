@@ -24,6 +24,7 @@ const engine = (id: string, seenSecondsAgo: number, profiles: Engine['profiles']
   id,
   owner_id: 'u',
   name: id,
+  kind: 'pc',
   platform: 'windows',
   version: '1',
   profiles,

@@ -45,19 +45,24 @@ export function supabaseStore(db: Db): JobStore {
   };
 }
 
-export async function registerEngine(db: Db, cfg: EngineConfig, profiles: EngineProfile[]): Promise<string> {
+export async function registerEngine(
+  db: Db,
+  cfg: EngineConfig,
+  profiles: EngineProfile[],
+  kind: 'pc' | 'server' = 'pc',
+): Promise<string> {
   const platform = `${Deno.build.os} ${Deno.build.arch}`;
   if (cfg.engineId) {
     const { data } = await db
       .from('engines')
-      .update({ name: cfg.engineName, platform, version: BUILD_INFO.version, profiles })
+      .update({ name: cfg.engineName, platform, version: BUILD_INFO.version, profiles, kind })
       .eq('id', cfg.engineId)
       .select('id');
     if (data && data.length > 0) return cfg.engineId;
   }
   const { data, error } = await db
     .from('engines')
-    .insert({ name: cfg.engineName, platform, version: BUILD_INFO.version, profiles })
+    .insert({ name: cfg.engineName, platform, version: BUILD_INFO.version, profiles, kind })
     .select('id')
     .single();
   if (error) throw new Error(`Impossible d’enregistrer ce PC dans IA Master : ${error.message}`);

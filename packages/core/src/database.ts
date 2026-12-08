@@ -89,6 +89,8 @@ export type Engine = {
   id: string;
   owner_id: string;
   name: string;
+  /** pc : sur un ordinateur d'Antoine ; server : sur un serveur dans le cloud (toujours allumé). */
+  kind: 'pc' | 'server';
   platform: string;
   version: string;
   profiles: EngineProfile[];
@@ -134,6 +136,32 @@ export type ChatMessage = {
   usage: ChatUsage | null;
 } & Timestamps;
 
+export const ENGINE_COMMAND_STATUSES = [
+  'pending',
+  'running',
+  'waiting_code',
+  'code_sent',
+  'done',
+  'error',
+  'cancelled',
+] as const;
+export type EngineCommandStatus = (typeof ENGINE_COMMAND_STATUSES)[number];
+
+/** Commande envoyée à un moteur depuis l'app (connexion d'un compte, mise à jour…). */
+export type EngineCommand = {
+  id: string;
+  owner_id: string;
+  engine_id: string;
+  kind: 'login' | 'logout' | 'update' | 'refresh';
+  profile_id: string | null;
+  status: EngineCommandStatus;
+  /** Lien officiel de connexion (Anthropic ou Google) à ouvrir. */
+  url: string | null;
+  /** Code recopié depuis la page officielle ; effacé dès sa transmission. */
+  code: string | null;
+  message: string | null;
+} & Timestamps;
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -161,6 +189,7 @@ export type Database = {
       engines: TableDef<Engine, InsertOf<Engine, 'name'>>;
       chats: TableDef<Chat, Partial<Omit<Chat, Generated>>>;
       chat_messages: TableDef<ChatMessage, InsertOf<ChatMessage, 'chat_id' | 'role'>>;
+      engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
     };
     Views: Record<never, never>;
     Functions: {
@@ -180,6 +209,10 @@ export type Database = {
       };
       /** Réserve la prochaine réponse à produire pour ce moteur (0 ou 1 ligne). */
       claim_chat_job: { Args: { p_engine_id: string }; Returns: ChatMessage[] };
+      /** Code d'appairage d'un serveur, affiché une seule fois (seule son empreinte est gardée). */
+      create_engine_pairing: { Args: Record<never, never>; Returns: string };
+      /** Réservé au service_role (fonction engine-pair). */
+      consume_engine_pairing: { Args: { p_code: string }; Returns: string | null };
     };
     Enums: {
       project_status: ProjectStatus;

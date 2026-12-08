@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
 # Faux Claude Code pour les tests : enregistre ce qu'il reçoit et répond en stream-json.
+if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
+  echo "ARGS:$* CONFIG:${CLAUDE_CONFIG_DIR} BROWSER:${BROWSER}" >> "${FAKE_LOG}"
+  echo "Opening browser to sign in…"
+  echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&state=etat123"
+  printf 'Paste code here if prompted > '
+  read -r code
+  echo "CODE:${code}" >> "${FAKE_LOG}"
+  if [ "$code" = "BON-CODE" ]; then mkdir -p "${CLAUDE_CONFIG_DIR}"; touch "${CLAUDE_CONFIG_DIR}/.connecte"; echo "Login successful."; exit 0; fi
+  echo "Invalid code" >&2; exit 1
+fi
+if [ "$1" = "auth" ] && [ "$2" = "logout" ]; then rm -f "${CLAUDE_CONFIG_DIR}/.connecte"; exit 0; fi
+if [ "$1" = "auth" ] && [ -n "$FAKE_NEED_LOGIN" ] && [ ! -f "${CLAUDE_CONFIG_DIR}/.connecte" ]; then
+  echo '{"loggedIn":false,"authMethod":"none"}'; exit 1
+fi
 prompt=$(cat)
 {
   echo "ARGS:$*"

@@ -60,7 +60,10 @@ try {
   await page.getByText('Salut Antoine', { exact: true }).waitFor({ timeout: 15_000 });
 
   await page.getByText('Réglages', { exact: true }).first().click();
-  await page.getByText('Mon PC (moteur IA Master)').waitFor();
+  await page.getByText('Mon PC (facultatif)').waitFor();
+  await page.getByText('Mon serveur IA (toujours allumé, gratuit)').waitFor();
+  await page.getByRole('button', { name: 'Créer mon script' }).click();
+  await page.getByRole('button', { name: 'Copier le script' }).waitFor({ timeout: 15_000 });
   await page.screenshot({ path: `${out}4-reglages.png`, fullPage: true });
 
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });

@@ -26,14 +26,24 @@ export function OnlineDot({ online }: { online: boolean }) {
 
 /** « Mon PC » : état du moteur local, comptes prêts, et comment l'installer. */
 export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
-  const { engines, isOnline, error, reload } = useEngines();
+  const all = useEngines();
+  const { isOnline, error, reload } = all;
+  // Réglages : seulement les PC (les serveurs ont leur propre carte). Discussions : tous les moteurs.
+  const engines = compact ? all.engines : all.engines.filter((e) => e.kind !== 'server');
 
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">Mon PC (moteur IA Master)</ThemedText>
+      <ThemedText type="smallBold">{compact ? 'Mes moteurs IA' : 'Mon PC (facultatif)'}</ThemedText>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       {engines.length === 0 ? (
-        <InstallSteps />
+        compact ? (
+          <ThemedText type="small">
+            Pour discuter avec Claude et Gemini ici, avec tes abonnements, installe ton serveur IA gratuit : onglet
+            Réglages, carte « Mon serveur IA ».
+          </ThemedText>
+        ) : (
+          <InstallSteps />
+        )
       ) : (
         engines.map((engine) => {
           const online = isOnline(engine);
@@ -56,9 +66,11 @@ export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
               {!compact && !online && (
                 <View style={styles.row}>
                   <ThemedText type="small" themeColor="textSecondary">
-                    Rallume ton PC ou relance « IA Master - moteur ».
+                    {engine.kind === 'server' ? 'Voir Réglages, « Mon serveur IA ».' : 'Rallume ton PC ou relance « IA Master - moteur ».'}
                   </ThemedText>
-                  <Button variant="secondary" label="Retirer ce PC" onPress={() => deleteEngine(engine.id).then(reload)} />
+                  {engine.kind !== 'server' && (
+                    <Button variant="secondary" label="Retirer ce PC" onPress={() => deleteEngine(engine.id).then(reload)} />
+                  )}
                 </View>
               )}
             </View>
@@ -70,10 +82,10 @@ export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
           Pour mettre à jour le moteur ou l’installer sur un autre PC, télécharge la dernière version.
         </ThemedText>
       )}
-      {(!compact || engines.length === 0) && (
+      {!compact && (
         <View style={styles.row}>
           <Button
-            variant={engines.length === 0 ? 'primary' : 'secondary'}
+            variant="secondary"
             label="Télécharger le moteur pour Windows"
             onPress={() => open(ENGINE_DOWNLOAD_URL)}
           />
@@ -87,8 +99,8 @@ function InstallSteps() {
   return (
     <View style={styles.steps}>
       <ThemedText type="small">
-        Pour discuter avec Claude et Gemini ici même, avec tes abonnements, installe le moteur sur ton PC (il
-        fait tourner les outils officiels Claude Code et Antigravity, connectés à tes comptes) :
+        Alternative au serveur : installer le moteur sur ton PC Windows (il ne marche alors que quand le PC est
+        allumé) :
       </ThemedText>
       <ThemedText type="small">1. Télécharge « ia-master-moteur.exe » avec le bouton ci-dessous.</ThemedText>
       <ThemedText type="small">

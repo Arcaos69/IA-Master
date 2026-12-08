@@ -5,6 +5,7 @@
 //   ia-master-moteur comptes    reconfigure les comptes Claude et Google
 //   ia-master-moteur connexion  se reconnecte à IA Master
 //   ia-master-moteur version    affiche la version
+//   ia-master-moteur serveur    mode serveur dans le cloud (sans écran, piloté depuis l'app)
 import type { EngineProfile } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
@@ -13,6 +14,7 @@ import { pause, say, time } from './console.ts';
 import { detectProfiles } from './detect.ts';
 import { registerEngine, startEngine } from './engine.ts';
 import { runOfficialTool } from './runners.ts';
+import { runServer } from './server.ts';
 import { runSetup, signIn } from './setup.ts';
 import { createDb, supabaseSettings } from './supabase.ts';
 
@@ -20,6 +22,7 @@ async function main() {
   const command = (Deno.args[0] ?? '').toLowerCase();
   say(`IA Master — moteur local ${BUILD_INFO.version}`);
   if (command === 'version' || command === '--version') return;
+  if (command === 'serveur') return await runServer();
   say('Ce programme fait tourner tes IA (Claude, Gemini) sur ce PC, avec tes abonnements.');
 
   const cfg = loadConfig();
@@ -83,6 +86,6 @@ async function main() {
 
 main().catch((e) => {
   say(`Erreur : ${e instanceof Error ? e.message : e}`);
-  pause();
+  if ((Deno.args[0] ?? '').toLowerCase() !== 'serveur') pause();
   Deno.exit(1);
 });

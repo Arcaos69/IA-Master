@@ -179,3 +179,109 @@ Deno.test({
     assertEquals(new Date(after.data!.last_seen_at).getTime(), 0, 'hors ligne tout de suite à l’arrêt');
   },
 });
+
+Deno.test({
+  name: 'serveur cloud : appairage par code, connexion d’un compte depuis l’app',
+  ignore: !url || !anon || !service,
+  sanitizeOps: false,
+  sanitizeResources: false,
+  fn: async () => {
+    const here = new URL('.', import.meta.url).pathname;
+    const home = Deno.makeTempDirSync();
+    Deno.env.set('IA_MASTER_HOME', home);
+    Deno.env.set('IA_MASTER_SUPABASE_URL', url!);
+    Deno.env.set('IA_MASTER_SUPABASE_KEY', anon!);
+    Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude.sh`);
+    Deno.env.set('FAKE_LOG', `${home}/log.txt`);
+    Deno.env.set('FAKE_NEED_LOGIN', '1');
+
+    const { defaultConfig, saveConfig } = await import('../src/config.ts');
+    const { detectProfiles } = await import('../src/detect.ts');
+    const { registerEngine } = await import('../src/engine.ts');
+    const { defaultLoginSpec, defaultLogout, startCommands } = await import('../src/commands.ts');
+    const { pairWithCode, serverConfig } = await import('../src/server.ts');
+    const { createDb } = await import('../src/supabase.ts');
+
+    const admin = createClient<Database>(url!, service!, { auth: { persistSession: false } });
+    const email = `serveur+${crypto.randomUUID().slice(0, 8)}@example.com`;
+    const password = 'mot-de-passe-de-test';
+    assert(!(await admin.auth.admin.createUser({ email, password, email_confirm: true })).error);
+    const app = createClient<Database>(url!, anon!, { auth: { persistSession: false } });
+    assert(!(await app.auth.signInWithPassword({ email, password })).error);
+
+    // L'app crée le code ; le serveur l'utilise sans jamais connaître le mot de passe.
+    const pairing = await app.rpc('create_engine_pairing');
+    assert(!pairing.error, pairing.error?.message);
+    const code = pairing.data!;
+    const env: Record<string, string> = { IA_MASTER_CLAUDE_COMPTES: '1', IA_MASTER_GEMINI: 'non' };
+    const cfg = serverConfig(defaultConfig(), (k) => env[k]);
+    saveConfig(cfg);
+    const db = createDb(cfg);
+    assertEquals(await pairWithCode(db, cfg, code), email);
+    // Code à usage unique.
+    const other = createDb({ ...cfg, auth: {} });
+    let reused = '';
+    await pairWithCode(other, { ...cfg, auth: {} }, code).catch((e) => (reused = String(e)));
+    assertStringIncludes(reused, 'déjà utilisé');
+
+    let profiles = await detectProfiles(cfg);
+    assertEquals(profiles.map((p) => [p.id, p.ready]), [['claude-1', false]]);
+    const engineId = await registerEngine(db, cfg, profiles, 'server');
+    const commands = startCommands({
+      db,
+      engineId,
+      deps: {
+        profiles: () => profiles,
+        redetect: async () => {
+          profiles = await detectProfiles(cfg);
+          await db.from('engines').update({ profiles }).eq('id', engineId);
+          return profiles;
+        },
+        loginSpec: defaultLoginSpec,
+        logout: defaultLogout,
+        restart: () => {},
+        log: () => {},
+        codePollMs: 200,
+      },
+    });
+
+    const until = async <T>(read: () => Promise<T | null | undefined>, what: string): Promise<T> => {
+      const end = Date.now() + 20_000;
+      while (Date.now() < end) {
+        const v = await read();
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      throw new Error(`Délai dépassé : ${what}`);
+    };
+
+    try {
+      const engine = await app.from('engines').select('kind').eq('id', engineId).single();
+      assertEquals(engine.data?.kind, 'server');
+
+      // Antoine clique « Connecter » dans Réglages.
+      const cmd = await app.from('engine_commands').insert({ engine_id: engineId, kind: 'login', profile_id: 'claude-1' }).select().single();
+      assert(!cmd.error, cmd.error?.message);
+      const read = async () => (await app.from('engine_commands').select('*').eq('id', cmd.data!.id).single()).data;
+      const waiting = await until(async () => {
+        const r = await read();
+        return r?.status === 'waiting_code' ? r : null;
+      }, 'lien de connexion');
+      assertStringIncludes(waiting.url ?? '', 'https://claude.ai/oauth/authorize');
+
+      // Il se connecte sur la page officielle puis recopie le code dans l'app.
+      assert(!(await app.from('engine_commands').update({ code: 'BON-CODE' }).eq('id', cmd.data!.id)).error);
+      const done = await until(async () => {
+        const r = await read();
+        return r?.status === 'done' || r?.status === 'error' ? r : null;
+      }, 'fin de la connexion');
+      assertEquals(done.status, 'done', done.message ?? '');
+      assertEquals(done.code, null);
+      const after = await app.from('engines').select('profiles').eq('id', engineId).single();
+      assertEquals(after.data?.profiles.map((p) => p.ready), [true]);
+    } finally {
+      await commands.stop();
+      Deno.env.delete('FAKE_NEED_LOGIN');
+    }
+  },
+});
