@@ -92,10 +92,23 @@ export async function latestPairing(): Promise<PairingStatus | null> {
     .from('engine_pairings')
     .select('created_at, used_at, last_report, reported_at')
     .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(20);
   if (error) throw error;
-  return data;
+  return pickPairing(data ?? []);
+}
+
+/**
+ * Script à suivre : le dernier créé, sauf si un script plus ancien encore en attente a donné des
+ * nouvelles de son serveur (un script recréé après coup ne doit pas masquer le suivi du serveur).
+ */
+export function pickPairing(rows: PairingStatus[]): PairingStatus | null {
+  if (!rows.length) return null;
+  const latest = rows[0];
+  if (latest.used_at) return latest;
+  const reported = rows
+    .filter((r) => !r.used_at && r.last_report && r.reported_at)
+    .sort((a, b) => Date.parse(b.reported_at!) - Date.parse(a.reported_at!))[0];
+  return reported ?? latest;
 }
 
 /** Annule les scripts pas encore utilisés (partagés par erreur). */
