@@ -263,8 +263,8 @@ function ServerInstall() {
         abonnements. Tu discutes ensuite depuis le site, ton téléphone ou ton PC, sans rien laisser allumé chez toi.
       </ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Hébergement conseillé : Oracle Cloud « Always Free », gratuit sans limite de durée. Une carte bancaire est
-        demandée à l’inscription pour vérifier ton identité, sans débit.
+        Hébergement conseillé : Oracle Cloud « Always Free », gratuit sans limite de durée. Pas encore de compte ? Va
+        sur oracle.com/cloud/free, « Start for free ». La carte bancaire sert à vérifier ton identité, sans débit.
       </ThemedText>
 
       <ThemedText type="smallBold">Étape A : crée ton script d’installation</ThemedText>
@@ -287,40 +287,55 @@ function ServerInstall() {
         </ThemedText>
       )}
 
-      <ThemedText type="smallBold">Étape B : crée le serveur chez Oracle (15 minutes, une seule fois)</ThemedText>
+      <ThemedText type="smallBold">Étape B : rends ton compte Oracle fiable (5 minutes, une seule fois)</ThemedText>
       <ThemedText type="small">
-        1. Ouvre oracle.com/cloud/free et clique « Start for free ». Crée ton compte. Pour la « Home Region », choisis
-        France Central (Paris) ou France South (Marseille) : elle ne pourra plus changer.
+        Les serveurs gratuits Ampere sont souvent « Out of capacity » sur les comptes d’essai. En passant le compte en
+        « Pay As You Go », Oracle te donne accès à toute sa capacité et ne supprime plus les serveurs gratuits inactifs.
+        Les ressources « Always Free » restent gratuites : tu ne paies que si tu crées toi-même autre chose.
       </ThemedText>
       <ThemedText type="small">
-        2. Une fois connecté à la console : menu ☰ en haut à gauche, « Compute », puis « Instances », puis « Create
-        instance ».
+        1. Console Oracle : menu ☰ en haut à gauche, « Billing & Cost Management », puis « Upgrade and Manage Payment »,
+        puis « Upgrade to Pay As You Go ». Valide avec ta carte. Une autorisation temporaire peut apparaître sur ta
+        carte, puis disparaître. Le passage prend parfois quelques heures.
       </ThemedText>
       <ThemedText type="small">
-        3. Name : ia-master. Dans « Image and shape » : « Change image », choisis « Ubuntu » puis « Canonical Ubuntu
-        24.04 ». Puis « Change shape », « Ampere », coche « VM.Standard.A1.Flex », règle 2 OCPU et 12 GB de mémoire. La
-        mention « Always Free-eligible » doit apparaître.
+        2. Alerte : menu ☰, « Billing & Cost Management », « Budgets », « Create Budget ». Montant 1, alerte à 1 % du
+        budget avec ton e-mail. Tu seras prévenu au moindre centime facturé.
+      </ThemedText>
+
+      <ThemedText type="smallBold">Étape C : crée le serveur (10 minutes)</ThemedText>
+      <ThemedText type="small">
+        1. Menu ☰, « Compute », « Instances », puis « Create instance ». Name : ia-master.
       </ThemedText>
       <ThemedText type="small">
-        4. « Networking » : laisse les choix proposés (nouveau réseau, adresse IP publique). « Add SSH keys » : choisis
-        « No SSH keys ».
+        2. Image : clique « Change image », choisis « Ubuntu », coche « Canonical Ubuntu 24.04 » (pas « Minimal »), puis
+        « Select image ». Vérifie que l’écran affiche bien Ubuntu et non « Oracle Linux ».
       </ThemedText>
       <ThemedText type="small">
-        5. Clique « Show advanced options », onglet « Management », coche « Paste cloud-init script » et colle le script
-        copié à l’étape A.
+        3. Shape : « Change shape », « Ampere », coche « VM.Standard.A1.Flex », règle 2 OCPU et 12 GB, puis « Select
+        shape ».
+      </ThemedText>
+      <ThemedText type="small">
+        4. Networking : laisse « Create new virtual cloud network ». Important : mets « Automatically assign public IPv4
+        address » sur Yes (sinon le serveur n’a pas Internet). SSH keys : « No SSH keys ».
+      </ThemedText>
+      <ThemedText type="small">
+        5. « Show advanced options », onglet « Management », « Paste cloud-init script ». Vide d’abord la zone si elle
+        contient déjà du texte, puis colle le script une seule fois (il doit commencer par #cloud-config une seule
+        fois).
       </ThemedText>
       <ThemedText type="small">
         6. Clique « Create ». Après 5 à 10 minutes, ton serveur apparaît ici « en ligne ». Clique alors « Connecter » à
         côté de chaque compte.
       </ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Message « Out of capacity » : choisis un autre « Availability domain » à l’étape 3, ou réessaie plus tard. Les
-        libellés d’Oracle peuvent légèrement changer.
+        Toujours « Out of capacity » ? Réessaie un peu plus tard, ou choisis à l’étape 3 la shape « VM.Standard.E2.1.Micro »
+        (onglet « Specialty and previous generation »), gratuite elle aussi : plus lente (1 Go de mémoire), elle répond
+        à une seule discussion à la fois.
       </ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Conseillé : Oracle peut arrêter un serveur gratuit jugé inactif. Pour l’éviter, passe ton compte en « Pay As You
-        Go » (menu ☰, « Billing », « Upgrade and manage payment ») : tu restes à 0 € tant que tu ne dépasses pas l’offre
-        gratuite. Ajoute une alerte de budget à 1 € (« Billing », « Budgets ») pour être prévenu.
+        Le script contient un code secret : ne le colle nulle part ailleurs que chez Oracle. Si tu l’as partagé, clique
+        « Créer un nouveau script » : l’ancien code ne marche plus.
       </ThemedText>
     </View>
   );

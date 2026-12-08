@@ -23,6 +23,12 @@ test('cloud-init : service permanent, code d’appairage, binaire adapté au pro
   assert.match(y, /Restart=always/);
   assert.match(y, /permissions: '0600'/);
   assert.match(y, /enable, --now, ia-master.service/);
+  // Ubuntu comme Oracle Linux, mémoire d'appoint sur les petites machines.
+  assert.match(y, /apt-get install/);
+  assert.match(y, /dnf install/);
+  assert.match(y, /mkswap \/swapfile/);
+  assert.ok(y.indexOf('ia-master-preparer]') < y.indexOf('enable, --now'));
+  assert.ok(!/^packages:/m.test(y));
   // Indentation YAML cohérente : chaque ligne des blocs est décalée de 6 espaces.
   assert.match(y, /content: \|\n {6}#!\/bin\/bash\n/);
   assert.ok(!/\t/.test(y));

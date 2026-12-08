@@ -95,3 +95,32 @@ jobs:
           name: captures-bout-en-bout
           path: e2e/captures/
           if-no-files-found: ignore
+
+  installation-serveur:
+    # Le script d'installation du serveur IA sur les systèmes proposés par Oracle (Ubuntu, Oracle Linux).
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'oraclelinux:9']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno run --allow-all e2e/cloud-init-extraire.ts /tmp/serveur
+      - name: Préparer puis lancer le moteur dans ${{ matrix.image }}
+        run: |
+          docker run --rm -v /tmp/serveur:/serveur ${{ matrix.image }} bash -c '
+            set -e
+            (command -v useradd || (command -v dnf && dnf install -y shadow-utils)) > /dev/null
+            useradd -m iamaster
+            # Pas de mémoire d appoint dans un conteneur : on saute cette partie.
+            sed -i "s/-lt 3000000 \] \&\& \[ ! -f \/swapfile \]/-lt 0 ]/" /serveur/ia-master-preparer
+            bash /serveur/ia-master-preparer > /tmp/preparation.log 2>&1 || (tail -30 /tmp/preparation.log; exit 1)
+            for c in curl xz dbus-run-session gnome-keyring-daemon script; do command -v $c > /dev/null || { echo "manque $c"; exit 1; }; done
+            set -a; . /serveur/moteur.env; set +a
+            out=$(su iamaster -s /bin/bash -c "export IA_MASTER_TROUSSEAU=$IA_MASTER_TROUSSEAU IA_MASTER_CLAUDE_COMPTES=1 IA_MASTER_GEMINI=oui IA_MASTER_CODE_APPAIRAGE=$IA_MASTER_CODE_APPAIRAGE; cd ~; timeout 120 bash /serveur/ia-master-lancer" 2>&1 || true)
+            echo "$out" | tail -15
+            echo "$out" | grep -q "Appairage refusé\|Code d’appairage inconnu"
+          '

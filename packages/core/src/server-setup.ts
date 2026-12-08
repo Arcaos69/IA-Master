@@ -61,17 +61,35 @@ case "$(uname -m)" in
   aarch64|arm64) f=${ENGINE_BINARIES.arm64} ;;
   *) f=${ENGINE_BINARIES.x64} ;;
 esac
-dir="$HOME/.local/share/ia-master"
-bin="$dir/ia-master-moteur"
-mkdir -p "$dir"
+bin=/var/lib/ia-master/ia-master-moteur
 if curl -fsSL --retry 3 "${engineDownloadBase(o.supabaseUrl)}/$f" | xz -dc > "$bin.new" && [ -s "$bin.new" ]; then
   chmod +x "$bin.new" && mv "$bin.new" "$bin"
 else
   rm -f "$bin.new"
 fi
 if [ ! -x "$bin" ]; then echo "Moteur introuvable, nouvel essai bientôt."; exit 1; fi
+# Petite machine (1 Go) : une seule réponse à la fois.
+if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ]; then export IA_MASTER_PARALLELE=1; fi
 export PATH="$HOME/.local/bin:$PATH"
 exec dbus-run-session -- bash -c 'printf "%s" "$IA_MASTER_TROUSSEAU" | gnome-keyring-daemon --unlock --components=secrets > /dev/null; exec "$0" serveur' "$bin"
+`;
+
+  // Ubuntu/Debian (apt) ou Oracle Linux (dnf) ; mémoire d'appoint sur les machines de moins de 3 Go.
+  const prepare = `#!/bin/bash
+set -u
+if command -v apt-get > /dev/null; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -y
+  apt-get install -y curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux
+elif command -v dnf > /dev/null; then
+  dnf install -y --skip-broken curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux
+fi
+if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ] && [ ! -f /swapfile ]; then
+  fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
+  chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+mkdir -p /var/lib/ia-master
+chown iamaster: /var/lib/ia-master
 `;
 
   const service = `[Unit]
@@ -94,15 +112,6 @@ WantedBy=multi-user.target
 
   return `#cloud-config
 # IA Master : serveur IA permanent (moteur + Claude Code + Antigravity CLI officiels).
-package_update: true
-packages:
-  - curl
-  - ca-certificates
-  - xz-utils
-  - dbus
-  - dbus-user-session
-  - gnome-keyring
-  - libsecret-1-0
 users:
   - default
   - name: iamaster
@@ -114,6 +123,10 @@ write_files:
     permissions: '0600'
     content: |
 ${indent(env, 6)}
+  - path: /usr/local/bin/ia-master-preparer
+    permissions: '0755'
+    content: |
+${indent(prepare, 6)}
   - path: /usr/local/bin/ia-master-lancer
     permissions: '0755'
     content: |
@@ -123,6 +136,7 @@ ${indent(launcher, 6)}
     content: |
 ${indent(service, 6)}
 runcmd:
+  - [bash, /usr/local/bin/ia-master-preparer]
   - [systemctl, daemon-reload]
   - [systemctl, enable, --now, ia-master.service]
 `;
