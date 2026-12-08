@@ -20,6 +20,8 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
       PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      # Le CLI refuse les changements sur un projet hébergé sans confirmation.
+      SUPABASE_YES: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Vérifier les secrets
@@ -31,15 +33,15 @@ jobs:
       - uses: supabase/setup-cli@v1
         if: env.skip != 'true'
         with:
-          version: latest
+          version: 3.5.0
       - name: Lier le projet
         if: env.skip != 'true'
-        run: supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+        run: supabase link --project-ref "$PROJECT_REF"
       - name: Appliquer les migrations
         if: env.skip != 'true'
-        run: supabase db push --password "$SUPABASE_DB_PASSWORD"
+        run: supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --yes
       - name: Déployer les fonctions (serveur MCP, lancement par API)
         if: env.skip != 'true'
         run: |
-          supabase functions deploy mcp --use-api --project-ref "$PROJECT_REF"
-          supabase functions deploy run-task --use-api --project-ref "$PROJECT_REF"
+          supabase functions deploy mcp --use-api --yes
+          supabase functions deploy run-task --use-api --yes
