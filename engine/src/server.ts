@@ -49,6 +49,20 @@ export async function pairWithCode(db: Db, cfg: EngineConfig, code: string, fetc
   return body.email ?? '';
 }
 
+/** Suivi de l'installation, visible dans Réglages tant que le serveur n'est pas relié. */
+export async function reportInstall(cfg: EngineConfig, code: string, text: string, fetchImpl: typeof fetch = fetch) {
+  const s = supabaseSettings(cfg);
+  if (!s || !code) return;
+  const time = new Date().toISOString().slice(11, 16);
+  await fetchImpl(`${s.url}/functions/v1/engine-pair`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: s.key },
+    body: JSON.stringify({ code: code.trim(), report: `${time} UTC : ${text}`.slice(0, 4000) }),
+  })
+    .then((r) => r.body?.cancel())
+    .catch(() => {});
+}
+
 async function installMissingTools(cfg: EngineConfig, log: (m: string) => void): Promise<void> {
   const wanted = [...(cfg.claudeProfiles.length ? ['claude'] : []), ...(cfg.antigravity ? ['agy'] : [])];
   for (const name of wanted) {
@@ -72,7 +86,13 @@ export async function runServer(): Promise<void> {
   if (!user) {
     const code = env('IA_MASTER_CODE_APPAIRAGE');
     if (!code) throw new Error('Pas encore relié à IA Master : il manque le code d’appairage (Réglages → Mon serveur IA).');
-    const email = await pairWithCode(db, cfg, code);
+    let email = '';
+    try {
+      email = await pairWithCode(db, cfg, code);
+    } catch (e) {
+      await reportInstall(cfg, code, `Le moteur démarre mais l’appairage échoue : ${e instanceof Error ? e.message : e}`);
+      throw e;
+    }
     log(`✓ Relié au compte IA Master ${email}.`);
     user = (await db.auth.getUser()).data.user;
   }

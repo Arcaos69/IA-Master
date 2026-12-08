@@ -10,10 +10,26 @@ export type ServerSetupOptions = {
   pairingCode: string;
   /** Mot de passe aléatoire du trousseau local où Antigravity range sa connexion Google. */
   keyringPassword: string;
+  /** Clé publique du projet (déjà publiée par le site) : sert au suivi de l'installation. */
+  publishableKey: string;
   claudeAccounts: number;
   gemini: boolean;
   name: string;
 };
+
+/** Envoie une étape de l'installation à IA Master (affichée dans Réglages avant que le serveur soit relié). */
+const REPORT_LIB = String.raw`# Bibliothèque IA Master : suivi de l'installation.
+signaler() {
+  command -v curl > /dev/null || return 0
+  local t u k c
+  u=$(printenv IA_MASTER_URL); k=$(printenv IA_MASTER_CLE_PUBLIQUE); c=$(printenv IA_MASTER_CODE_APPAIRAGE)
+  [ -n "$u" ] && [ -n "$k" ] && [ -n "$c" ] || return 0
+  t=$(printf '%s' "$1" | tail -c 3000 | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\t\r' '  ' | awk 'BEGIN{ORS="\\n"}{print}')
+  curl -s -o /dev/null --max-time 10 -X POST "$u/functions/v1/engine-pair" \
+    -H "apikey: $k" -H "content-type: application/json" \
+    --data "{\"code\":\"$c\",\"report\":\"$(date -u +%H:%M) UTC : $t\"}" || true
+}
+`;
 
 export const ENGINE_BUCKET = 'moteur';
 /** Programmes compressés en xz (limite de 50 Mo par fichier du stockage gratuit). */
@@ -39,6 +55,7 @@ function indent(text: string, spaces: number): string {
 export function buildCloudInit(o: ServerSetupOptions): string {
   if (!/^[0-9a-f]{48}$/.test(o.pairingCode)) throw new Error('Code d’appairage invalide.');
   if (!/^[A-Za-z0-9]{16,}$/.test(o.keyringPassword)) throw new Error('Mot de passe du trousseau invalide.');
+  if (!/^[A-Za-z0-9_.-]{20,}$/.test(o.publishableKey)) throw new Error('Clé publique invalide.');
   const url = o.supabaseUrl.replace(/\/+$/, '');
   const parsed = new URL(url);
   const host = parsed.hostname;
@@ -55,11 +72,14 @@ export function buildCloudInit(o: ServerSetupOptions): string {
     `IA_MASTER_GEMINI=${o.gemini ? 'oui' : 'non'}`,
     `IA_MASTER_NOM=${envValue(o.name) || 'Serveur IA (cloud)'}`,
     `IA_MASTER_TROUSSEAU=${o.keyringPassword}`,
+    `IA_MASTER_URL=${url}`,
+    `IA_MASTER_CLE_PUBLIQUE=${o.publishableKey}`,
   ].join('\n');
 
   const launcher = `#!/bin/bash
 # Lance le moteur IA Master (dernière version) avec un trousseau pour la connexion Google.
 set -uo pipefail
+. /usr/local/lib/ia-master-signaler.sh 2> /dev/null || signaler() { :; }
 case "$(uname -m)" in
   aarch64|arm64) f=${ENGINE_BINARIES.arm64} ;;
   *) f=${ENGINE_BINARIES.x64} ;;
@@ -69,8 +89,10 @@ if curl -fsSL --retry 3 "${engineDownloadBase(o.supabaseUrl)}/$f" | xz -dc > "$b
   chmod +x "$bin.new" && mv "$bin.new" "$bin"
 else
   rm -f "$bin.new"
+  signaler "Téléchargement du moteur ($f) impossible, nouvel essai dans 15 s."
 fi
 if [ ! -x "$bin" ]; then echo "Moteur introuvable, nouvel essai bientôt."; exit 1; fi
+signaler "Moteur prêt, démarrage et connexion à IA Master…"
 # Petite machine (1 Go) : une seule réponse à la fois.
 if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ]; then export IA_MASTER_PARALLELE=1; fi
 export PATH="$HOME/.local/bin:$PATH"
@@ -86,23 +108,31 @@ set -u
 mkdir -p /var/lib/ia-master
 chown iamaster: /var/lib/ia-master
 [ -f /var/lib/ia-master/.pret ] && exit 0
+. /usr/local/lib/ia-master-signaler.sh 2> /dev/null || signaler() { :; }
 # Test sans curl (il peut manquer avant l'installation des paquets).
 if ! timeout 15 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2> /dev/null; then
   echo "Pas d'accès à Internet : ajoute une adresse IP publique à ce serveur (Networking, Public IP)."
   exit 1
 fi
+signaler "Serveur connecté à Internet. Installation des paquets (2 à 10 minutes)…"
 if command -v apt-get > /dev/null; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y || exit 1
-  apt-get install -y curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux || exit 1
+  # Au premier démarrage, Ubuntu fait ses propres mises à jour : on attend qu'elles libèrent apt.
+  dpkg --configure -a > /dev/null 2>&1 || true
+  lock="-o DPkg::Lock::Timeout=900"
+  out=$(apt-get $lock update -y 2>&1) || { signaler "Échec de la mise à jour des paquets : $(echo "$out" | tail -6)"; exit 1; }
+  out=$(apt-get $lock install -y curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux 2>&1) \
+    || { signaler "Échec de l'installation des paquets : $(echo "$out" | tail -8)"; exit 1; }
 elif command -v dnf > /dev/null; then
-  dnf install -y --skip-broken curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux || exit 1
+  out=$(dnf install -y --skip-broken curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux 2>&1) \
+    || { signaler "Échec de l'installation des paquets : $(echo "$out" | tail -8)"; exit 1; }
 fi
 if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ] && [ ! -f /swapfile ]; then
   fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
   chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 touch /var/lib/ia-master/.pret
+signaler "Paquets installés."
 `;
 
   const service = `[Unit]
@@ -142,6 +172,10 @@ write_files:
     permissions: '0600'
     content: |
 ${indent(env, 6)}
+  - path: /usr/local/lib/ia-master-signaler.sh
+    permissions: '0644'
+    content: |
+${indent(REPORT_LIB, 6)}
   - path: /usr/local/bin/ia-master-preparer
     permissions: '0755'
     content: |

@@ -7,6 +7,7 @@ const base = {
   supabaseUrl: 'https://abc.supabase.co',
   pairingCode: 'a'.repeat(48),
   keyringPassword: 'Abcdefgh23456789Xyz',
+  publishableKey: 'sb_publishable_abcdefghijklmnop',
   claudeAccounts: 2,
   gemini: true,
   name: 'Serveur IA (Oracle)',
@@ -24,13 +25,17 @@ test('cloud-init : service permanent, code d’appairage, binaire adapté au pro
   assert.match(y, /permissions: '0600'/);
   assert.match(y, /enable, --now, ia-master.service/);
   // Ubuntu comme Oracle Linux, mémoire d'appoint sur les petites machines.
-  assert.match(y, /apt-get install/);
+  assert.match(y, /apt-get \$lock install/);
   assert.match(y, /dnf install/);
   assert.match(y, /mkswap \/swapfile/);
   // Préparation relancée à chaque démarrage jusqu'à réussite (IP publique ajoutée après coup).
   assert.match(y, /ExecStartPre=\+\/usr\/local\/bin\/ia-master-preparer/);
   assert.match(y, /TimeoutStartSec=900/);
   assert.match(y, /StandardOutput=journal\+console/);
+  // Suivi de l'installation envoyé à IA Master, apt qui attend les mises à jour d'Ubuntu.
+  assert.match(y, /IA_MASTER_CLE_PUBLIQUE=sb_publishable_abcdefghijklmnop\n/);
+  assert.match(y, /functions\/v1\/engine-pair/);
+  assert.match(y, /DPkg::Lock::Timeout=900/);
   assert.match(y, /Pas d'accès à Internet/);
   assert.ok(!/^packages:/m.test(y));
   // Indentation YAML cohérente : chaque ligne des blocs est décalée de 6 espaces.

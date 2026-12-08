@@ -19,6 +19,7 @@ import {
   cancelCommand,
   createServerSetup,
   latestPairing,
+  type PairingStatus,
   revokePairings,
   listCommands,
   sendCommand,
@@ -40,7 +41,7 @@ export function ServerCard() {
   const ids = servers.map((s) => s.id).join(',');
 
   const [tick, setTick] = useState(0);
-  const [pairing, setPairing] = useState<{ created_at: string; used_at: string | null } | null>(null);
+  const [pairing, setPairing] = useState<PairingStatus | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -50,7 +51,7 @@ export function ServerCard() {
         .then((p) => alive && (setPairing(p), setNow(Date.now())))
         .catch(() => {});
     const first = setTimeout(load, 0);
-    const timer = setInterval(load, 60_000);
+    const timer = setInterval(load, 30_000);
     return () => {
       alive = false;
       clearTimeout(first);
@@ -95,7 +96,18 @@ export function ServerCard() {
     <ThemedView type="backgroundElement" style={styles.card}>
       <ThemedText type="smallBold">Mon serveur IA (toujours allumé, gratuit)</ThemedText>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-      {stuck && (
+      {pairing && !pairing.used_at && pairing.last_report && !servers.some(isOnline) && (
+        <View style={styles.steps}>
+          <ThemedText type="smallBold">Installation de ton serveur en cours</ThemedText>
+          <ThemedText type="code" selectable>
+            {pairing.last_report}
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Dernier message reçu du serveur (mis à jour automatiquement).
+          </ThemedText>
+        </View>
+      )}
+      {stuck && !pairing?.last_report && (
         <View style={styles.alert}>
           <ThemedText type="smallBold" style={styles.error}>
             Ton serveur ne s’est pas encore relié à IA Master.

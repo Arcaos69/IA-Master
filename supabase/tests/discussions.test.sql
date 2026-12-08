@@ -175,3 +175,32 @@ begin
 end;
 $$;
 reset role;
+
+-- Suivi d'installation : enregistré par la fonction (service_role) pour un code connu, visible par son propriétaire.
+set role authenticated;
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+create temp table code_suivi as select public.create_engine_pairing() as code;
+grant select on code_suivi to service_role;
+reset role;
+set role service_role;
+do $$
+begin
+  assert public.record_engine_report((select code from code_suivi), 'Préparation : paquets installés'), 'message enregistré';
+  assert not public.record_engine_report('0000', 'x'), 'code inconnu ignoré';
+end;
+$$;
+reset role;
+set role authenticated;
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+do $$
+begin
+  assert (select count(*) from public.engine_pairings where last_report = 'Préparation : paquets installés') = 1, 'visible par le propriétaire';
+  begin
+    perform public.record_engine_report('x', 'y');
+    raise exception 'aurait dû être refusé';
+  exception when insufficient_privilege then null;
+  end;
+end;
+$$;
+reset role;
+

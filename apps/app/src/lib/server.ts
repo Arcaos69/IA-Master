@@ -16,12 +16,14 @@ function client() {
 /** Crée un code d'appairage (usage unique, 7 jours) et le script à coller chez l'hébergeur. */
 export async function createServerSetup(o: { claudeAccounts: number; gemini: boolean }): Promise<string> {
   const url = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
+  const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? '';
   const { data, error } = await client().rpc('create_engine_pairing');
   if (error) throw error;
   return buildCloudInit({
     supabaseUrl: url,
     pairingCode: data,
     keyringPassword: randomKeyringPassword(),
+    publishableKey,
     claudeAccounts: o.claudeAccounts,
     gemini: o.gemini,
     name: 'Serveur IA (cloud)',
@@ -78,10 +80,17 @@ export function watchCommands(onChange: () => void): () => void {
 }
 
 /** Dernier script créé : s'il n'a jamais servi après plusieurs minutes, le serveur n'a sans doute pas Internet. */
-export async function latestPairing(): Promise<{ created_at: string; used_at: string | null } | null> {
+export type PairingStatus = {
+  created_at: string;
+  used_at: string | null;
+  last_report: string | null;
+  reported_at: string | null;
+};
+
+export async function latestPairing(): Promise<PairingStatus | null> {
   const { data, error } = await client()
     .from('engine_pairings')
-    .select('created_at, used_at')
+    .select('created_at, used_at, last_report, reported_at')
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
