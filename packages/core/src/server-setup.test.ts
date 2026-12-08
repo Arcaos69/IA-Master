@@ -36,7 +36,7 @@ test('cloud-init : service permanent, code d’appairage, binaire adapté au pro
   assert.match(y, /IA_MASTER_CLE_PUBLIQUE=sb_publishable_abcdefghijklmnop\n/);
   assert.match(y, /functions\/v1\/engine-pair/);
   assert.match(y, /DPkg::Lock::Timeout=900/);
-  assert.match(y, /Pas d'accès à Internet/);
+  assert.match(y, /Pas d'acces a Internet/);
   assert.ok(!/^packages:/m.test(y));
   // Indentation YAML cohérente : chaque ligne des blocs est décalée de 6 espaces.
   assert.match(y, /content: \|\n {6}#!\/bin\/bash\n/);
@@ -57,4 +57,19 @@ test('mot de passe du trousseau aléatoire', () => {
   const a = randomKeyringPassword();
   assert.match(a, /^[A-Za-z0-9]{24}$/);
   assert.notEqual(a, randomKeyringPassword());
+});
+
+test('le script est 100 % ASCII (la console Oracle refuse le reste)', () => {
+  const s = buildCloudInit({
+    supabaseUrl: 'https://abc.supabase.co',
+    pairingCode: 'a'.repeat(48),
+    keyringPassword: 'piqYkkCeCeKqCanYcDybSEZL',
+    publishableKey: 'sb_publishable_xxxxxxxxxxxxxxxxxxxxxx',
+    claudeAccounts: 2,
+    gemini: true,
+    name: 'Serveur d’Antoine… é',
+  });
+  assert.match(s, /^[\x00-\x7f]*$/);
+  assert.doesNotThrow(() => btoa(s));
+  assert.match(s, /Installation des paquets \(2 a 10 minutes\)\.\.\./);
 });

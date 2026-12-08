@@ -159,7 +159,7 @@ RestartSec=15
 WantedBy=multi-user.target
 `;
 
-  return `#cloud-config
+  return toAscii(`#cloud-config
 # IA Master : serveur IA permanent (moteur + Claude Code + Antigravity CLI officiels).
 users:
   - default
@@ -191,7 +191,22 @@ ${indent(service, 6)}
 runcmd:
   - [systemctl, daemon-reload]
   - [systemctl, enable, --now, ia-master.service]
-`;
+`);
+}
+
+/**
+ * Script 100 % ASCII : la console Oracle encode le script en base64 dans le navigateur et refuse
+ * tout caractère hors Latin-1 (« … », « ’ ») avec « Incorrectly formatted request ».
+ */
+export function toAscii(text: string): string {
+  return text
+    .replace(/[\u2026]/g, '...')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u00ab\u00bb\u201c\u201d]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x00-\x7f]/g, '');
 }
 
 /** Mot de passe aléatoire (trousseau local du serveur). */
