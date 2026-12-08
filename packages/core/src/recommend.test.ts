@@ -81,3 +81,24 @@ test('coût estimé : payant facturé, gratuit à 0', async () => {
   const flash = findModel('gemini-3.8-flash')!.routes[0];
   assert.equal(estimateCostUsd(flash, 1_000_000, 1_000_000), 0);
 });
+
+test('moteur local en ligne : Claude Opus directement dans IA Master', () => {
+  const [first] = recommend({ kind: 'code' }, { ...antoine, engineTools: ['claude', 'antigravity'] });
+  assert.equal(first.model.id, 'claude-opus-5-5');
+  assert.equal(first.route.channel, 'local_engine');
+  assert.equal(first.route.engineModel, 'opus');
+  assert.equal(first.reason, 'Excellent en code, par ton abonnement, directement dans IA Master.');
+});
+
+test('moteur local : Gemini par Antigravity seulement si l’outil est prêt', () => {
+  const sans = recommend({ kind: 'research', channels: ['local_engine'] }, { ...antoine, engineTools: ['claude'] });
+  assert.ok(sans.every((r) => r.model.provider === 'anthropic'));
+  const avec = recommend({ kind: 'research', channels: ['local_engine'] }, { ...antoine, engineTools: ['antigravity'] });
+  assert.equal(avec[0].model.id, 'gemini-4-hydrogen');
+  assert.equal(avec[0].route.engineTool, 'antigravity');
+});
+
+test('moteur hors ligne : aucun accès par le moteur', () => {
+  const list = recommend({ kind: 'code' }, antoine);
+  assert.ok(list.every((r) => r.route.channel !== 'local_engine'));
+});

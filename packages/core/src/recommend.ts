@@ -1,5 +1,5 @@
 // Moteur de recommandation v1 : règles transparentes + ajustement par les avis.
-import type { AiProvider, TaskKind, WorkChannel } from './domain.ts';
+import type { AiProvider, EngineTool, TaskKind, WorkChannel } from './domain.ts';
 import { LABELS } from './domain.ts';
 import { MODEL_CATALOG, type AccessRoute, type ModelProfile } from './models.ts';
 
@@ -10,6 +10,8 @@ export type UserAccess = {
   apiKeys: AiProvider[];
   /** Budget mensuel pour les API payantes, en dollars. 0 = jamais d'API payante. */
   monthlyBudgetUsd: number;
+  /** Outils prêts sur un moteur local en ligne (vide ou absent : pas de moteur). */
+  engineTools?: EngineTool[];
 };
 
 export type RecommendInput = {
@@ -33,6 +35,7 @@ export type Recommendation = {
 };
 
 const CHANNEL_BONUS: Record<WorkChannel, number> = {
+  local_engine: 12, // discussion directe dans IA Master, sur l'abonnement
   subscription_mcp: 10, // tout reste centralisé, sans copier/coller
   api: 6,
   manual: 0,
@@ -48,6 +51,9 @@ function canUse(route: AccessRoute, model: ModelProfile, access: UserAccess, inp
   if (input.sensitive && route.trainsOnData) return false;
   if (input.contextK && route.contextK < input.contextK) return false;
   if (input.channels && !input.channels.includes(route.channel)) return false;
+  if (route.channel === 'local_engine' && !(route.engineTool && access.engineTools?.includes(route.engineTool))) {
+    return false;
+  }
   // Seuls les modèles Claude se branchent sur le connecteur MCP via Claude.ai / Claude Code.
   if (route.channel === 'subscription_mcp' && model.provider !== 'anthropic') return false;
   return true;
@@ -67,7 +73,9 @@ function describe(model: ModelProfile, route: AccessRoute, input: RecommendInput
   const strength = model.strengths[input.kind];
   const level = strength >= 5 ? 'excellent' : strength >= 4 ? 'très bon' : strength >= 3 ? 'correct' : 'limité';
   const via =
-    route.channel === 'subscription_mcp'
+    route.channel === 'local_engine'
+      ? 'ton abonnement, directement dans IA Master'
+      : route.channel === 'subscription_mcp'
       ? 'ton abonnement, via le connecteur'
       : route.channel === 'manual'
         ? route.cost === 'included'

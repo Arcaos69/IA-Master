@@ -4,3 +4,5 @@ export * from './database.ts';
 export * from './context.ts';
 export * from './models.ts';
 export * from './recommend.ts';
+export * from './chat.ts';
+export * from './server-setup.ts';

@@ -1,0 +1,78 @@
+// Serveur IA dans le cloud : script d'installation (cloud-init) et commandes à distance
+// (connexion des comptes Claude et Google via leurs pages officielles).
+import {
+  buildCloudInit,
+  randomKeyringPassword,
+  type EngineCommand,
+} from '@ia-master/core';
+
+import { supabase } from '@/lib/supabase';
+
+function client() {
+  if (!supabase) throw new Error('Supabase n’est pas configuré');
+  return supabase;
+}
+
+/** Crée un code d'appairage (usage unique, 7 jours) et le script à coller chez l'hébergeur. */
+export async function createServerSetup(o: { claudeAccounts: number; gemini: boolean }): Promise<string> {
+  const url = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
+  const { data, error } = await client().rpc('create_engine_pairing');
+  if (error) throw error;
+  return buildCloudInit({
+    supabaseUrl: url,
+    pairingCode: data,
+    keyringPassword: randomKeyringPassword(),
+    claudeAccounts: o.claudeAccounts,
+    gemini: o.gemini,
+    name: 'Serveur IA (cloud)',
+  });
+}
+
+export async function listCommands(engineIds: string[]): Promise<EngineCommand[]> {
+  if (engineIds.length === 0) return [];
+  const since = new Date(Date.now() - 60 * 60_000).toISOString();
+  const { data, error } = await client()
+    .from('engine_commands')
+    .select('*')
+    .in('engine_id', engineIds)
+    .gte('created_at', since)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data;
+}
+
+export async function sendCommand(engineId: string, kind: EngineCommand['kind'], profileId: string | null = null) {
+  const db = client();
+  // Une seule connexion à la fois par compte : les précédentes inachevées sont annulées.
+  if (profileId) {
+    await db
+      .from('engine_commands')
+      .update({ status: 'cancelled', code: null })
+      .eq('engine_id', engineId)
+      .eq('profile_id', profileId)
+      .in('status', ['pending', 'running', 'waiting_code']);
+  }
+  const { error } = await db.from('engine_commands').insert({ engine_id: engineId, kind, profile_id: profileId });
+  if (error) throw error;
+}
+
+export async function sendLoginCode(commandId: string, code: string) {
+  const { error } = await client().from('engine_commands').update({ code: code.trim() }).eq('id', commandId);
+  if (error) throw error;
+}
+
+export async function cancelCommand(commandId: string) {
+  const { error } = await client().from('engine_commands').update({ status: 'cancelled', code: null }).eq('id', commandId);
+  if (error) throw error;
+}
+
+export function watchCommands(onChange: () => void): () => void {
+  const db = client();
+  const channel = db
+    .channel(`commandes-${Math.random().toString(36).slice(2)}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'engine_commands' }, () => onChange())
+    .subscribe();
+  return () => {
+    db.removeChannel(channel);
+  };
+}

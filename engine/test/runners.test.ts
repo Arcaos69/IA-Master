@@ -1,0 +1,104 @@
+// Lance les vrais adaptateurs sur de faux outils (scripts) : arguments, entrée, variables, flux.
+import type { EngineProfile } from '@ia-master/core';
+import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
+
+import { detectAntigravity, detectClaude } from '../src/detect.ts';
+import type { ToolEvent } from '../src/events.ts';
+import { runOfficialTool } from '../src/runners.ts';
+
+const here = new URL('.', import.meta.url).pathname;
+const home = Deno.makeTempDirSync();
+const log = `${home}/log.txt`;
+Deno.env.set('IA_MASTER_HOME', home);
+Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude.sh`);
+Deno.env.set('IA_MASTER_AGY_CMD', `${here}fixtures/fake-agy.sh`);
+Deno.env.set('FAKE_LOG', log);
+Deno.env.set('ANTHROPIC_API_KEY', 'sk-ne-doit-pas-passer');
+
+const claude: EngineProfile = { id: 'claude-2', tool: 'claude', label: 'Claude 2', ready: true, models: [] };
+const agy: EngineProfile = { id: 'antigravity', tool: 'antigravity', label: 'Gemini', ready: true, models: [] };
+
+async function run(profile: EngineProfile, extra: Partial<Parameters<typeof runOfficialTool>[0]> = {}) {
+  Deno.writeTextFileSync(log, '');
+  const events: ToolEvent[] = [];
+  const r = await runOfficialTool({
+    profile,
+    model: 'sonnet',
+    prompt: 'Bonjour "toi" & 100%',
+    systemContext: 'Projet : Test',
+    resume: null,
+    cwd: `${home}/espace`,
+    signal: new AbortController().signal,
+    onEvent: (e) => events.push(e),
+    ...extra,
+  });
+  return { r, events, log: Deno.readTextFileSync(log) };
+}
+
+Deno.test('Claude : message par l’entrée standard, compte séparé, jamais de clé API', async () => {
+  const { r, events, log } = await run(claude);
+  assertEquals(r, {});
+  assertStringIncludes(log, 'PROMPT:Bonjour "toi" & 100%');
+  assertStringIncludes(log, `CONFIG:${home}/comptes/claude-2`);
+  assertStringIncludes(log, 'APIKEY:absente');
+  assertStringIncludes(log, '--model sonnet');
+  assertStringIncludes(log, '--permission-mode dontAsk');
+  assertStringIncludes(log, 'SYSTEM:Tu discutes avec Antoine dans IA Master');
+  assertStringIncludes(log, 'Projet : Test');
+  assertEquals(events.filter((e) => e.kind === 'delta').map((e) => e.kind === 'delta' && e.text).join(''), 'Bonjour !');
+  const final = events.find((e) => e.kind === 'final');
+  assertEquals(final?.kind === 'final' && final.text, 'Bonjour !');
+  // Le fichier de contexte temporaire est supprimé.
+  assertEquals([...Deno.readDirSync(`${home}/espace`)].filter((f) => f.name.startsWith('.ia-master')).length, 0);
+});
+
+Deno.test('Claude : reprise de session et session introuvable', async () => {
+  const ok = await run(claude, { resume: 'sess-123' });
+  assertStringIncludes(ok.log, '--resume sess-123');
+  const lost = await run(claude, { resume: 'perdue' });
+  const final = lost.events.find((e) => e.kind === 'final');
+  assertEquals(final?.kind === 'final' && final.error, 'SESSION_INTROUVABLE');
+});
+
+Deno.test('Claude : arrêt pendant la réponse', async () => {
+  Deno.env.set('FAKE_SLEEP', '5');
+  const ctrl = new AbortController();
+  const started = Date.now();
+  setTimeout(() => ctrl.abort(), 300);
+  await run(claude, { signal: ctrl.signal });
+  Deno.env.delete('FAKE_SLEEP');
+  assertEquals(Date.now() - started < 2500, true, 'le processus est arrêté sans attendre la fin');
+});
+
+Deno.test('Antigravity : contexte joint au message, flux et conversation', async () => {
+  const { r, events, log } = await run(agy, { model: 'gemini-4-hydrogen' });
+  assertEquals(r, {});
+  assertStringIncludes(log, '--output-format stream-json');
+  assertStringIncludes(log, '--model gemini-4-hydrogen');
+  assertStringIncludes(log, 'Projet : Test');
+  assertEquals(events.filter((e) => e.kind === 'delta').map((e) => e.kind === 'delta' && e.text).join(''), 'Salut Antoine');
+  assertEquals(events.some((e) => e.kind === 'session' && e.id === 'conv-9'), true);
+});
+
+Deno.test('Antigravity : long message passé par un fichier', async () => {
+  const { log } = await run(agy, { prompt: 'x'.repeat(7000), resume: 'conv-9', model: null });
+  assertStringIncludes(log, 'Lis le fichier message-ia-master.md');
+  assertStringIncludes(log, '--conversation conv-9');
+  assertStringIncludes(log, `FILE:`);
+  assertEquals(log.includes('--model'), false);
+});
+
+Deno.test('Détection : comptes connectés ou non', async () => {
+  const c = await detectClaude({ id: 'claude-1', label: 'Claude (compte 1)' });
+  assertEquals(c.ready, true);
+  assertEquals(c.label, 'Claude (compte 1) · antoine@example.com');
+  Deno.env.set('FAKE_LOGGED_OUT', '1');
+  assertEquals((await detectClaude({ id: 'claude-1', label: 'C' })).ready, false);
+  const a = await detectAntigravity();
+  assertEquals(a.ready, false);
+  assertStringIncludes(a.detail ?? '', 'Compte Google');
+  Deno.env.delete('FAKE_LOGGED_OUT');
+  const ok = await detectAntigravity();
+  assertEquals(ok.ready, true);
+  assertEquals(ok.models.map((m) => m.id), ['', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
+});

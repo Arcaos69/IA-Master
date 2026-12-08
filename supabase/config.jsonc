@@ -25,7 +25,8 @@
     // `postgres` are reachable through the Data API roles (`anon`, `authenticated`, `service_role`)
     // without explicit GRANTs, matching the cloud default. Set to `false` to require explicit GRANTs
     // instead. Left unset, a fresh project falls back to `true`.
-    // "auto_expose_new_tables": true,
+    // Comme en production (projets créés après le 30/05/2026) : droits explicites obligatoires.
+    "auto_expose_new_tables": false,
 
     "tls": {
       // Enable HTTPS endpoints locally using a self-signed certificate.
@@ -482,6 +483,10 @@
     },
     // Lancement d'une tâche par API : @supabase/server vérifie le jeton de l'utilisateur.
     "run-task": {
+      "verify_jwt": false
+    },
+    // Appairage d'un serveur : pas encore de compte, le code d'appairage fait foi.
+    "engine-pair": {
       "verify_jwt": false
     }
   },

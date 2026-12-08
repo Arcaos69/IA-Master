@@ -1,0 +1,87 @@
+name: Moteur Windows
+
+# Compile le moteur local (ia-master-moteur.exe), le teste sur un vrai Windows, et le publie
+# dans les « Releases » du dépôt. Le site propose ce fichier dans Réglages > Mon PC.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine/**'
+      - 'packages/core/src/**'
+      - '.github/workflows/moteur-windows.yml'
+  pull_request:
+    paths:
+      - 'engine/**'
+      - '.github/workflows/moteur-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: moteur-windows-${{ github.ref }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Tests (Windows)
+        working-directory: engine
+        run: |
+          deno compile --allow-all --output test/fixtures/fake-claude.exe test/fixtures/fake-claude.ts
+          FAKE_CLAUDE_EXE="$(cygpath -w "$PWD/test/fixtures/fake-claude.exe")" \
+            deno test --allow-all test/windows.test.ts test/parsers.test.ts test/job.test.ts
+      - name: Adresse d’IA Master (publique)
+        if: github.event_name != 'pull_request'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$PROJECT_REF" ]; then
+            echo "::error::Secrets Supabase absents : impossible de configurer le moteur."; exit 1
+          fi
+          KEY=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys" \
+            | jq -r '([.[] | select(.type == "publishable")][0].api_key) // ([.[] | select(.name == "anon")][0].api_key) // empty')
+          if [ -z "$KEY" ]; then echo "::error::Clé publique introuvable."; exit 1; fi
+          echo "::add-mask::$KEY"
+          cat > engine/src/build-info.ts <<EOT
+          export const BUILD_INFO = {
+            version: '1.0.${{ github.run_number }}',
+            supabaseUrl: 'https://$PROJECT_REF.supabase.co',
+            publishableKey: '$KEY',
+          };
+          EOT
+      - name: Compiler
+        working-directory: engine
+        run: |
+          deno compile --allow-all --target x86_64-pc-windows-msvc --output dist/ia-master-moteur.exe src/main.ts
+          ls -la dist
+      - name: Vérifier que le programme démarre
+        working-directory: engine
+        run: |
+          out=$(echo | IA_MASTER_HOME="$RUNNER_TEMP/moteur" ./dist/ia-master-moteur.exe version 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "IA Master — moteur local"
+      - name: Publier
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="moteur-1.0.${{ github.run_number }}"
+          gh release create "$tag" engine/dist/ia-master-moteur.exe \
+            --title "Moteur IA Master 1.0.${{ github.run_number }} (Windows)" \
+            --notes "Télécharge ia-master-moteur.exe et double-clique dessus. Guide : Réglages > Mon PC dans IA Master." \
+            --latest
+      - name: Garder le fichier (essai)
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ia-master-moteur
+          path: engine/dist/ia-master-moteur.exe

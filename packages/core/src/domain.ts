@@ -18,12 +18,19 @@ export const TASK_KINDS = [
 ] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 
-/** A : abonnement via le connecteur MCP. B : clé API. C : copier/coller manuel. */
-export const WORK_CHANNELS = ['subscription_mcp', 'api', 'manual'] as const;
+/**
+ * A : abonnement via le connecteur MCP. B : clé API. C : copier/coller manuel.
+ * D : abonnement via le moteur local (outils officiels lancés sur le PC d'Antoine).
+ */
+export const WORK_CHANNELS = ['subscription_mcp', 'api', 'manual', 'local_engine'] as const;
 export type WorkChannel = (typeof WORK_CHANNELS)[number];
 
 export const AI_PROVIDERS = ['anthropic', 'google', 'mistral', 'groq', 'openrouter', 'other'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+/** Outils officiels que le moteur local sait faire fonctionner. */
+export const ENGINE_TOOLS = ['claude', 'antigravity'] as const;
+export type EngineTool = (typeof ENGINE_TOOLS)[number];
 
 export const ACCOUNT_KINDS = ['subscription', 'api_key'] as const;
 export type AccountKind = (typeof ACCOUNT_KINDS)[number];
@@ -46,6 +53,7 @@ export const LABELS = {
     subscription_mcp: 'Abonnement (connecteur)',
     api: 'Clé API',
     manual: 'Copier / coller',
+    local_engine: 'Abonnement (moteur sur ton PC)',
   },
   provider: {
     anthropic: 'Anthropic (Claude)',

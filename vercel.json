@@ -7,6 +7,10 @@
   "cleanUrls": true,
   "rewrites": [
     {
+      "source": "/discussions/:id",
+      "destination": "/discussions/[id].html"
+    },
+    {
       "source": "/projets/tache/:taskId",
       "destination": "/projets/tache/[taskId].html"
     },

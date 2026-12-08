@@ -1,0 +1,96 @@
+// Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity).
+import { claudeConfigDir, join } from './config.ts';
+import type { ToolRequest, ToolRunner } from './job.ts';
+import { resolveCommand, runTool } from './process.ts';
+import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
+import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
+
+const TIMEOUT_MS = 20 * 60 * 1000;
+
+const BASE_INSTRUCTIONS =
+  'Tu discutes avec Antoine dans IA Master, son espace qui centralise ses projets et ses IA. ' +
+  'Réponds en français, sauf s’il écrit dans une autre langue ou te le demande.';
+
+function systemPrompt(context: string | null): string {
+  return context ? `${BASE_INSTRUCTIONS}\n\n${context}` : BASE_INSTRUCTIONS;
+}
+
+function lastLines(text: string, n = 6): string {
+  return text.trim().split(/\r?\n/).slice(-n).join('\n');
+}
+
+async function runClaude(req: ToolRequest): Promise<{ error?: string }> {
+  const tool = resolveCommand('claude');
+  if (!tool) return { error: 'Claude Code n’est pas installé sur ton PC.' };
+  Deno.mkdirSync(req.cwd, { recursive: true });
+  const promptFile = join(req.cwd, `.ia-master-contexte-${crypto.randomUUID()}.md`);
+  Deno.writeTextFileSync(promptFile, systemPrompt(req.systemContext));
+  try {
+    const r = await runTool({
+      tool,
+      args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile }),
+      env: { CLAUDE_CONFIG_DIR: claudeConfigDir(req.profile.id) },
+      removeEnv: CLAUDE_ENV_TO_REMOVE,
+      cwd: req.cwd,
+      stdin: req.prompt,
+      signal: req.signal,
+      timeoutMs: TIMEOUT_MS,
+      onLine: (line) => parseClaudeLine(line).forEach(req.onEvent),
+    });
+    if (r.timedOut) return { error: 'Claude n’a pas fini en 20 minutes : réponse interrompue.' };
+    if (r.code !== 0 && !r.aborted) return { error: explainClaudeError(lastLines(r.stderr || r.stdout)) };
+    return {};
+  } finally {
+    try {
+      Deno.removeSync(promptFile);
+    } catch {
+      // déjà supprimé
+    }
+  }
+}
+
+/** Au-delà, ou avec un script .cmd, le message passe par un fichier plutôt que par la ligne de commande. */
+const MAX_INLINE_PROMPT = 6000;
+
+async function runAntigravity(req: ToolRequest): Promise<{ error?: string }> {
+  const tool = resolveCommand('agy');
+  if (!tool) return { error: 'Antigravity CLI n’est pas installé sur ton PC.' };
+  Deno.mkdirSync(req.cwd, { recursive: true });
+  let prompt = req.systemContext ? `${systemPrompt(req.systemContext)}\n\n---\n\n${req.prompt}` : req.prompt;
+  let messageFile: string | null = null;
+  if (tool.viaCmd || prompt.length > MAX_INLINE_PROMPT) {
+    messageFile = join(req.cwd, 'message-ia-master.md');
+    Deno.writeTextFileSync(messageFile, prompt);
+    prompt =
+      'Lis le fichier message-ia-master.md du dossier courant : il contient le message d’Antoine ' +
+      '(et le contexte). Réponds-y directement, sans commenter le fichier.';
+  }
+  try {
+    const r = await runTool({
+      tool,
+      args: antigravityArgs({ prompt, model: req.model, conversation: req.resume }),
+      cwd: req.cwd,
+      signal: req.signal,
+      timeoutMs: TIMEOUT_MS,
+      onLine: (line) => parseAntigravityLine(line).forEach(req.onEvent),
+    });
+    if (r.timedOut) return { error: 'Gemini n’a pas fini en 20 minutes : réponse interrompue.' };
+    if (r.code !== 0 && !r.aborted) {
+      const detail = lastLines(r.stderr || r.stdout);
+      return { error: detail ? `Antigravity a échoué : ${detail}` : `Antigravity a échoué (code ${r.code}).` };
+    }
+    return {};
+  } finally {
+    if (messageFile) {
+      try {
+        Deno.removeSync(messageFile);
+      } catch {
+        // déjà supprimé
+      }
+    }
+  }
+}
+
+export const runOfficialTool: ToolRunner = (req) =>
+  req.profile.tool === 'claude' ? runClaude(req) : runAntigravity(req);
+

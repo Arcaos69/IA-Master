@@ -1,0 +1,336 @@
+import type { Engine, EngineCommand, EngineProfile } from '@ia-master/core';
+import * as Clipboard from 'expo-clipboard';
+import * as WebBrowser from 'expo-web-browser';
+import { useEffect, useState } from 'react';
+import { Linking, Platform, StyleSheet, View } from 'react-native';
+
+import { OnlineDot } from '@/components/engine-status';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { Button } from '@/components/ui/button';
+import { Chip } from '@/components/ui/chip';
+import { Collapsible } from '@/components/ui/collapsible';
+import { TextField } from '@/components/ui/text-field';
+import { Accent, Spacing } from '@/constants/theme';
+import { useEngines } from '@/hooks/use-engines';
+import { deleteEngine } from '@/lib/chat';
+import { errorMessage } from '@/lib/errors';
+import { cancelCommand, createServerSetup, listCommands, sendCommand, sendLoginCode, watchCommands } from '@/lib/server';
+
+function open(url: string) {
+  if (Platform.OS === 'web') Linking.openURL(url);
+  else WebBrowser.openBrowserAsync(url);
+}
+
+/** « Mon serveur IA » : moteur permanent dans le cloud, comptes connectés depuis l'app. */
+export function ServerCard() {
+  const { engines, isOnline, reload } = useEngines();
+  const servers = engines.filter((e) => e.kind === 'server');
+  const [commands, setCommands] = useState<EngineCommand[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const ids = servers.map((s) => s.id).join(',');
+
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const list = await listCommands(ids ? ids.split(',') : []);
+        if (alive) setCommands(list);
+      } catch (e) {
+        if (alive) setError(errorMessage(e));
+      }
+    };
+    const first = setTimeout(load, 0);
+    const stop = watchCommands(load);
+    return () => {
+      alive = false;
+      clearTimeout(first);
+      stop();
+    };
+  }, [ids, tick]);
+
+  async function act(action: () => Promise<void>) {
+    setError(null);
+    try {
+      await action();
+      setTick((t) => t + 1);
+      await reload();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Mon serveur IA (toujours allumé, gratuit)</ThemedText>
+      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {servers.length === 0 ? (
+        <ServerInstall />
+      ) : (
+        servers.map((server) => (
+          <ServerItem
+            key={server.id}
+            server={server}
+            online={isOnline(server)}
+            commands={commands.filter((c) => c.engine_id === server.id)}
+            act={act}
+          />
+        ))
+      )}
+      {servers.length > 0 && (
+        <Collapsible title="Réinstaller ou ajouter un serveur">
+          <ServerInstall />
+        </Collapsible>
+      )}
+    </ThemedView>
+  );
+}
+
+function ServerItem({
+  server,
+  online,
+  commands,
+  act,
+}: {
+  server: Engine;
+  online: boolean;
+  commands: EngineCommand[];
+  act: (a: () => Promise<void>) => Promise<void>;
+}) {
+  const latest = (kind: EngineCommand['kind'], profileId: string | null = null) =>
+    commands.find((c) => c.kind === kind && (profileId === null || c.profile_id === profileId));
+  const refresh = latest('refresh');
+  const update = latest('update');
+
+  return (
+    <View style={styles.engine}>
+      <View style={styles.row}>
+        <OnlineDot online={online} />
+        <ThemedText type="smallBold">{server.name}</ThemedText>
+        <ThemedText type="small" themeColor="textSecondary">
+          {online ? 'en ligne' : 'hors ligne'}
+        </ThemedText>
+      </View>
+      {!online && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Le serveur ne répond pas. S’il vient d’être créé, attends 5 minutes. Sinon, redémarre-le depuis la console
+          de ton hébergeur (Instances, puis « Reboot »).
+        </ThemedText>
+      )}
+      {server.profiles.map((p) => (
+        <ProfileRow key={p.id} server={server} profile={p} online={online} login={latest('login', p.id)} act={act} />
+      ))}
+      {online && (
+        <View style={styles.row}>
+          <Button variant="secondary" label="Vérifier les comptes" onPress={() => act(() => sendCommand(server.id, 'refresh'))} />
+          <Button variant="secondary" label="Mettre à jour" onPress={() => act(() => sendCommand(server.id, 'update'))} />
+          {[refresh, update].map(
+            (c) =>
+              c &&
+              ['pending', 'running'].includes(c.status) && (
+                <ThemedText key={c.id} type="small" themeColor="textSecondary">
+                  En cours…
+                </ThemedText>
+              ),
+          )}
+        </View>
+      )}
+      {!online && (
+        <Button variant="secondary" label="Retirer ce serveur" onPress={() => act(() => deleteEngine(server.id))} />
+      )}
+    </View>
+  );
+}
+
+function ProfileRow({
+  server,
+  profile,
+  online,
+  login,
+  act,
+}: {
+  server: Engine;
+  profile: EngineProfile;
+  online: boolean;
+  login: EngineCommand | undefined;
+  act: (a: () => Promise<void>) => Promise<void>;
+}) {
+  const [code, setCode] = useState('');
+  const active = login && ['pending', 'running', 'waiting_code', 'code_sent'].includes(login.status);
+  const provider = profile.tool === 'claude' ? 'Claude (Anthropic)' : 'Google';
+
+  return (
+    <View style={styles.profile}>
+      <View style={styles.row}>
+        <ThemedText type="small" themeColor={profile.ready ? 'text' : 'textSecondary'}>
+          {profile.ready ? '✓' : '✗'} {profile.label}
+        </ThemedText>
+        {online && !active && (
+          <Button
+            variant={profile.ready ? 'secondary' : 'primary'}
+            label={profile.ready ? 'Reconnecter' : 'Connecter'}
+            onPress={() => act(() => sendCommand(server.id, 'login', profile.id))}
+          />
+        )}
+      </View>
+      {login && (login.status === 'pending' || login.status === 'running') && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Préparation du lien de connexion officiel… (jusqu’à 30 secondes)
+        </ThemedText>
+      )}
+      {login?.status === 'waiting_code' && login.url && (
+        <View style={styles.steps}>
+          <ThemedText type="small">1. Ouvre la page de connexion officielle {provider} :</ThemedText>
+          <View style={styles.row}>
+            <Button label="Ouvrir la page de connexion" onPress={() => open(login.url!)} />
+          </View>
+          <ThemedText type="small">
+            2. Connecte-toi avec le compte voulu{profile.tool === 'claude' ? ' (celui de ce profil)' : ''} et accepte. La
+            page affiche ensuite un code : copie-le.
+          </ThemedText>
+          <TextField
+            label="3. Colle le code ici"
+            value={code}
+            onChangeText={setCode}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="Code affiché par la page officielle"
+          />
+          <View style={styles.row}>
+            <Button
+              label="Valider"
+              disabled={!code.trim()}
+              onPress={() =>
+                act(async () => {
+                  await sendLoginCode(login.id, code);
+                  setCode('');
+                })
+              }
+            />
+            <Button variant="secondary" label="Annuler" onPress={() => act(() => cancelCommand(login.id))} />
+          </View>
+        </View>
+      )}
+      {login?.status === 'code_sent' && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Code transmis, vérification de la connexion…
+        </ThemedText>
+      )}
+      {login?.status === 'error' && <ThemedText style={styles.error}>{login.message}</ThemedText>}
+      {!profile.ready && !active && profile.detail && login?.status !== 'error' && (
+        <ThemedText type="small" themeColor="textSecondary">
+          {profile.detail.replace('relance le moteur pour le connecter', 'clique « Connecter »')}
+        </ThemedText>
+      )}
+    </View>
+  );
+}
+
+/** Installation guidée chez Oracle Cloud (offre « Always Free ») avec le script généré ici. */
+function ServerInstall() {
+  const [accounts, setAccounts] = useState(2);
+  const [gemini, setGemini] = useState(true);
+  const [script, setScript] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function generate() {
+    setBusy(true);
+    setError(null);
+    try {
+      setScript(await createServerSetup({ claudeAccounts: accounts, gemini }));
+      setCopied(false);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy() {
+    if (!script) return;
+    await Clipboard.setStringAsync(script);
+    setCopied(true);
+  }
+
+  return (
+    <View style={styles.steps}>
+      <ThemedText type="small">
+        Un petit serveur dans le cloud fait tourner les outils officiels Claude Code et Antigravity, connectés à tes
+        abonnements. Tu discutes ensuite depuis le site, ton téléphone ou ton PC, sans rien laisser allumé chez toi.
+      </ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Hébergement conseillé : Oracle Cloud « Always Free », gratuit sans limite de durée. Une carte bancaire est
+        demandée à l’inscription pour vérifier ton identité, sans débit.
+      </ThemedText>
+
+      <ThemedText type="smallBold">Étape A : crée ton script d’installation</ThemedText>
+      <View style={styles.row}>
+        <ThemedText type="small">Comptes Claude :</ThemedText>
+        {[1, 2].map((n) => (
+          <Chip key={n} label={String(n)} selected={accounts === n} onPress={() => setAccounts(n)} />
+        ))}
+        <Chip label="Gemini (Google AI Plus)" selected={gemini} onPress={() => setGemini(!gemini)} />
+      </View>
+      <View style={styles.row}>
+        <Button label={script ? 'Créer un nouveau script' : 'Créer mon script'} loading={busy} onPress={generate} />
+        {script && <Button variant="secondary" label={copied ? 'Copié ✓' : 'Copier le script'} onPress={copy} />}
+      </View>
+      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {script && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Ce script contient un code à usage unique valable 7 jours, qui relie le serveur à ton compte IA Master. Ne le
+          partage pas.
+        </ThemedText>
+      )}
+
+      <ThemedText type="smallBold">Étape B : crée le serveur chez Oracle (15 minutes, une seule fois)</ThemedText>
+      <ThemedText type="small">
+        1. Ouvre oracle.com/cloud/free et clique « Start for free ». Crée ton compte. Pour la « Home Region », choisis
+        France Central (Paris) ou France South (Marseille) : elle ne pourra plus changer.
+      </ThemedText>
+      <ThemedText type="small">
+        2. Une fois connecté à la console : menu ☰ en haut à gauche, « Compute », puis « Instances », puis « Create
+        instance ».
+      </ThemedText>
+      <ThemedText type="small">
+        3. Name : ia-master. Dans « Image and shape » : « Change image », choisis « Ubuntu » puis « Canonical Ubuntu
+        24.04 ». Puis « Change shape », « Ampere », coche « VM.Standard.A1.Flex », règle 2 OCPU et 12 GB de mémoire. La
+        mention « Always Free-eligible » doit apparaître.
+      </ThemedText>
+      <ThemedText type="small">
+        4. « Networking » : laisse les choix proposés (nouveau réseau, adresse IP publique). « Add SSH keys » : choisis
+        « No SSH keys ».
+      </ThemedText>
+      <ThemedText type="small">
+        5. Clique « Show advanced options », onglet « Management », coche « Paste cloud-init script » et colle le script
+        copié à l’étape A.
+      </ThemedText>
+      <ThemedText type="small">
+        6. Clique « Create ». Après 5 à 10 minutes, ton serveur apparaît ici « en ligne ». Clique alors « Connecter » à
+        côté de chaque compte.
+      </ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Message « Out of capacity » : choisis un autre « Availability domain » à l’étape 3, ou réessaie plus tard. Les
+        libellés d’Oracle peuvent légèrement changer.
+      </ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Conseillé : Oracle peut arrêter un serveur gratuit jugé inactif. Pour l’éviter, passe ton compte en « Pay As You
+        Go » (menu ☰, « Billing », « Upgrade and manage payment ») : tu restes à 0 € tant que tu ne dépasses pas l’offre
+        gratuite. Ajoute une alerte de budget à 1 € (« Billing », « Budgets ») pour être prévenu.
+      </ThemedText>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
+  engine: { gap: Spacing.two },
+  profile: { gap: Spacing.one },
+  steps: { gap: Spacing.two },
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
+  error: { color: Accent.danger },
+});

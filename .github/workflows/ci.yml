@@ -25,6 +25,73 @@ jobs:
       - name: Fonctions Supabase (types et tests)
         working-directory: supabase/functions
         run: |
-          for f in mcp run-task; do
+          for f in mcp run-task engine-pair; do
             (cd "$f" && deno check index.ts && deno test --allow-env --allow-read .)
           done
+      - name: Moteur local (types et tests)
+        working-directory: engine
+        run: deno task check && deno task test
+      - name: Base de données (migrations et règles de sécurité)
+        run: supabase/tests/run-local.sh
+
+  bout-en-bout:
+    # Vraie base Supabase locale (Docker) : app ↔ base ↔ moteur ↔ outils simulés, puis parcours navigateur.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - run: npm ci
+      - name: Démarrer Supabase en local
+        run: |
+          supabase start -x studio,imgproxy,vector,logflare,supavisor
+          supabase status -o json > /tmp/status.json
+          echo "Champs disponibles : $(jq -r 'keys | join(", ")' /tmp/status.json)"
+          {
+            echo "SUPABASE_URL=$(jq -r '.API_URL // .api_url' /tmp/status.json)"
+            echo "SUPABASE_ANON_KEY=$(jq -r '.PUBLISHABLE_KEY // .ANON_KEY // .anon_key' /tmp/status.json)"
+            echo "SUPABASE_SERVICE_KEY=$(jq -r '.SECRET_KEY // .SERVICE_ROLE_KEY // .service_role_key' /tmp/status.json)"
+          } >> "$GITHUB_ENV"
+      - name: Sonde Antigravity CLI sous Linux (information)
+        continue-on-error: true
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          "$HOME/.local/bin/agy" --version
+          echo "--- connexion relayée (lien officiel attendu)"
+          sudo apt-get install -y -qq gnome-keyring dbus-x11 > /dev/null || true
+          cd engine && IA_MASTER_AGY_CMD="$HOME/.local/bin/agy" dbus-run-session -- deno run --allow-all scripts/sonde-connexion-agy.ts
+      - name: Moteur ↔ base (temps réel, reprise, arrêt, sécurité)
+        working-directory: engine
+        env:
+          IA_MASTER_E2E_URL: ${{ env.SUPABASE_URL }}
+          IA_MASTER_E2E_ANON_KEY: ${{ env.SUPABASE_ANON_KEY }}
+          IA_MASTER_E2E_SERVICE_KEY: ${{ env.SUPABASE_SERVICE_KEY }}
+        run: deno test --allow-all test/e2e.test.ts
+      - name: Construire le site pour la base locale
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: ${{ env.SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ env.SUPABASE_ANON_KEY }}
+        run: npm run build:web
+      - name: Parcours dans le navigateur
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium
+          node e2e/serve.mjs &
+          sleep 1
+          node e2e/chat.mjs
+      - name: Captures d’écran
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: captures-bout-en-bout
+          path: e2e/captures/
+          if-no-files-found: ignore
