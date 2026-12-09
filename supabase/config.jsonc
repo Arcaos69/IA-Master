@@ -493,6 +493,12 @@
     // l'app l'appelle avec le jeton de l'utilisateur (vérifié par @supabase/server).
     "push": {
       "verify_jwt": false
+    },
+    // Connexion à GitHub (Device Flow) et lecture des dépôts : seule l'app connectée (et le moteur, avec la session
+    // d'Antoine) l'appelle. @supabase/server vérifie lui-même le jeton de l'utilisateur (auth: 'user') avant tout :
+    // pas de contrôle en double à la passerelle, qui peut refuser à tort les jetons à clés asymétriques (comme run-task).
+    "github": {
+      "verify_jwt": false
     }
   },
 

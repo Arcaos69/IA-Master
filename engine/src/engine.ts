@@ -3,6 +3,7 @@ import { ATTACHMENTS_BUCKET, type ChatMessage, type EngineProfile } from '@ia-ma
 
 import { BUILD_INFO } from './build-info.ts';
 import { type EngineConfig, saveConfig, workspaceDir } from './config.ts';
+import { githubCaller, preparePilotCode } from './depot.ts';
 import { type ChatInfo, type JobStore, processJob, type ToolRunner } from './job.ts';
 import type { Db } from './supabase.ts';
 
@@ -17,7 +18,7 @@ export function supabaseStore(db: Db, engineId: string): JobStore {
     async loadChat(chatId) {
       const { data, error } = await db
         .from('chats')
-        .select('id, project_id, system_context, sessions, effort')
+        .select('id, project_id, system_context, sessions, effort, kind')
         .eq('id', chatId)
         .single();
       if (error) throw new Error(`Discussion illisible : ${error.message}`);
@@ -103,6 +104,11 @@ export function startEngine(o: {
   let claiming = false;
 
   const store = supabaseStore(db, engineId);
+  const github = githubCaller(db);
+  const loadRepoUrl = async (projectId: string) => {
+    const { data } = await db.from('projects').select('repo_url').eq('id', projectId).single();
+    return data?.repo_url ?? '';
+  };
 
   const claimLoop = async () => {
     if (claiming || stopped) return;
@@ -120,7 +126,17 @@ export function startEngine(o: {
         running.set(job.id, ctrl);
         const profile = o.profiles().find((p) => p.id === job.profile_id);
         log(`→ Réponse demandée à ${profile?.label ?? job.profile_id}${job.model ? ` (${job.model})` : ''}`);
-        processJob(job, { store, profiles: o.profiles, runTool: o.runTool, workspace: (c) => workspaceDir(c.project_id ?? c.id) }, ctrl.signal)
+        processJob(
+          job,
+          {
+            store,
+            profiles: o.profiles,
+            runTool: o.runTool,
+            workspace: (c) => workspaceDir(c.project_id ?? c.id),
+            pilotCode: (chat, profile, cwd) => preparePilotCode({ chat, profile, cwd, github, loadRepoUrl, log }),
+          },
+          ctrl.signal,
+        )
           .then(() => log('✓ Réponse envoyée.'))
           .catch((e) => {
             log(`✗ Échec : ${e instanceof Error ? e.message : e}`);

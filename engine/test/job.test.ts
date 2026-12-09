@@ -31,12 +31,12 @@ function msg(id: string, role: 'user' | 'assistant', content: string, at: number
   };
 }
 
-function setup(history: ChatMessage[], sessions: Record<string, string> = {}, effort: string | null = null) {
+function setup(history: ChatMessage[], sessions: Record<string, string> = {}, effort: string | null = null, kind?: string) {
   const job = history[history.length - 1];
   const updates: MessagePatch[] = [];
   const saved: Record<string, string> = {};
   const quotas: QuotaWrite[] = [];
-  const chat: ChatInfo = { id: 'c', project_id: 'p', system_context: 'Projet : Site vitrine', sessions, effort };
+  const chat: ChatInfo = { id: 'c', project_id: 'p', system_context: 'Projet : Site vitrine', sessions, effort, kind };
   const store: JobStore = {
     loadChat: () => Promise.resolve(chat),
     loadHistory: () => Promise.resolve(history),
@@ -379,5 +379,76 @@ Deno.test('limites mesurées : une erreur d’enregistrement ne fait pas échoue
   store.saveQuota = () => Promise.reject(new Error('base indisponible'));
   const runTool = fakeRunner([() => [limitEvent('five_hour', 'allowed', 5), { kind: 'final', text: 'Ok' }]], []);
   await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.status, 'done');
+});
+
+const NOTE = '[Note automatique d’IA Master sur GitHub, ce n’est pas un message d’Antoine] Dépôt : a/b. Le code est dans depot/.';
+
+Deno.test('pilotage : la note sur le code du dépôt est jointe au message, même quand la session reprend', async () => {
+  const history = [
+    msg('1', 'user', 'Bonjour', 1),
+    msg('2', 'assistant', 'Salut', 2),
+    msg('3', 'user', 'Relis la PR', 3),
+    msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1', model: 'opus' }),
+  ];
+  const { job, store } = setup(history, { 'claude-1': 's1' }, 'high', 'pilot');
+  const calls: ToolRequest[] = [];
+  const asked: unknown[][] = [];
+  const runTool = fakeRunner([() => [{ kind: 'final', text: 'Verdict : OK' }]], calls);
+  await processJob(
+    job,
+    {
+      store,
+      profiles: () => [claude],
+      runTool,
+      workspace: () => '/tmp/espace-p',
+      pilotCode: (chat, profile, cwd) => (asked.push([chat.kind, profile.id, cwd]), Promise.resolve(NOTE)),
+    },
+    new AbortController().signal,
+  );
+  assertEquals(asked, [['pilot', 'claude-1', '/tmp/espace-p']]);
+  assertEquals(calls[0].resume, 's1');
+  assertEquals(calls[0].prompt, `Relis la PR\n\n${NOTE}`);
+  assertEquals(calls[0].cwd, '/tmp/espace-p');
+});
+
+Deno.test('pilotage : sans note, le message part tel quel ; une discussion libre ne demande jamais le code', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
+  for (const [kind, note] of [['pilot', null], ['free', NOTE], [undefined, NOTE]] as const) {
+    const { job, store } = setup(history, {}, null, kind);
+    const calls: ToolRequest[] = [];
+    let asked = 0;
+    await processJob(
+      job,
+      {
+        store,
+        profiles: () => [claude],
+        runTool: fakeRunner([() => [{ kind: 'final', text: 'Salut' }]], calls),
+        workspace: () => '/tmp/x',
+        pilotCode: () => (asked++, Promise.resolve(note)),
+      },
+      new AbortController().signal,
+    );
+    assertEquals(calls[0].prompt, 'Bonjour', String(kind));
+    assertEquals(asked, kind === 'pilot' ? 1 : 0);
+  }
+});
+
+Deno.test('pilotage : une panne du code du dépôt ne bloque jamais la réponse', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
+  const { job, updates, store } = setup(history, {}, 'high', 'pilot');
+  const calls: ToolRequest[] = [];
+  await processJob(
+    job,
+    {
+      store,
+      profiles: () => [claude],
+      runTool: fakeRunner([() => [{ kind: 'final', text: 'Salut' }]], calls),
+      workspace: () => '/tmp/x',
+      pilotCode: () => Promise.reject(new Error('GitHub est en panne')),
+    },
+    new AbortController().signal,
+  );
+  assertEquals(calls[0].prompt, 'Bonjour');
   assertEquals(updates.at(-1)?.status, 'done');
 });

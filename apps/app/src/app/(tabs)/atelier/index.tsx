@@ -1,10 +1,11 @@
-import { shortProfileLabel, weekActivity } from '@ia-master/core';
+import { parseRepoUrl, repoFullName, shortProfileLabel, weekActivity } from '@ia-master/core';
 import { Link, Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
 import { QuotaStrip, ReviewList, WeekStrip } from '@/components/atelier-widgets';
+import { CI_LOOK, CiPill } from '@/components/ci-pill';
 import { EngineStatusCard } from '@/components/engine-status';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -14,6 +15,7 @@ import { StatusBar } from '@/components/ui/status-bar';
 import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useEngines } from '@/hooks/use-engines';
+import { useProjectsCi } from '@/hooks/use-projects-ci';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useTheme } from '@/hooks/use-theme';
 import { chatHref, createChat, listChats } from '@/lib/chat';
@@ -30,6 +32,7 @@ export default function AtelierScreen() {
   const activity = useAsync(listActivityStamps);
   const { targets } = useEngines();
   const quotas = useQuotas();
+  const projectsCi = useProjectsCi(projects.data);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,6 +157,9 @@ export default function AtelierScreen() {
           .slice(0, 6)
           .map((project, i) => {
             const done = project.totalTasks - project.openTasks;
+            const repo = parseRepoUrl(project.repo_url);
+            const line = repo ? projectsCi[repoFullName(repo)] : undefined;
+            const ci = line && 'state' in line && line.state !== 'none' ? line : null;
             return (
               <Animated.View key={project.id} entering={FadeInDown.delay(80 * (i + 1)).duration(350)}>
                 <Link href={`/projets/${project.id}`} asChild>
@@ -165,6 +171,12 @@ export default function AtelierScreen() {
                         <ThemedText type="smallBold" style={styles.flex} numberOfLines={1}>
                           {project.name}
                         </ThemedText>
+                        {ci && (
+                          <CiPill
+                            state={ci.state}
+                            label={`${CI_LOOK[ci.state].label}${ci.failed.length ? ` : ${ci.failed.join(', ')}` : ''}`}
+                          />
+                        )}
                         <ThemedText type="code" themeColor="textSecondary">
                           {project.totalTasks === 0 ? '—' : `${done}/${project.totalTasks}`}
                         </ThemedText>

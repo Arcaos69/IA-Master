@@ -42,6 +42,19 @@ test('le contexte de pilotage donne le rôle, le format des prompts, le dépôt 
   assert.doesNotMatch(buildPilotContext({ project: { ...project, claude_kit: false }, tasks: [task], task }), /<kit>/);
 });
 
+test('le contexte de pilotage dit où est le code, en lecture seule, sans commit ni push', () => {
+  const text = buildPilotContext({ project, tasks: [task], task });
+  assert.match(text, /dossier « depot\/ »/);
+  assert.match(text, /Read, Grep et Glob/);
+  assert.match(text, /lecture seule/);
+  assert.match(text, /ni commit ni push/);
+  assert.match(text, /connecter GitHub dans Réglages/);
+  // Sans dépôt renseigné, le pilote n'est pas envoyé chercher un dossier qui n'existera pas.
+  const without = buildPilotContext({ project: { ...project, repo_url: '' }, tasks: [task], task });
+  assert.doesNotMatch(without, /depot\//);
+  assert.match(without, /Pas de dépôt GitHub renseigné/);
+});
+
 test('découpage des blocs de code', () => {
   const parts = splitCodeBlocks('Voici le prompt :\n\n```prompt\nFais ceci.\nPuis cela.\n```\n\nBon courage.');
   assert.deepEqual(parts, [

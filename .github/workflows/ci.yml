@@ -25,7 +25,7 @@ jobs:
       - name: Fonctions Supabase (types et tests)
         working-directory: supabase/functions
         run: |
-          for f in mcp run-task engine-pair push; do
+          for f in mcp run-task engine-pair push github; do
             (cd "$f" && deno check index.ts && deno test --allow-env --allow-read .)
           done
       - name: Moteur local (types et tests)
