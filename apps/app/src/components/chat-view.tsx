@@ -1,18 +1,18 @@
 import {
-  ACCEPTED_FILE_TYPES,
   attachmentKind,
   defaultChoice,
+  draftKey,
   findModel,
   splitCodeBlocks,
   shortModelLabel,
   shortProfileLabel,
   formatSize,
+  messageCopyText,
   MAX_ATTACHMENTS,
   type Attachment,
   type Chat,
   type ChatMessage,
 } from '@ia-master/core';
-import * as DocumentPicker from 'expo-document-picker';
 import { Link, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
@@ -26,24 +26,54 @@ import {
   StyleSheet,
   TextInput,
   View,
-  type TextInputKeyPressEvent,
 } from 'react-native';
 
-import { AiPicker, targetKey } from '@/components/ai-picker';
+import { targetKey } from '@/components/ai-picker';
 import { CodeBlock } from '@/components/code-block';
+import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
+import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, ReportCard } from '@/components/master-parts';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Button } from '@/components/ui/button';
-import { Chip } from '@/components/ui/chip';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
-import { Accent, BottomTabInset, Fonts, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
+import { Accent, BottomTabInset, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useTheme } from '@/hooks/use-theme';
-import { attachmentUrl, deleteChat, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
+import {
+  attachmentUrl,
+  deleteChat,
+  getChat,
+  listMessages,
+  sendMessage,
+  stopReply,
+  uploadAttachment,
+  watchChat,
+  type PickedFile,
+} from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
+import { useFileDrop } from '@/lib/web-files';
+
+export type { QuickAction };
 
 const isWeb = Platform.OS === 'web';
+
+/** Brouillon d'une discussion dans le stockage local (absent pendant le rendu statique du web). */
+function readDraft(chatId: string): string {
+  try {
+    return (typeof localStorage !== 'undefined' && localStorage.getItem(draftKey(chatId))) || '';
+  } catch {
+    return '';
+  }
+}
+function writeDraft(chatId: string, text: string) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (text) localStorage.setItem(draftKey(chatId), text);
+    else localStorage.removeItem(draftKey(chatId));
+  } catch {
+    // Stockage plein ou refusé : le brouillon n'est simplement pas gardé.
+  }
+}
 const ACTIVE = ['pending', 'running', 'cancel_requested'];
 
 function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
@@ -51,14 +81,6 @@ function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
   const next = i >= 0 ? list.map((m, j) => (j === i ? { ...m, ...message } : m)) : [...list, message];
   return next.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
-
-export type QuickAction = {
-  label: string;
-  /** Envoyé tel quel. */
-  send?: string;
-  /** Placé dans la zone de saisie pour qu'Antoine complète (ex. : coller un rapport). */
-  prefill?: string;
-};
 
 type ChatViewProps = {
   chatId: string;
@@ -116,8 +138,33 @@ export function ChatView({
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
-  const [uploading, setUploading] = useState(0);
+  const [pending, setPending] = useState<PendingFile[]>([]);
+  // Aperçus locaux des images jointes (avant l'envoi), par chemin de fichier.
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const previewUrls = useRef<Set<string>>(new Set());
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const root = useRef<View>(null);
+
+  // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
+  const draftReady = useRef<string | null>(null);
+  useEffect(() => {
+    draftReady.current = null;
+    const timer = setTimeout(() => {
+      setText(readDraft(chatId));
+      draftReady.current = chatId;
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [chatId]);
+  useEffect(() => {
+    // Tant que le brouillon n'est pas relu, on n'écrit rien (sinon le texte vide l'effacerait).
+    if (draftReady.current === chatId) writeDraft(chatId, text);
+  }, [chatId, text]);
+
+  // Aperçus locaux (blob:) libérés au démontage.
+  useEffect(() => {
+    const urls = previewUrls.current;
+    return () => urls.forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
+  }, []);
 
   const reload = useCallback(async () => {
     try {
@@ -179,44 +226,56 @@ export function ChatView({
     [engines],
   );
 
-  async function pickFiles() {
-    if (!chat) return;
+  /** Chemin unique des fichiers : bouton « + », glisser-déposer et coller (mêmes limites, mêmes messages). */
+  async function addFiles(picked: PickedFile[]) {
+    if (!chat || picked.length === 0) return;
     setError(null);
-    try {
-      const res = await DocumentPicker.getDocumentAsync({
-        type: isWeb ? ACCEPTED_FILE_TYPES : ['image/*', 'application/pdf', 'text/*'],
-        multiple: true,
-        copyToCacheDirectory: true,
-      });
-      if (res.canceled) return;
-      const room = MAX_ATTACHMENTS - files.length;
-      if (res.assets.length > room) setError(`10 fichiers au plus par message : les ${res.assets.length - room} derniers sont ignorés.`);
-      const chosen = res.assets.slice(0, Math.max(0, room));
-      setUploading((n) => n + chosen.length);
-      for (const a of chosen) {
-        try {
-          const att = await uploadAttachment(chat.id, {
-            name: a.name,
-            type: a.mimeType ?? '',
-            size: a.size ?? a.file?.size ?? 0,
-            uri: a.uri,
-            file: a.file,
-          });
-          setFiles((list) => [...list, att]);
-        } catch (e) {
-          setError(errorMessage(e));
-        } finally {
-          setUploading((n) => n - 1);
-        }
+    const room = Math.max(0, MAX_ATTACHMENTS - files.length - pending.length);
+    if (picked.length > room) setError(`10 fichiers au plus par message : les ${picked.length - room} derniers sont ignorés.`);
+    const chosen = picked.slice(0, room).map((f) => {
+      const image = attachmentKind(f.name, f.type) === 'image';
+      const preview = image ? (f.file && isWeb ? URL.createObjectURL(f.file) : f.uri || undefined) : undefined;
+      if (preview) previewUrls.current.add(preview);
+      return { f, item: { id: `${Date.now()}-${Math.random()}`, name: f.name, type: f.type, size: f.size, preview } };
+    });
+    setPending((list) => [...list, ...chosen.map((c) => c.item)]);
+    for (const { f, item } of chosen) {
+      try {
+        const att = await uploadAttachment(chat.id, f);
+        setFiles((list) => [...list, att]);
+        if (item.preview) setPreviews((p) => ({ ...p, [att.path]: item.preview! }));
+      } catch (e) {
+        setError(errorMessage(e));
+        forgetPreview(item.preview);
+      } finally {
+        setPending((list) => list.filter((x) => x.id !== item.id));
       }
-    } catch (e) {
-      setError(errorMessage(e));
     }
   }
+  // Le composant garde la dernière version (les écouteurs du web ne se reposent pas à chaque rendu).
+  const addFilesRef = useRef(addFiles);
+  useEffect(() => {
+    addFilesRef.current = addFiles;
+  });
+  const onFiles = useCallback((list: PickedFile[]) => void addFilesRef.current(list), []);
+
+  function forgetPreview(url?: string) {
+    if (!url) return;
+    previewUrls.current.delete(url);
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+  }
+
+  function removeFile(path: string) {
+    forgetPreview(previews[path]);
+    setFiles((list) => list.filter((x) => x.path !== path));
+    setPreviews((p) => Object.fromEntries(Object.entries(p).filter(([key]) => key !== path)));
+  }
+
+  const dragging = useFileDrop(root, !readOnly && !!chat, onFiles);
 
   async function send(preset?: string) {
     const content = (preset ?? text).trim();
-    if ((!content && files.length === 0) || uploading > 0 || !chat || !target || !choice) return;
+    if ((!content && files.length === 0) || pending.length > 0 || !chat || !target || !choice) return;
     setSending(true);
     setError(null);
     try {
@@ -230,6 +289,8 @@ export function ChatView({
         attachments: files,
       });
       if (preset === undefined) setText('');
+      Object.values(previews).forEach(forgetPreview);
+      setPreviews({});
       setFiles([]);
       await reload();
     } catch (e) {
@@ -249,17 +310,10 @@ export function ChatView({
     }
   }
 
-  function onKeyPress(e: TextInputKeyPressEvent) {
-    const ev = e.nativeEvent as TextInputKeyPressEvent['nativeEvent'] & { shiftKey?: boolean };
-    if (isWeb && ev.key === 'Enter' && !ev.shiftKey) {
-      e.preventDefault();
-      send();
-    }
-  }
-
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ThemedView style={styles.flex}>
+        <View ref={root} style={styles.flex}>
         <ScrollView
           ref={scroll}
           style={styles.flex}
@@ -321,6 +375,7 @@ export function ChatView({
                 engineOnline={engineOnlineById(m.engine_id)}
                 master={master}
                 userLabel={userLabel}
+                showActions={m.id === last?.id}
               />
             ),
           )}
@@ -334,96 +389,52 @@ export function ChatView({
           </View>
         ) : (
           <View style={styles.composer}>
-            {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-            {!enginesLoading && targets.length === 0 ? (
-              <ThemedText type="small" themeColor="textSecondary">
-                Aucune IA prête pour l’instant.{' '}
-                <Link href="/reglages">
-                  <ThemedText type="linkPrimary">Voir dans Réglages →</ThemedText>
-                </Link>
-              </ThemedText>
-            ) : (
-              <View style={styles.pickerRow}>
-                <AiPicker targets={targets} choice={choice} onChange={setChoice} />
-                {pilot && (
-                  <ThemedText type="label" themeColor="textSecondary">
-                    {pilot.effortLabel}
-                  </ThemedText>
-                )}
-              </View>
-            )}
-            {quickActions && quickActions.length > 0 && !active && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quick}>
-                {quickActions.map((a) => (
-                  <Chip
-                    key={a.label}
-                    label={a.label}
-                    onPress={() => {
-                      if (a.send) send(a.send);
-                      else if (a.prefill !== undefined) {
-                        setText(a.prefill);
-                        input.current?.focus();
-                      }
-                    }}
-                  />
-                ))}
-              </ScrollView>
-            )}
-            {(files.length > 0 || uploading > 0) && (
-              <View style={styles.row}>
-                {files.map((f) => (
-                  <Chip
-                    key={f.path}
-                    label={`${attachmentKind(f.name, f.type) === 'image' ? '🖼️' : '📄'} ${f.name} ✕`}
-                    aria-label={`Retirer ${f.name}`}
-                    onPress={() => setFiles((list) => list.filter((x) => x.path !== f.path))}
-                  />
-                ))}
-                {uploading > 0 && (
-                  <ThemedText type="small" themeColor="textSecondary">
-                    Envoi de {uploading > 1 ? `${uploading} fichiers` : 'ton fichier'}…
-                  </ThemedText>
-                )}
-              </View>
-            )}
-            <View style={styles.inputRow}>
-              <Pressable
-                role="button"
-                aria-label="Joindre une photo ou un fichier"
-                onPress={pickFiles}
-                disabled={!chat || files.length >= MAX_ATTACHMENTS}
-                style={({ pressed }) => [styles.iconButton, { borderColor: theme.border }, pressed && styles.pressed]}>
-                <ThemedText type="heading" themeColor="textSecondary">
-                  +
-                </ThemedText>
-              </Pressable>
-              <TextInput
-                ref={input}
-                aria-label="Ton message"
-                value={text}
-                onChangeText={setText}
-                onKeyPress={onKeyPress}
-                placeholder="Ton message…"
-                placeholderTextColor={theme.textSecondary}
-                multiline
-                style={[
-                  styles.input,
-                  { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border },
-                ]}
-              />
-              {active ? (
-                <Button variant="secondary" label="Arrêter" onPress={stop} />
-              ) : (
-                <Button
-                  label="Envoyer"
-                  onPress={() => send()}
-                  loading={sending}
-                  disabled={(!text.trim() && files.length === 0) || uploading > 0 || !target}
-                />
-              )}
+            <Composer
+              inputRef={input}
+              text={text}
+              onChangeText={setText}
+              onSend={() => send()}
+              onStop={stop}
+              active={!!active}
+              sending={sending}
+              canSend={(!!text.trim() || files.length > 0) && pending.length === 0 && !!target}
+              disabled={!chat}
+              files={files}
+              pending={pending}
+              previews={previews}
+              onRemoveFile={removeFile}
+              onFiles={onFiles}
+              onError={setError}
+              error={error}
+              targets={targets}
+              enginesLoading={enginesLoading}
+              choice={choice}
+              onChoice={setChoice}
+              effortLabel={pilot?.effortLabel}
+              quickActions={quickActions}
+              onQuickAction={(a) => {
+                if (a.send) send(a.send);
+                else if (a.prefill !== undefined) {
+                  setText(a.prefill);
+                  input.current?.focus();
+                }
+              }}
+            />
+          </View>
+        )}
+        {dragging && (
+          <View
+            pointerEvents="none"
+            role="status"
+            aria-label="Dépose tes fichiers ici"
+            style={[styles.dropOverlay, { backgroundColor: theme.background }]}>
+            <View style={[styles.dropBox, { borderColor: Accent.primary }]}>
+              <ThemedText type="subtitle">Dépose tes fichiers ici</ThemedText>
+              <ThemedText themeColor="textSecondary">Photos, PDF et fichiers texte, 10 au plus.</ThemedText>
             </View>
           </View>
         )}
+        </View>
       </ThemedView>
     </KeyboardAvoidingView>
   );
@@ -435,13 +446,18 @@ function Bubble({
   engineOnline,
   master,
   userLabel,
+  showActions,
 }: {
   message: ChatMessage;
   label: string;
   engineOnline: boolean;
   master?: boolean;
   userLabel?: string;
+  /** Dernier message de la discussion : sa barre d'actions reste visible sur le web. */
+  showActions?: boolean;
 }) {
+  const [hover, setHover] = useState(false);
+  const copyText = messageCopyText(message);
   const mine = message.role === 'user';
   const status = message.status;
   let note: string | null = null;
@@ -451,11 +467,19 @@ function Bubble({
   else if (status === 'cancel_requested') note = 'Arrêt en cours…';
   else if (status === 'cancelled') note = 'Réponse arrêtée.';
 
+  // Sur le web, la barre d'actions apparaît au survol (et reste sur le dernier message) ; sur mobile, toujours là.
+  const actionsVisible = !isWeb || hover || !!showActions;
   return (
-    <View style={[styles.bubbleRow, mine && styles.mineRow]}>
+    <Pressable
+      accessible={false}
+      focusable={false}
+      onHoverIn={() => setHover(true)}
+      onHoverOut={() => setHover(false)}
+      style={[styles.bubbleRow, mine && styles.mineRow]}>
+      <View style={[styles.bubbleColumn, master && !mine && styles.bubbleWide, mine && styles.mineColumn]}>
       <ThemedView
         type={mine ? undefined : 'backgroundElement'}
-        style={[styles.bubble, mine && styles.mine, master && !mine && styles.bubbleWide]}>
+        style={[styles.bubble, mine && styles.mine]}>
         {!mine && (
           <ThemedText type="small" themeColor="textSecondary">
             {shortProfileLabel(label)}
@@ -497,7 +521,13 @@ function Bubble({
         )}
         {status === 'error' && <ThemedText style={styles.error}>{message.error ?? 'La réponse a échoué.'}</ThemedText>}
       </ThemedView>
-    </View>
+      {copyText ? (
+        <View style={[styles.actions, mine && styles.actionsMine, !actionsVisible && styles.actionsHidden]}>
+          <CopyButton text={copyText} label={mine ? 'Copier ton message' : 'Copier le message'} />
+        </View>
+      ) : null}
+      </View>
+    </Pressable>
   );
 }
 
@@ -579,34 +609,32 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
   },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
-  pickerRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.three },
-  quick: { gap: Spacing.two },
-  inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: Spacing.two },
-  iconButton: {
-    width: 44,
-    height: 44,
-    borderRadius: Radius.medium,
-    borderWidth: 1,
+  dropOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    opacity: 0.95,
     alignItems: 'center',
     justifyContent: 'center',
+    padding: Spacing.four,
   },
-  pressed: { opacity: 0.7 },
-  input: {
+  dropBox: {
+    alignSelf: 'stretch',
     flex: 1,
-    minHeight: 44,
-    maxHeight: 200,
-    borderRadius: Radius.medium,
-    borderWidth: 1,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
-    fontSize: 16,
-    fontFamily: Fonts.body,
-    minWidth: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.two,
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    borderRadius: Radius.large,
   },
   bubbleRow: { flexDirection: 'row' },
   mineRow: { justifyContent: 'flex-end' },
-  bubble: { maxWidth: '88%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
+  bubbleColumn: { maxWidth: '88%' },
+  mineColumn: { alignItems: 'flex-end' },
+  bubble: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
   bubbleWide: { maxWidth: '100%', flex: 1 },
+  actions: { flexDirection: 'row', paddingTop: Spacing.one },
+  actionsMine: { justifyContent: 'flex-end' },
+  actionsHidden: { opacity: 0 },
   mine: { backgroundColor: Accent.primary },
   mineText: { color: Accent.onPrimary },
   thumb: { width: 160, height: 160, borderRadius: Radius.medium },
