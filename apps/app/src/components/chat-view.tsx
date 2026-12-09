@@ -3,6 +3,8 @@ import {
   attachmentKind,
   defaultChoice,
   findModel,
+  PROMPT_FENCE,
+  splitCodeBlocks,
   shortModelLabel,
   shortProfileLabel,
   formatSize,
@@ -11,10 +13,11 @@ import {
   type Chat,
   type ChatMessage,
 } from '@ia-master/core';
+import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { Link } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   Image,
   KeyboardAvoidingView,
@@ -48,9 +51,39 @@ function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
   return next.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
-export function ChatView({ chatId, recommendedModelId }: { chatId: string; recommendedModelId?: string }) {
+export type QuickAction = {
+  label: string;
+  /** Envoyé tel quel. */
+  send?: string;
+  /** Placé dans la zone de saisie pour qu'Antoine complète (ex. : coller un rapport). */
+  prefill?: string;
+};
+
+type ChatViewProps = {
+  chatId: string;
+  recommendedModelId?: string;
+  /** Remplace le lien de retour et le titre en haut de la discussion. */
+  header?: ReactNode;
+  /** Conversation de pilotage : comptes Claude seulement, modèle imposé. */
+  pilot?: { model: string; effortLabel: string };
+  quickActions?: QuickAction[];
+};
+
+export function ChatView({ chatId, recommendedModelId, header, pilot, quickActions }: ChatViewProps) {
   const theme = useTheme();
-  const { targets, engines, isOnline, loading: enginesLoading } = useEngines();
+  const engineState = useEngines();
+  const { engines, isOnline, loading: enginesLoading } = engineState;
+  // Pilotage : seulement les comptes Claude, avec le seul modèle prévu.
+  const targets = useMemo(
+    () =>
+      pilot
+        ? engineState.targets
+            .filter((t) => t.profile.tool === 'claude')
+            .map((t) => ({ ...t, profile: { ...t.profile, models: t.profile.models.filter((m) => m.id === pilot.model) } }))
+        : engineState.targets,
+    [engineState.targets, pilot],
+  );
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -147,8 +180,8 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
     }
   }
 
-  async function send() {
-    const content = text.trim();
+  async function send(preset?: string) {
+    const content = (preset ?? text).trim();
     if ((!content && files.length === 0) || uploading > 0 || !chat || !target || !choice) return;
     setSending(true);
     setError(null);
@@ -162,7 +195,7 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
         isFirst: messages.length === 0,
         attachments: files,
       });
-      setText('');
+      if (preset === undefined) setText('');
       setFiles([]);
       await reload();
     } catch (e) {
@@ -199,17 +232,21 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
           contentContainerStyle={styles.messages}
           onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
           keyboardShouldPersistTaps="handled">
-          {isWeb && (
-            <Link href="/atelier/discussions">
-              <ThemedText type="linkPrimary">← Discussions</ThemedText>
-            </Link>
+          {header ?? (
+            <>
+              {isWeb && (
+                <Link href="/atelier/discussions">
+                  <ThemedText type="linkPrimary">← Discussions</ThemedText>
+                </Link>
+              )}
+              {isWeb && chat && <ThemedText type="subtitle">{chat.title}</ThemedText>}
+              {chat?.system_context ? (
+                <ThemedText type="small" themeColor="textSecondary">
+                  Le contexte {chat.task_id ? 'de la partie' : 'du projet'} est transmis à l’IA au début de la discussion.
+                </ThemedText>
+              ) : null}
+            </>
           )}
-          {isWeb && chat && <ThemedText type="subtitle">{chat.title}</ThemedText>}
-          {chat?.system_context ? (
-            <ThemedText type="small" themeColor="textSecondary">
-              Le contexte {chat.task_id ? 'de la tâche' : 'du projet'} est transmis à l’IA au début de la discussion.
-            </ThemedText>
-          ) : null}
           {messages.length === 0 && chat && (
             <ThemedText themeColor="textSecondary">Écris ton premier message ci-dessous.</ThemedText>
           )}
@@ -233,7 +270,31 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
               </Link>
             </ThemedText>
           ) : (
-            <AiPicker targets={targets} choice={choice} onChange={setChoice} />
+            <View style={styles.pickerRow}>
+              <AiPicker targets={targets} choice={choice} onChange={setChoice} />
+              {pilot && (
+                <ThemedText type="label" themeColor="textSecondary">
+                  {pilot.effortLabel}
+                </ThemedText>
+              )}
+            </View>
+          )}
+          {quickActions && quickActions.length > 0 && !active && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quick}>
+              {quickActions.map((a) => (
+                <Chip
+                  key={a.label}
+                  label={a.label}
+                  onPress={() => {
+                    if (a.send) send(a.send);
+                    else if (a.prefill !== undefined) {
+                      setText(a.prefill);
+                      input.current?.focus();
+                    }
+                  }}
+                />
+              ))}
+            </ScrollView>
           )}
           {(files.length > 0 || uploading > 0) && (
             <View style={styles.row}>
@@ -264,6 +325,7 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
               </ThemedText>
             </Pressable>
             <TextInput
+              ref={input}
               aria-label="Ton message"
               value={text}
               onChangeText={setText}
@@ -281,7 +343,7 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
             ) : (
               <Button
                 label="Envoyer"
-                onPress={send}
+                onPress={() => send()}
                 loading={sending}
                 disabled={(!text.trim() && files.length === 0) || uploading > 0 || !target}
               />
@@ -322,10 +384,13 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
           </View>
         ) : null}
         {message.content ? (
-          <ThemedText selectable style={mine ? styles.mineText : undefined}>
-            {message.content}
-            {status === 'running' ? ' ▍' : ''}
-          </ThemedText>
+          mine ? (
+            <ThemedText selectable style={styles.mineText}>
+              {message.content}
+            </ThemedText>
+          ) : (
+            <MessageContent text={message.content} writing={status === 'running'} />
+          )
         ) : null}
         {note && (
           <ThemedText type="small" themeColor="textSecondary">
@@ -334,6 +399,61 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
         )}
         {status === 'error' && <ThemedText style={styles.error}>{message.error ?? 'La réponse a échoué.'}</ThemedText>}
       </ThemedView>
+    </View>
+  );
+}
+
+/** Texte de l'IA : les blocs de code (et surtout les prompts pour Claude Code) ont un bouton Copier. */
+function MessageContent({ text, writing }: { text: string; writing: boolean }) {
+  const parts = splitCodeBlocks(text);
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.kind === 'text' ? (
+          <ThemedText key={i} selectable>
+            {p.text}
+            {writing && i === parts.length - 1 ? ' ▍' : ''}
+          </ThemedText>
+        ) : (
+          <CodeBlock key={i} lang={p.lang} code={p.text} />
+        ),
+      )}
+    </>
+  );
+}
+
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const theme = useTheme();
+  const [copied, setCopied] = useState(false);
+  const isPrompt = lang === PROMPT_FENCE;
+  async function copy() {
+    await Clipboard.setStringAsync(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
+  return (
+    <View
+      style={[
+        styles.code,
+        { backgroundColor: theme.background, borderColor: isPrompt ? Accent.primary : theme.border },
+      ]}>
+      <View style={styles.codeHead}>
+        <ThemedText type="label" style={isPrompt ? { color: theme.accentText } : undefined} themeColor="textSecondary">
+          {isPrompt ? 'Prompt pour Claude Code' : lang || 'Code'}
+        </ThemedText>
+        <Pressable
+          role="button"
+          aria-label={isPrompt ? 'Copier le prompt' : 'Copier le code'}
+          onPress={copy}
+          style={({ pressed }) => [styles.copy, isPrompt && styles.copyPrompt, pressed && styles.pressed]}>
+          <ThemedText type="label" style={isPrompt ? { color: Accent.onPrimary } : undefined}>
+            {copied ? 'Copié ✓' : 'Copier'}
+          </ThemedText>
+        </Pressable>
+      </View>
+      <ThemedText selectable type={isPrompt ? 'small' : 'code'}>
+        {code}
+      </ThemedText>
     </View>
   );
 }
@@ -395,6 +515,8 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
   },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
+  pickerRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.three },
+  quick: { gap: Spacing.two },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: Spacing.two },
   iconButton: {
     width: 44,
@@ -422,6 +544,10 @@ const styles = StyleSheet.create({
   bubble: { maxWidth: '88%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
   mine: { backgroundColor: Accent.primary },
   mineText: { color: Accent.onPrimary },
+  code: { borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
+  codeHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  copy: { minHeight: 32, paddingHorizontal: Spacing.three, borderRadius: Radius.small, justifyContent: 'center' },
+  copyPrompt: { backgroundColor: Accent.primary },
   thumb: { width: 160, height: 160, borderRadius: Radius.medium },
   error: { color: Accent.danger },
 });

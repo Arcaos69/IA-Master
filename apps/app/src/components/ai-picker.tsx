@@ -29,7 +29,7 @@ export function AiPicker({ targets, choice, onChange }: Props) {
   const current = targets.find((t) => targetKey(t) === choice?.key);
   const model = current?.profile.models.find((m) => m.id === choice?.model);
   const summary = current
-    ? `${shortProfileLabel(current.profile.label)}${model && current.profile.models.length > 1 ? ` · ${shortModelLabel(model.label)}` : ''}`
+    ? `${shortProfileLabel(current.profile.label)}${model && model.id ? ` · ${shortModelLabel(model.label)}` : ''}`
     : 'Choisir une IA';
 
   function pickAccount(t: ChatTarget) {

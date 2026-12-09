@@ -17,7 +17,7 @@ export function supabaseStore(db: Db): JobStore {
     async loadChat(chatId) {
       const { data, error } = await db
         .from('chats')
-        .select('id, project_id, system_context, sessions')
+        .select('id, project_id, system_context, sessions, effort')
         .eq('id', chatId)
         .single();
       if (error) throw new Error(`Discussion illisible : ${error.message}`);

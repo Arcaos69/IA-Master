@@ -59,7 +59,7 @@ export async function getProject(id: string): Promise<Project> {
 
 export async function updateProject(
   id: string,
-  patch: Partial<Pick<Project, 'name' | 'goal' | 'context_summary' | 'status' | 'color' | 'repo_url'>>,
+  patch: Partial<Pick<Project, 'name' | 'goal' | 'context_summary' | 'status' | 'color' | 'repo_url' | 'claude_kit'>>,
 ): Promise<void> {
   const { error } = await client().from('projects').update(patch).eq('id', id);
   if (error) throw error;
@@ -252,4 +252,15 @@ export async function runTaskViaApi(taskId: string, modelId: string): Promise<{ 
 export function previousStatus(status: TaskStatus): TaskStatus | null {
   const index = TASK_STATUSES.indexOf(status);
   return index > 0 ? TASK_STATUSES[index - 1] : null;
+}
+
+/** Note « prochaine étape » d'un projet (le texte seul ; le titre reste vide). */
+export async function createNote(projectId: string, body: string): Promise<void> {
+  const { error } = await client().from('notes').insert({ project_id: projectId, body });
+  if (error) throw error;
+}
+
+export async function deleteNote(id: string): Promise<void> {
+  const { error } = await client().from('notes').delete().eq('id', id);
+  if (error) throw error;
 }

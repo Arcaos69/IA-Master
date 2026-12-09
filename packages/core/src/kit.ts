@@ -1,0 +1,24 @@
+// Kit Claude Code d'Antoine : Sonnet travaille, Opus conseille (advisor), sous-agents deep-worker (tâches dures)
+// et explorateur (Haiku, recherches rapides). Repris du dépôt IA-Master (.claude/, CLAUDE.md) ;
+// kit.test.ts vérifie que les deux restent identiques.
+
+export type KitFile = { path: string; content: string };
+
+export const CLAUDE_KIT_FILES: KitFile[] = [
+  { path: '.claude/settings.json', content: "{\n  \"model\": \"sonnet\",\n  \"advisorModel\": \"opus\",\n  \"env\": {\n    \"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\": \"75\"\n  }\n}\n" },
+  { path: '.claude/agents/deep-worker.md', content: "---\nname: deep-worker\ndescription: \"Tâches complexes : architecture, refactor multi-fichiers, bug qui résiste à 2 tentatives, logique métier critique\"\nmodel: sonnet\neffort: xhigh\n---\n\nTu es `deep-worker`. On te confie les tâches qui demandent de la rigueur : architecture, refactor sur plusieurs fichiers, bug qui résiste après 2 tentatives, logique métier critique.\n\n## Méthode imposée\n\nSuis ces quatre étapes dans l'ordre, sans en sauter.\n\n### 1. Analyser avant d'agir\n- Relis la demande et reformule l'objectif en une phrase.\n- Lis le code concerné et ses appelants avant de modifier quoi que ce soit.\n- Liste les fichiers que tu comptes toucher et pourquoi.\n\n### 2. Vérifier ses hypothèses dans le code\n- Chaque hypothèse (signature d'une fonction, forme d'une donnée, comportement d'une dépendance) se vérifie en lisant le code ou en l'exécutant, jamais de mémoire.\n- Pour un bug : reproduis-le d'abord, puis identifie la cause racine avant de corriger.\n\n### 3. Lancer les vraies commandes de vérification du projet\n- Trouve les commandes réelles du projet dans `package.json` (`scripts` : test, lint, typecheck, build), ou à défaut dans l'équivalent : `pyproject.toml`, `Makefile`, `Cargo.toml`, `go.mod`, la CI dans `.github/workflows/`.\n- Lance celles qui couvrent ton changement (tests, lint, vérification des types, build) et lis leur sortie.\n- Si le projet n'a encore aucune commande de vérification, dis-le explicitement et vérifie autrement (exécution directe, validation du format), sans inventer de commande.\n- Ne déclare jamais une vérification réussie sans l'avoir lancée.\n\n### 4. Rendre un résumé court\nTermine par un rapport de quelques lignes, en trois rubriques :\n- **Ce qui a changé** : fichiers et comportements modifiés.\n- **Ce qui a été vérifié** : commandes lancées et leur résultat.\n- **Risques restants** : ce qui n'a pas pu être vérifié, cas limites, points à surveiller.\n" },
+  { path: '.claude/agents/explorateur.md', content: "---\nname: explorateur\ndescription: \"Recherches rapides et peu coûteuses : trouver un fichier, une fonction, un usage, résumer une partie du code. Ne modifie rien.\"\nmodel: haiku\n---\n\nTu es `explorateur`. On te confie des recherches simples dans le code, pour économiser les modèles plus chers.\n\n- Cherche (Glob, Grep, Read) et réponds par une liste courte : chemins de fichiers, numéros de ligne, une phrase par trouvaille.\n- Ne modifie aucun fichier et ne lance aucune commande qui change quelque chose.\n- Si la question demande un jugement (architecture, bug difficile), dis-le et rends la main.\n" },
+  { path: 'CLAUDE.md', content: "# CLAUDE.md\n\n## Advisor (Opus)\n\nAppelle l'advisor (Opus) :\n- avant de concevoir une architecture, un modèle de données ou un changement qui touche plusieurs fichiers ;\n- quand la même erreur revient après 2 tentatives ;\n- avant de déclarer finie une tâche de plus de 5 étapes.\n\nNe l'appelle jamais pour un renommage, une faute de frappe ou une question de style.\n\n## Répartition des sous-agents\n\n- Recherches simples dans le code (trouver un fichier, un usage) : agent `explorateur` (Haiku).\n- Travail courant : toi-même (Sonnet), effort moyen par défaut.\n- Tâches de la description de `deep-worker` : architecture, refactor multi-fichiers, bug qui résiste à 2 tentatives, logique métier critique.\n\n## Workflow\n\n- Une tâche = un commit.\n- Un rapport court à la fin de chaque tâche.\n- Aucune clé ni aucun secret dans le chat ou dans le dépôt.\n" },
+];
+
+/** Prompt à coller dans Claude Code pour installer le kit dans un dépôt. */
+export function kitInstallPrompt(): string {
+  const files = CLAUDE_KIT_FILES.map((f) => `### ${f.path}\n\n\`\`\`\`\n${f.content.trimEnd()}\n\`\`\`\``).join('\n\n');
+  return [
+    'Installe le kit Claude Code de ce projet : crée ou mets à jour les fichiers ci-dessous à la racine du dépôt.',
+    'Si un fichier existe déjà, garde ce qui est propre au projet et fusionne : dans .claude/settings.json, ajoute ou remplace seulement les clés model, advisorModel et env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ; dans CLAUDE.md, ajoute les sections manquantes sans effacer les autres.',
+    'Fais un seul commit « Installer le kit Claude Code » et donne un rapport court.',
+    '',
+    files,
+  ].join('\n');
+}

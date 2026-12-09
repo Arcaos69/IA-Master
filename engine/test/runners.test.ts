@@ -52,6 +52,12 @@ Deno.test('Claude : message par l’entrée standard, compte séparé, jamais de
   assertEquals([...Deno.readDirSync(`${home}/espace`)].filter((f) => f.name.startsWith('.ia-master')).length, 0);
 });
 
+Deno.test('Claude : niveau de réflexion transmis seulement s’il est demandé et valide', async () => {
+  assertStringIncludes((await run(claude)).log, 'EFFORT:aucun');
+  assertStringIncludes((await run(claude, { effort: 'high' })).log, 'EFFORT:high');
+  assertStringIncludes((await run(claude, { effort: 'extreme' })).log, 'EFFORT:aucun');
+});
+
 Deno.test('Claude : reprise de session et session introuvable', async () => {
   const ok = await run(claude, { resume: 'sess-123' });
   assertStringIncludes(ok.log, '--resume sess-123');

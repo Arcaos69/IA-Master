@@ -19,6 +19,7 @@ prompt=$(cat)
   echo "ARGS:$*"
   echo "CONFIG:${CLAUDE_CONFIG_DIR}"
   echo "APIKEY:${ANTHROPIC_API_KEY:-absente}"
+  echo "EFFORT:${CLAUDE_CODE_EFFORT_LEVEL:-aucun}"
   echo "PROMPT:${prompt}"
   for a in "$@"; do if [ -f "$a" ]; then echo "SYSTEM:$(cat "$a")"; fi; done
   if [ -d fichiers-joints ]; then for f in fichiers-joints/*; do echo "FICHIER:${f}=$(cat "$f")"; done; fi

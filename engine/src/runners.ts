@@ -19,6 +19,15 @@ function lastLines(text: string, n = 6): string {
   return text.trim().split(/\r?\n/).slice(-n).join('\n');
 }
 
+const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+/** Environnement de Claude Code : le profil du compte et, si demandé, le niveau de réflexion. */
+export function claudeEnv(profileId: string, effort?: string | null): Record<string, string> {
+  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: claudeConfigDir(profileId) };
+  if (effort && EFFORTS.has(effort)) env.CLAUDE_CODE_EFFORT_LEVEL = effort;
+  return env;
+}
+
 async function runClaude(req: ToolRequest): Promise<{ error?: string }> {
   const tool = resolveCommand('claude');
   if (!tool) return { error: 'Claude Code n’est pas installé sur ton PC.' };
@@ -29,7 +38,7 @@ async function runClaude(req: ToolRequest): Promise<{ error?: string }> {
     const r = await runTool({
       tool,
       args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile }),
-      env: { CLAUDE_CONFIG_DIR: claudeConfigDir(req.profile.id) },
+      env: claudeEnv(req.profile.id, req.effort),
       removeEnv: CLAUDE_ENV_TO_REMOVE,
       cwd: req.cwd,
       stdin: req.prompt,

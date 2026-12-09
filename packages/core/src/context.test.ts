@@ -15,6 +15,7 @@ const project: Project = {
   status: 'active',
   color: 'ocre',
   repo_url: '',
+  claude_kit: true,
 };
 
 function task(id: string, title: string, status: Task['status'], kind: Task['kind'] = 'other'): Task {

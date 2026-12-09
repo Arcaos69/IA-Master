@@ -11,6 +11,10 @@
       "destination": "/atelier/discussions/[id].html"
     },
     {
+      "source": "/projets/tache/:taskId/outils",
+      "destination": "/projets/tache/[taskId]/outils.html"
+    },
+    {
       "source": "/projets/tache/:taskId",
       "destination": "/projets/tache/[taskId].html"
     },

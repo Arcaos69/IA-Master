@@ -4,12 +4,15 @@ import {
   attachmentPath,
   attachmentProblem,
   type Attachment,
+  buildPilotContext,
   buildProjectContext,
   buildTaskPrompt,
   chatTitleFrom,
   type Chat,
   type ChatMessage,
   type Engine,
+  PILOT_EFFORT,
+  PILOT_MODEL,
 } from '@ia-master/core';
 
 import { getProject, getTask, listNotes, listTasks } from '@/lib/data';
@@ -35,6 +38,11 @@ export async function deleteEngine(id: string): Promise<void> {
 }
 
 export type ChatSummary = Chat & { projectName: string | null };
+
+/** Adresse d'une discussion : une conversation de pilotage s'ouvre sur la page de sa partie. */
+export function chatHref(chat: Pick<Chat, 'id' | 'kind' | 'task_id'>): `/${string}` {
+  return chat.kind === 'pilot' && chat.task_id ? `/projets/tache/${chat.task_id}` : `/atelier/discussions/${chat.id}`;
+}
 
 export async function listChats(filter: { projectId?: string; taskId?: string } = {}): Promise<ChatSummary[]> {
   const db = client();
@@ -86,6 +94,51 @@ export async function createChat(scope: { projectId?: string; taskId?: string } 
     .insert({ project_id: projectId, task_id: scope.taskId ?? null, title, system_context: systemContext })
     .select('*')
     .single();
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Conversation de pilotage d'une partie (une seule par partie) : créée au premier passage,
+ * contexte remis à jour à chaque ouverture (il ne sert qu'au début d'une session de l'outil).
+ */
+export async function openPilotChat(taskId: string): Promise<Chat> {
+  const db = client();
+  const task = await getTask(taskId);
+  const [project, tasks, notes] = await Promise.all([
+    getProject(task.project_id),
+    listTasks(task.project_id),
+    listNotes(task.project_id),
+  ]);
+  const systemContext = buildPilotContext({ project, tasks, notes, task });
+  const existing = await db.from('chats').select('*').eq('task_id', taskId).eq('kind', 'pilot').maybeSingle();
+  if (existing.error) throw existing.error;
+  if (existing.data) {
+    if (existing.data.system_context === systemContext) return existing.data;
+    const { data, error } = await db
+      .from('chats')
+      .update({ system_context: systemContext })
+      .eq('id', existing.data.id)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data;
+  }
+  const { data, error } = await db
+    .from('chats')
+    .insert({
+      project_id: task.project_id,
+      task_id: taskId,
+      kind: 'pilot',
+      effort: PILOT_EFFORT,
+      model: PILOT_MODEL,
+      title: chatTitleFrom(`Pilotage · ${task.title}`),
+      system_context: systemContext,
+    })
+    .select('*')
+    .single();
+  // Ouverture simultanée sur deux appareils : l'autre a gagné, on relit sa conversation.
+  if (error?.code === '23505') return openPilotChat(taskId);
   if (error) throw error;
   return data;
 }
