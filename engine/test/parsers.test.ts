@@ -11,6 +11,15 @@ Deno.test('Claude : session, texte, résultat', () => {
     parseClaudeLine('{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}'),
     [{ kind: 'delta', text: 'a' }],
   );
+  // Début d'un nouveau bloc de texte (après un outil) : séparation.
+  assertEquals(
+    parseClaudeLine('{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}}'),
+    [{ kind: 'break' }],
+  );
+  assertEquals(
+    parseClaudeLine('{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"Read"}}}'),
+    [],
+  );
   // Texte d'un sous-agent : ignoré.
   assertEquals(
     parseClaudeLine('{"type":"stream_event","parent_tool_use_id":"t","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}'),

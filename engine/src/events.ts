@@ -4,6 +4,8 @@ import type { QuotaStatus } from '@ia-master/core';
 export type ToolEvent =
   | { kind: 'session'; id: string }
   | { kind: 'delta'; text: string }
+  /** Un nouveau bloc de texte commence (après un outil, par exemple) : séparé du précédent par une ligne vide. */
+  | { kind: 'break' }
   | { kind: 'final'; text: string; error?: string; usage?: Usage }
   | { kind: 'limit'; window: string; status: LimitStatus | null; usedPct: number | null; resetsAt: string | null };
 

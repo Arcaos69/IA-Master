@@ -2,7 +2,7 @@ import type { ChatMessage, EngineProfile } from '@ia-master/core';
 import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import type { ToolEvent } from '../src/events.ts';
-import { buildPrompt, type ChatInfo, type JobStore, type MessagePatch, processJob, type ToolRequest } from '../src/job.ts';
+import { buildPrompt, type ChatInfo, finalReply, type JobStore, type MessagePatch, processJob, type ToolRequest } from '../src/job.ts';
 import type { QuotaWrite } from '../src/quotas.ts';
 import { explainClaudeError } from '../src/tools/claude.ts';
 
@@ -545,4 +545,26 @@ Deno.test('session de travail d’un chantier : mode « worker », pas d’état
   assertEquals(calls[0].mode, 'worker');
   assertEquals(calls[0].prompt, 'Objectif : …');
   assertEquals(acted, 0);
+});
+
+Deno.test('réponse en plusieurs blocs (texte, outil, texte) : rien n’est coupé à la fin', async () => {
+  const history = [msg('1', 'user', 'Où en est le projet ?', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model: 'opus' })];
+  const { job, updates, store } = setup(history);
+  const runTool = fakeRunner([() => [
+    { kind: 'break' },
+    { kind: 'delta', text: 'Je lis le dépôt.' },
+    { kind: 'break' },
+    { kind: 'delta', text: 'Voici le point complet.' },
+    // Claude Code ne renvoie que le dernier bloc dans « result ».
+    { kind: 'final', text: 'Voici le point complet.' },
+  ]], []);
+  await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x', flushEveryMs: 0 }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.content, 'Je lis le dépôt.\n\nVoici le point complet.');
+});
+
+Deno.test('finalReply : texte diffusé gardé s’il contient la réponse finale, sinon la réponse finale', () => {
+  assertEquals(finalReply('A\n\nB', 'B'), 'A\n\nB');
+  assertEquals(finalReply('', 'B'), 'B');
+  assertEquals(finalReply('A', null), 'A');
+  assertEquals(finalReply('Déb', 'Réponse complète'), 'Réponse complète');
 });

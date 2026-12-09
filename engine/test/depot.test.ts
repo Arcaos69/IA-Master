@@ -9,6 +9,7 @@ import {
   type GithubCall,
   githubCaller,
   preparePilotCode,
+  MASTER_NO_REPO_NOTE,
   sanitizeTree,
   type SyncDeps,
   syncDepot,
@@ -476,6 +477,13 @@ Deno.test('pilotage : rien à dire hors pilotage, hors Claude Code, ou sans dép
   for (const url of ['', 'https://gitlab.com/a/b', 'https://github.com/a', 'https://github.com/a/..']) {
     assertEquals(await preparePilotCode(pilotSetup(github, url).deps), null, url);
   }
+});
+
+Deno.test('Master sans dépôt relié : il le sait et sait quoi demander à Antoine', async () => {
+  const github: GithubCall = () => Promise.reject(new Error('ne doit pas être appelé'));
+  const note = await preparePilotCode({ ...pilotSetup(github, '').deps, chat: { ...pilotChat, kind: 'master' } });
+  assertEquals(note, MASTER_NO_REPO_NOTE);
+  assertStringIncludes(note!, 'carte « GitHub »');
 });
 
 Deno.test('pilotage : GitHub pas connecté, connexion expirée, GitHub en panne', async () => {
