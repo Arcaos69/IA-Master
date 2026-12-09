@@ -38,7 +38,8 @@ try {
   await page.screenshot({ path: `${out}0-atelier.png` });
 
   await page.getByText('Toutes les discussions', { exact: true }).click();
-  await page.getByText('en ligne', { exact: true }).waitFor({ timeout: 30_000 });
+  // L'accueil, resté ouvert en arrière-plan, affiche aussi « en ligne » : on ne regarde que l'écran visible.
+  await page.getByText('en ligne', { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 30_000 });
   await page.screenshot({ path: `${out}1-discussions.png` });
 
   await page.getByRole('button', { name: 'Nouvelle discussion', exact: true }).click();
