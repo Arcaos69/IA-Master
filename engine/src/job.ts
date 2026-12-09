@@ -1,5 +1,13 @@
 // Produire une réponse : préparer le message, lancer l'outil officiel, écrire la réponse au fil de l'eau.
-import { attachmentsInstruction, type ChatMessage, type EngineProfile, safeFileName, shortProfileLabel } from '@ia-master/core';
+import {
+  attachmentsInstruction,
+  type ChatMessage,
+  type EngineProfile,
+  MASTER_SESSION_MAX_TOKENS,
+  masterEffortFor,
+  safeFileName,
+  shortProfileLabel,
+} from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
 import { type QuotaWrite, quotaFromLimit } from './quotas.ts';
@@ -130,7 +138,9 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
 
   const chat = await store.loadChat(job.chat_id);
   const history = (await store.loadHistory(job.chat_id)).filter((m) => m.id !== job.id && m.created_at <= job.created_at);
-  const session: string | null = chat.sessions[profile.id] ?? null;
+  const session: string | null = masterSessionTooBig(chat, history) ? null : (chat.sessions[profile.id] ?? null);
+  // Master : Opus effort élevé pour les messages d'Antoine, Sonnet effort moyen pour ses réactions automatiques.
+  const effort = chat.kind === 'master' ? masterEffortFor(job.model) : (chat.effort ?? null);
   const cwd = deps.workspace(chat);
 
   // Pièces jointes du dernier message : déposées dans le dossier de travail pour que l'IA les ouvre.
@@ -211,7 +221,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     const r = await deps.runTool({
       profile: who,
       model: job.model,
-      effort: chat.effort ?? null,
+      effort,
       prompt: [buildPrompt(history, Boolean(resume)), instruction, codeNote, stateNote].filter(Boolean).join('\n\n'),
       systemContext: resume ? null : chat.system_context || null,
       resume,
@@ -338,4 +348,15 @@ export function finalReply(streamed: string, final: string | null): string {
   if (!streamed.trim()) return final ?? '';
   if (!f || streamed.includes(f)) return streamed;
   return final ?? '';
+}
+
+/**
+ * La session du Master a trop grossi : la dernière réponse a relu plus de MASTER_SESSION_MAX_TOKENS jetons (tout
+ * l'historique et les fichiers déjà ouverts, à chaque message). On repart sans session : le contexte du projet et la fin
+ * de la discussion suffisent, et chaque message coûte de nouveau peu.
+ */
+export function masterSessionTooBig(chat: Pick<ChatInfo, 'kind'>, history: readonly ChatMessage[]): boolean {
+  if (chat.kind !== 'master') return false;
+  const last = [...history].reverse().find((m) => m.role === 'assistant' && m.status === 'done' && m.usage);
+  return (last?.usage?.input_tokens ?? 0) > MASTER_SESSION_MAX_TOKENS;
 }

@@ -41,8 +41,11 @@ export function isRunState(value: unknown): value is RunState {
   return typeof value === 'string' && (RUN_STATES as readonly string[]).includes(value);
 }
 
-/** Chantiers qui travaillent en même temps sur un serveur ; les autres attendent en file. */
-export const MAX_PARALLEL_CHANTIERS = 2;
+/**
+ * Chantiers qui travaillent en même temps sur un serveur ; les autres attendent en file.
+ * Un seul (choix d'Antoine, 09/12/2026) : deux chantiers vidaient ses deux comptes Claude en même temps.
+ */
+export const MAX_PARALLEL_CHANTIERS = 1;
 /** Chantiers non terminés par projet : au-delà, le Master doit d'abord en finir (garde-fou contre un emballement). */
 export const MAX_OPEN_CHANTIERS = 12;
 
@@ -201,7 +204,7 @@ export function findChantier<T extends { id: string }>(ref: string, chantiers: r
 }
 
 // ---------------------------------------------------------------------------
-// File d'attente : 2 chantiers en même temps au maximum
+// File d'attente : MAX_PARALLEL_CHANTIERS chantiers en même temps au maximum
 // ---------------------------------------------------------------------------
 
 /**

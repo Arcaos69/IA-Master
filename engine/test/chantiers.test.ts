@@ -153,7 +153,8 @@ Deno.test('chantier de bout en bout : clone, travail de Claude Code, commit, pou
     assertEquals(master.map((m) => [m.role, m.kind, m.status]), [['user', 'report', 'done'], ['assistant', 'text', 'pending']]);
     assertEquals(master[0].chantier_id, ID1);
     assertEquals(master[0].content, done.last_report);
-    assertEquals([master[1].profile_id, master[1].model, master[1].engine_id], ['claude-1', 'opus', 'engine-1']);
+    // Réaction automatique au rapport : Sonnet (Opus seulement quand Antoine écrit).
+    assertEquals([master[1].profile_id, master[1].model, master[1].engine_id], ['claude-1', 'sonnet', 'engine-1']);
 
     // Le jeton : demandé deux fois (clone, poussée), jamais écrit nulle part.
     assertEquals(h.github.filter((g) => g.action === 'push_token').length, 2);
@@ -168,13 +169,14 @@ Deno.test('chantier de bout en bout : clone, travail de Claude Code, commit, pou
   }
 });
 
-Deno.test('file à 2 : jamais plus de 2 chantiers en même temps, le plus ancien d’abord, le suivant part dès qu’une place se libère', async () => {
+Deno.test('file à 2 (réglage maxParallel) : jamais plus de 2 chantiers en même temps, le plus ancien d’abord, le suivant part dès qu’une place se libère', async () => {
   // Une « porte » par chantier : lequel démarre en premier dépend de la vitesse du clonage, pas de l'ancienneté.
   const gates = new Map<string, () => void>();
   let live = 0;
   let peak = 0;
   const order: string[] = [];
   const h = await harness({
+    maxParallel: 2,
     script: async (req) => {
       const id = req.cwd.split('/').at(-2)!;
       order.push(id);
@@ -572,7 +574,8 @@ Deno.test('fusion : refus, attente des tests puis fusion tardive annoncée au Ma
     const events = late.mem.messagesOf(late.masterId);
     assertEquals(events[0].kind, 'event');
     assertStringIncludes(events[0].content, 'la PR est fusionnée');
-    assertEquals(events[1].status, 'pending', 'le Master répond pour enchaîner');
+    // Simple information : le Master n'est pas réveillé (économie de crédits), il la lira à son prochain message.
+    assertEquals(events.length, 1, 'pas de réponse du Master pour une PR fusionnée');
   } finally {
     await late.clean();
   }

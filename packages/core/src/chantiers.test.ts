@@ -12,6 +12,7 @@ import {
   findChantier,
   isChantierBranch,
   isFinished,
+  MAX_PARALLEL_CHANTIERS,
   parseAutoMessage,
   pickToStart,
   pickWorkerProfile,
@@ -116,18 +117,21 @@ test('le Master désigne un chantier par son identifiant, complet ou court', () 
   assert.equal(findChantier('pas un id', [a, b]), null);
 });
 
-test('file d’attente : 2 chantiers en même temps, les plus anciens d’abord', () => {
+test('file d’attente : un seul chantier à la fois par défaut, les plus anciens d’abord', () => {
   const q = (id: string, at: string | null) => fixtureTask({ id, run_state: 'queued', queued_at: at, created_at: '2026-12-09T09:00:00Z' });
   const queue = [q('c', '2026-12-09T10:03:00Z'), q('a', '2026-12-09T10:01:00Z'), q('b', '2026-12-09T10:02:00Z')];
-  assert.deepEqual(pickToStart(queue, 0).map((t) => t.id), ['a', 'b']);
-  assert.deepEqual(pickToStart(queue, 1).map((t) => t.id), ['a']);
-  assert.deepEqual(pickToStart(queue, 2), []);
+  assert.equal(MAX_PARALLEL_CHANTIERS, 1);
+  assert.deepEqual(pickToStart(queue, 0).map((t) => t.id), ['a']);
+  assert.deepEqual(pickToStart(queue, 1), []);
+  assert.deepEqual(pickToStart(queue, 0, 2).map((t) => t.id), ['a', 'b']);
+  assert.deepEqual(pickToStart(queue, 1, 2).map((t) => t.id), ['a']);
+  assert.deepEqual(pickToStart(queue, 2, 2), []);
   assert.deepEqual(pickToStart(queue, 5), []);
   assert.deepEqual(pickToStart(queue, 0, 1).map((t) => t.id), ['a']);
   assert.deepEqual(pickToStart([], 0), []);
   // Sans date d'entrée en file, c'est la date de création qui compte.
   assert.deepEqual(
-    pickToStart([q('z', null), { ...q('y', null), created_at: '2026-12-09T08:00:00Z' }], 1).map((t) => t.id),
+    pickToStart([q('z', null), { ...q('y', null), created_at: '2026-12-09T08:00:00Z' }], 0).map((t) => t.id),
     ['y'],
   );
 });

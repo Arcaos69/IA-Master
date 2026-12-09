@@ -161,7 +161,9 @@ Deno.test('session de travail d’un chantier : environnement propre, permission
     assertStringIncludes(args, '--model sonnet');
     assertStringIncludes(args, '--allowedTools Read,Edit,Write');
     assertStringIncludes(args, 'Bash(git commit:*)');
-    assertStringIncludes(args, '--disallowedTools WebFetch,WebSearch,Bash(git push:*)');
+    assertStringIncludes(args, '--disallowedTools WebFetch,WebSearch,Task,Agent,Bash(git push:*)');
+    assertEquals(args.includes(',Agent,Bash(git status'), false, 'pas de sous-agents permis');
+    assertStringIncludes(env, 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1');
     assertEquals(args.includes('--tools '), false, 'pas de liste d’outils restreinte (les règles font foi)');
 
     // Le contexte est donné à Claude Code, mais écrit à côté du clone (jamais dedans : il serait committé), puis supprimé.
