@@ -131,6 +131,7 @@ export function ServerCard() {
             key={server.id}
             server={server}
             online={isOnline(server)}
+            replaced={!isOnline(server) && servers.some((other) => other.id !== server.id && isOnline(other))}
             commands={commands.filter((c) => c.engine_id === server.id)}
             act={act}
           />
@@ -148,11 +149,14 @@ export function ServerCard() {
 function ServerItem({
   server,
   online,
+  replaced,
   commands,
   act,
 }: {
   server: Engine;
   online: boolean;
+  /** Hors ligne alors qu'un autre serveur tourne : sans doute un ancien serveur supprimé chez l'hébergeur. */
+  replaced?: boolean;
   commands: EngineCommand[];
   act: (a: () => Promise<void>) => Promise<void>;
 }) {
@@ -167,16 +171,23 @@ function ServerItem({
         <OnlineDot online={online} />
         <ThemedText type="smallBold">{server.name}</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
-          {online ? 'en ligne' : 'hors ligne'}
+          {online ? 'en ligne' : replaced ? 'ancien serveur' : 'hors ligne'} · créé le{' '}
+          {new Date(server.created_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}
         </ThemedText>
       </View>
-      {!online && (
+      {replaced && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Ce serveur ne répond plus et un autre a pris le relais. C’est sûrement un ancien serveur supprimé chez ton
+          hébergeur : tu peux le retirer sans risque.
+        </ThemedText>
+      )}
+      {!online && !replaced && (
         <ThemedText type="small" themeColor="textSecondary">
           Le serveur ne répond pas. S’il vient d’être créé, attends 5 minutes. Sinon, redémarre-le depuis la console
           de ton hébergeur (Instances, puis « Reboot »).
         </ThemedText>
       )}
-      {server.profiles.map((p) => (
+      {!replaced && server.profiles.map((p) => (
         <ProfileRow key={p.id} server={server} profile={p} online={online} login={latest('login', p.id)} act={act} />
       ))}
       {online && (
