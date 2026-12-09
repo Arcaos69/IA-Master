@@ -7,7 +7,11 @@ import { Platform } from 'react-native';
 import type { PickedFile } from '@/lib/chat';
 
 type WebFile = Blob & { name: string };
-type WebTransfer = { files?: ArrayLike<WebFile> | null; types?: ArrayLike<string> | null };
+type WebTransfer = {
+  files?: ArrayLike<WebFile> | null;
+  types?: ArrayLike<string> | null;
+  getData?(format: string): string;
+};
 type WebEvent = { preventDefault(): void; dataTransfer?: WebTransfer | null; clipboardData?: WebTransfer | null };
 type WebNode = {
   addEventListener(type: string, handler: (e: WebEvent) => void): void;
@@ -93,6 +97,8 @@ export function useFilePaste(ref: RefObject<unknown>, enabled: boolean, onFiles:
     if (!node || typeof node.addEventListener !== 'function') return;
     return listen(node, {
       paste: (e) => {
+        // Du texte dans le presse-papiers (ex. cellules d'un tableur, qui ajoutent aussi une image) : le texte gagne.
+        if (e.clipboardData?.getData?.('text/plain')) return;
         const files = Array.from(e.clipboardData?.files ?? []);
         if (files.length === 0) return;
         e.preventDefault();

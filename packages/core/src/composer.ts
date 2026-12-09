@@ -19,7 +19,8 @@ const two = (n: number) => String(n).padStart(2, '0');
 export function pastedFileName(name: string, type: string, now: Date): string {
   const clean = name.trim();
   if (clean && !GENERIC_NAME.test(clean)) return clean;
-  const ext = EXT_BY_TYPE[type.toLowerCase()] ?? (/\.([A-Za-z0-9]+)$/.exec(clean)?.[1].toLowerCase() || 'png');
+  const fromName = /\.([A-Za-z0-9]+)$/.exec(clean)?.[1];
+  const ext = EXT_BY_TYPE[type.toLowerCase()] ?? (fromName ? fromName.toLowerCase() : 'png');
   const day = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
   return `capture-${day}-${two(now.getHours())}h${two(now.getMinutes())}.${ext}`;
 }

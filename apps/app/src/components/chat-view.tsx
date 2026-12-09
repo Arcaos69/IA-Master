@@ -57,6 +57,11 @@ export type { QuickAction };
 
 const isWeb = Platform.OS === 'web';
 
+/** Libère un aperçu local (blob:) ; les autres adresses ne demandent rien. */
+function forgetPreview(url?: string) {
+  if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
 /** Brouillon d'une discussion dans le stockage local (absent pendant le rendu statique du web). */
 function readDraft(chatId: string): string {
   try {
@@ -141,7 +146,6 @@ export function ChatView({
   const [pending, setPending] = useState<PendingFile[]>([]);
   // Aperçus locaux des images jointes (avant l'envoi), par chemin de fichier.
   const [previews, setPreviews] = useState<Record<string, string>>({});
-  const previewUrls = useRef<Set<string>>(new Set());
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const root = useRef<View>(null);
 
@@ -160,10 +164,14 @@ export function ChatView({
     if (draftReady.current === chatId) writeDraft(chatId, text);
   }, [chatId, text]);
 
-  // Aperçus locaux (blob:) libérés au démontage.
+  // Aperçus locaux (blob:) libérés au démontage : on garde la liste à jour dans une référence (écrite dans un effet).
+  const liveUrls = useRef<(string | undefined)[]>([]);
   useEffect(() => {
-    const urls = previewUrls.current;
-    return () => urls.forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
+    liveUrls.current = [...Object.values(previews), ...pending.map((p) => p.preview)];
+  });
+  useEffect(() => {
+    const live = liveUrls;
+    return () => live.current.forEach(forgetPreview);
   }, []);
 
   const reload = useCallback(async () => {
@@ -235,7 +243,6 @@ export function ChatView({
     const chosen = picked.slice(0, room).map((f) => {
       const image = attachmentKind(f.name, f.type) === 'image';
       const preview = image ? (f.file && isWeb ? URL.createObjectURL(f.file) : f.uri || undefined) : undefined;
-      if (preview) previewUrls.current.add(preview);
       return { f, item: { id: `${Date.now()}-${Math.random()}`, name: f.name, type: f.type, size: f.size, preview } };
     });
     setPending((list) => [...list, ...chosen.map((c) => c.item)]);
@@ -243,7 +250,8 @@ export function ChatView({
       try {
         const att = await uploadAttachment(chat.id, f);
         setFiles((list) => [...list, att]);
-        if (item.preview) setPreviews((p) => ({ ...p, [att.path]: item.preview! }));
+        const url = item.preview;
+        if (url) setPreviews((p) => ({ ...p, [att.path]: url }));
       } catch (e) {
         setError(errorMessage(e));
         forgetPreview(item.preview);
@@ -252,18 +260,8 @@ export function ChatView({
       }
     }
   }
-  // Le composant garde la dernière version (les écouteurs du web ne se reposent pas à chaque rendu).
-  const addFilesRef = useRef(addFiles);
-  useEffect(() => {
-    addFilesRef.current = addFiles;
-  });
-  const onFiles = useCallback((list: PickedFile[]) => void addFilesRef.current(list), []);
-
-  function forgetPreview(url?: string) {
-    if (!url) return;
-    previewUrls.current.delete(url);
-    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-  }
+  // Les crochets du web gardent eux-mêmes la dernière version de cette fonction (écouteurs posés une seule fois).
+  const onFiles = (list: PickedFile[]) => void addFiles(list);
 
   function removeFile(path: string) {
     forgetPreview(previews[path]);
@@ -289,7 +287,7 @@ export function ChatView({
         attachments: files,
       });
       if (preset === undefined) setText('');
-      Object.values(previews).forEach(forgetPreview);
+      Object.values(previews).forEach((u) => forgetPreview(u));
       setPreviews({});
       setFiles([]);
       await reload();
