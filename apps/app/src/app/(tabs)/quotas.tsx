@@ -7,6 +7,7 @@ import { QuotaGauge } from '@/components/quota-gauge';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { UsageCard } from '@/components/usage-card';
 import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
@@ -79,6 +80,8 @@ export default function QuotasScreen() {
           </Animated.View>
         );
       })}
+
+      <UsageCard />
     </Screen>
   );
 }

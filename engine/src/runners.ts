@@ -27,7 +27,8 @@ const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 /** Environnement de Claude Code : le profil du compte et, si demandé, le niveau de réflexion. */
 export function claudeEnv(profileId: string, effort?: string | null): Record<string, string> {
-  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: claudeConfigDir(profileId) };
+  // Jamais d'advisor : il relit toute la conversation avec Opus à chaque appel (crédits d'Antoine, choix du 09/12/2026).
+  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: claudeConfigDir(profileId), CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' };
   if (effort && EFFORTS.has(effort)) env.CLAUDE_CODE_EFFORT_LEVEL = effort;
   return env;
 }

@@ -23,8 +23,6 @@ export const WORKER_ALLOWED_TOOLS = [
   'Write',
   'Glob',
   'Grep',
-  'Task',
-  'Agent',
   // git : local seulement.
   ...['status', 'diff', 'log', 'show', 'add', 'commit', 'merge', 'checkout', 'branch', 'stash', 'rm', 'mv', 'restore', 'rev-parse', 'ls-files', 'blame'].map((c) => `Bash(git ${c}:*)`),
   // Commandes de vérification et de construction des projets courants.
@@ -35,6 +33,9 @@ export const WORKER_ALLOWED_TOOLS = [
 export const WORKER_DENIED_TOOLS = [
   'WebFetch',
   'WebSearch',
+  // Pas de sous-agents (deep-worker en effort maximal…) : ils multipliaient la consommation d'un chantier.
+  'Task',
+  'Agent',
   ...['push', 'fetch', 'pull', 'clone', 'remote', 'config', 'credential', 'submodule', 'reset --hard', 'clean'].map((c) => `Bash(git ${c}:*)`),
   ...['curl', 'wget', 'ssh', 'scp', 'sftp', 'nc', 'gh', 'sudo', 'su', 'chmod', 'chown', 'rm', 'dd', 'kill', 'pkill', 'env', 'printenv', 'export'].map((c) => `Bash(${c}:*)`),
 ];
