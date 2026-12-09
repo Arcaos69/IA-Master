@@ -147,6 +147,29 @@ Deno.test({
       assertEquals(gem.content, 'Salut Antoine');
       assertStringIncludes(Deno.readTextFileSync(log), 'Antoine : Bonjour');
 
+      // 3 bis. Photo jointe : rangée dans l'espace privé, récupérée par le moteur, signalée à Claude.
+      Deno.writeTextFileSync(log, '');
+      const me = (await app.auth.getUser()).data.user!.id;
+      const path = `${me}/${chatId}/1-note.txt`;
+      const up = await app.storage.from('pieces-jointes').upload(path, new TextEncoder().encode('Contenu secret du fichier'), {
+        contentType: 'text/plain',
+      });
+      assert(!up.error, up.error?.message);
+      const withFile = await app.rpc('send_chat_message', {
+        p_chat_id: chatId,
+        p_content: '',
+        p_engine_id: engineId,
+        p_profile_id: 'claude-1',
+        p_model: 'sonnet',
+        p_attachments: [{ path, name: 'note.txt', type: 'text/plain', size: 25 }],
+      });
+      assert(!withFile.error, withFile.error?.message);
+      assertEquals((await waitFor(withFile.data!, ['done', 'error'])).status, 'done');
+      fake = Deno.readTextFileSync(log);
+      assertStringIncludes(fake, '=Contenu secret du fichier');
+      assertStringIncludes(fake, 'nom d\'origine : note.txt');
+      assertStringIncludes(fake, 'Read(./fichiers-joints/**)');
+
       // 4. Arrêt pendant une réponse.
       Deno.env.set('FAKE_SLEEP', '15');
       const fourth = await app.rpc('send_chat_message', {
@@ -170,6 +193,10 @@ Deno.test({
       await other.auth.signInWithPassword({ email: otherEmail, password });
       assertEquals((await other.from('chat_messages').select('id')).data?.length, 0);
       assertEquals((await other.rpc('claim_chat_job', { p_engine_id: engineId })).data?.length ?? 0, 0);
+      const stolen = await other.storage.from('pieces-jointes').download(path);
+      assert(stolen.error, 'un autre compte ne peut pas lire les fichiers joints');
+      const planted = await other.storage.from('pieces-jointes').upload(`${me}/${chatId}/intrus.txt`, new TextEncoder().encode('x'));
+      assert(planted.error, 'un autre compte ne peut rien déposer chez Antoine');
 
       await app.removeChannel(channel);
     } finally {

@@ -14,7 +14,7 @@ const CHAT_TOOLS = 'WebSearch,WebFetch,Read,Glob,Grep';
 export function claudeArgs(o: { model?: string | null; resume?: string | null; systemPromptFile?: string | null }) {
   // Le message est envoyé sur l'entrée standard : rien de long ni de spécial sur la ligne de commande.
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
-  args.push('--permission-mode', 'dontAsk', '--tools', CHAT_TOOLS, '--allowedTools', 'WebSearch,WebFetch');
+  args.push('--permission-mode', 'dontAsk', '--tools', CHAT_TOOLS, '--allowedTools', 'WebSearch,WebFetch,Read(./fichiers-joints/**)');
   if (o.model) args.push('--model', o.model);
   if (o.resume) args.push('--resume', o.resume);
   if (o.systemPromptFile) args.push('--append-system-prompt-file', o.systemPromptFile);

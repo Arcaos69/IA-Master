@@ -8,13 +8,16 @@ type Props = {
   variant?: 'primary' | 'secondary';
   loading?: boolean;
   disabled?: boolean;
+  /** Nom lu par les lecteurs d'écran quand le libellé est une icône. */
+  'aria-label'?: string;
 };
 
-export function Button({ label, onPress, variant = 'primary', loading, disabled }: Props) {
+export function Button({ label, onPress, variant = 'primary', loading, disabled, 'aria-label': ariaLabel }: Props) {
   const primary = variant === 'primary';
   return (
     <Pressable
       role="button"
+      aria-label={ariaLabel}
       onPress={onPress}
       disabled={disabled || loading}
       style={({ pressed }) => [

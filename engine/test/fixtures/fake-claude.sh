@@ -21,6 +21,7 @@ prompt=$(cat)
   echo "APIKEY:${ANTHROPIC_API_KEY:-absente}"
   echo "PROMPT:${prompt}"
   for a in "$@"; do if [ -f "$a" ]; then echo "SYSTEM:$(cat "$a")"; fi; done
+  if [ -d fichiers-joints ]; then for f in fichiers-joints/*; do echo "FICHIER:${f}=$(cat "$f")"; done; fi
 } >> "${FAKE_LOG}"
 if [ "$1" = "auth" ]; then
   if [ -n "$FAKE_LOGGED_OUT" ]; then echo '{"loggedIn":false,"authMethod":"none"}'; exit 1; fi
