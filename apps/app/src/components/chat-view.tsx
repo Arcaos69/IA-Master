@@ -147,7 +147,7 @@ export function ChatView({
   // Aperçus locaux des images jointes (avant l'envoi), par chemin de fichier.
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const root = useRef<View>(null);
+  const root = useRef<ComponentRef<typeof View>>(null);
 
   // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
   const draftReady = useRef<string | null>(null);
@@ -608,7 +608,11 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   dropOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     opacity: 0.95,
     alignItems: 'center',
     justifyContent: 'center',

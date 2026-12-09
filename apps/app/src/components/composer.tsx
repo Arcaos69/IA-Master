@@ -80,22 +80,22 @@ type Props = {
   onQuickAction: (action: QuickAction) => void;
 };
 
-export function Composer(p: Props) {
+export function Composer({ inputRef, ...p }: Props) {
   const theme = useTheme();
   const { height: screenHeight } = useWindowDimensions();
   const maxHeight = Math.round(screenHeight * MAX_HEIGHT_RATIO);
   const full = p.files.length + p.pending.length >= MAX_ATTACHMENTS;
-  useFilePaste(p.inputRef, !p.disabled, p.onFiles);
+  useFilePaste(inputRef, !p.disabled, p.onFiles);
 
   // Web : le champ prend la hauteur de son texte (le navigateur ne le fait pas tout seul), avec défilement au-delà du maximum.
   useEffect(() => {
     if (!isWeb) return;
-    const el = p.inputRef.current as unknown as { style: Record<string, string>; scrollHeight: number } | null;
+    const el = inputRef.current as unknown as { style: Record<string, string>; scrollHeight: number } | null;
     if (!el?.style) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_INPUT_HEIGHT), maxHeight)}px`;
     el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
-  }, [p.text, p.inputRef, maxHeight]);
+  }, [p.text, inputRef, maxHeight]);
 
   async function pickFiles() {
     p.onError(null);
@@ -159,7 +159,7 @@ export function Composer(p: Props) {
           </ScrollView>
         )}
         <TextInput
-          ref={p.inputRef}
+          ref={inputRef}
           aria-label="Ton message"
           value={p.text}
           onChangeText={p.onChangeText}
