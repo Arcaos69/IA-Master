@@ -65,6 +65,19 @@ cd supabase/functions/mcp && deno test --allow-env --allow-read .
 appartient à l'utilisateur (RLS), contrôle le budget mensuel pour les API payantes, déchiffre la clé côté
 serveur, appelle le modèle (SDK Anthropic pour Claude, Vercel AI SDK pour Gemini) et enregistre le résultat.
 
+## Notifications (web push, gratuites)
+
+`supabase/functions/push` + `apps/app/public/sw.js` : Réglages > Notifications abonne l'appareil et règle chaque
+type (réponse d'IA, partie à relire, panne, limite atteinte, remise à zéro). Rien à configurer : la fonction
+génère elle-même ses clés VAPID au premier appel, la migration génère le secret partagé avec Postgres (table
+`push_config`, réservée au `service_role`), et la fonction y inscrit son adresse. Les déclencheurs Postgres
+préviennent la fonction via `pg_net`, et `pg_cron` la réveille chaque minute (pannes, remises à zéro).
+Sur iPhone, l'app doit d'abord être ajoutée à l'écran d'accueil (iOS 16.4 ou plus).
+
+```bash
+cd supabase/functions/push && deno test --allow-env --allow-read .
+```
+
 ## Installer l'app
 
 - **Ordinateur et mobile (web)** : ouvrir le site, puis « Installer l'application » dans Chrome/Edge, ou

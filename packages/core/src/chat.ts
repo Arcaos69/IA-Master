@@ -1,5 +1,5 @@
 // Règles partagées des discussions : moteur en ligne, IA disponibles, choix par défaut.
-import type { Engine, EngineProfile } from './database.ts';
+import type { Chat, Engine, EngineProfile } from './database.ts';
 import type { AccessRoute } from './models.ts';
 
 /** Le moteur signale sa présence toutes les 30 s : au-delà de 90 s sans nouvelles, il est hors ligne. */
@@ -8,6 +8,11 @@ export const ENGINE_ONLINE_MS = 90_000;
 export function isEngineOnline(engine: Pick<Engine, 'last_seen_at'>, now = Date.now()): boolean {
   const seen = Date.parse(engine.last_seen_at);
   return Number.isFinite(seen) && now - seen < ENGINE_ONLINE_MS;
+}
+
+/** Adresse d'une discussion dans l'app : une conversation de pilotage s'ouvre sur la page de sa partie. */
+export function chatPath(chat: Pick<Chat, 'id' | 'kind' | 'task_id'>): `/${string}` {
+  return chat.kind === 'pilot' && chat.task_id ? `/projets/tache/${chat.task_id}` : `/atelier/discussions/${chat.id}`;
 }
 
 /** Une IA joignable : un profil prêt sur un moteur (ex. « Claude, compte 2 » sur « PC-Antoine »). */

@@ -9,3 +9,18 @@ create view vault.decrypted_secrets as select id, secret as decrypted_secret, na
 -- mimic new-project defaults: no automatic grants
 revoke all on schema public from public; grant usage on schema public to anon;
 create publication supabase_realtime;
+-- pg_net et pg_cron n'existent pas en local : bouchons qui notent les appels (net.calls, cron.job).
+create schema net;
+create table net.calls (id bigserial primary key, url text, body jsonb, headers jsonb, timeout_milliseconds int);
+create function net.http_post(url text, body jsonb default '{}'::jsonb, params jsonb default '{}'::jsonb,
+  headers jsonb default '{"Content-Type": "application/json"}'::jsonb, timeout_milliseconds int default 2000)
+  returns bigint language sql as $$
+    insert into net.calls (url, body, headers, timeout_milliseconds) values (url, body, headers, timeout_milliseconds) returning id
+  $$;
+create schema cron;
+create table cron.job (jobid bigserial primary key, jobname text unique, schedule text, command text);
+create table cron.job_run_details (runid bigserial primary key, end_time timestamptz);
+create function cron.schedule(job_name text, schedule text, command text) returns bigint language sql as $$
+  insert into cron.job (jobname, schedule, command) values (job_name, schedule, command)
+    on conflict (jobname) do update set schedule = excluded.schedule, command = excluded.command returning jobid
+$$;

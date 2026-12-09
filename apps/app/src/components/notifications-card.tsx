@@ -1,0 +1,192 @@
+import { NOTIFICATION_INFO, NOTIFICATION_TYPES, type NotificationPrefs, type NotificationType } from '@ia-master/core';
+import { useState } from 'react';
+import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
+
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { Button } from '@/components/ui/button';
+import { Accent, Radius, Spacing } from '@/constants/theme';
+import { useAsync } from '@/hooks/use-async';
+import { errorMessage } from '@/lib/errors';
+import { deviceState, disablePush, enablePush, listPrefs, sendTestNotification, setPref } from '@/lib/push';
+
+/** « Notifications » : prévient Antoine sur cet appareil (réponse d'IA, partie à relire, panne, limite). */
+export function NotificationsCard() {
+  return Platform.OS === 'web' ? <WebNotifications /> : <NativeNotifications />;
+}
+
+function NativeNotifications() {
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Notifications</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Bientôt dans l’app mobile. En attendant, ouvre IA Master dans ton navigateur : tu peux déjà les activer depuis
+        cette carte.
+      </ThemedText>
+    </ThemedView>
+  );
+}
+
+function WebNotifications() {
+  const device = useAsync(deviceState);
+  const prefs = useAsync(listPrefs);
+  // Interrupteurs touchés pendant cette visite : ils s'affichent tout de suite, sans attendre la base.
+  const [changed, setChanged] = useState<Partial<NotificationPrefs>>({});
+  const [busy, setBusy] = useState<'enable' | 'disable' | 'test' | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const state = device.data;
+  const values: NotificationPrefs | null = prefs.data && { ...prefs.data, ...changed };
+
+  async function run(kind: 'enable' | 'disable' | 'test', action: () => Promise<string | void>) {
+    setError(null);
+    setInfo(null);
+    setBusy(kind);
+    try {
+      const done = await action();
+      if (done) setInfo(done);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+      await device.reload();
+    }
+  }
+
+  async function toggle(type: NotificationType, enabled: boolean) {
+    setError(null);
+    setChanged((c) => ({ ...c, [type]: enabled }));
+    try {
+      await setPref(type, enabled);
+    } catch (e) {
+      setChanged((c) => ({ ...c, [type]: !enabled }));
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Notifications</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        IA Master te prévient sur cet appareil, même quand l’app est fermée : c’est gratuit et sans compte en plus.
+        Choisis ce qui compte pour toi.
+      </ThemedText>
+
+      {!state && !device.error && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Vérification de cet appareil…
+        </ThemedText>
+      )}
+
+      {state?.kind === 'unsupported' && (
+        <ThemedText type="small">
+          Ce navigateur ne sait pas recevoir de notifications. Essaie avec une version récente de Chrome, Edge, Firefox
+          ou Safari.
+        </ThemedText>
+      )}
+
+      {state?.kind === 'ios-install' && (
+        <View style={styles.steps}>
+          <ThemedText type="small">
+            Sur iPhone et iPad, les notifications ne marchent que si IA Master est ajoutée à l’écran d’accueil
+            (iOS 16.4 ou plus récent) :
+          </ThemedText>
+          <ThemedText type="small">1. Dans Safari, touche le bouton Partager (le carré avec une flèche).</ThemedText>
+          <ThemedText type="small">2. Choisis « Sur l’écran d’accueil », puis « Ajouter ».</ThemedText>
+          <ThemedText type="small">
+            3. Ouvre IA Master depuis sa nouvelle icône, puis reviens dans Réglages pour activer les notifications.
+          </ThemedText>
+        </View>
+      )}
+
+      {state?.kind === 'blocked' && (
+        <ThemedText type="small">
+          Les notifications sont bloquées pour ce site. Autorise-les dans les réglages de ton navigateur (le cadenas à
+          côté de l’adresse), puis recharge la page.
+        </ThemedText>
+      )}
+
+      {state?.kind === 'off' && (
+        <View style={styles.row}>
+          <Button
+            label="Activer sur cet appareil"
+            loading={busy === 'enable'}
+            onPress={() =>
+              run('enable', async () => {
+                await enablePush();
+                await prefs.reload();
+                return 'Notifications activées sur cet appareil.';
+              })
+            }
+          />
+        </View>
+      )}
+
+      {state?.kind === 'on' && (
+        <>
+          <View style={styles.row}>
+            <View style={styles.dot} />
+            <ThemedText type="smallBold">Activées sur cet appareil</ThemedText>
+          </View>
+
+          {values &&
+            NOTIFICATION_TYPES.map((type) => (
+              <View key={type} style={styles.switchRow}>
+                <View style={styles.grow}>
+                  <ThemedText type="smallBold">{NOTIFICATION_INFO[type].label}</ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary">
+                    {NOTIFICATION_INFO[type].hint}
+                  </ThemedText>
+                </View>
+                <Switch
+                  aria-label={NOTIFICATION_INFO[type].label}
+                  value={values[type]}
+                  onValueChange={(enabled) => toggle(type, enabled)}
+                  trackColor={{ true: Accent.primary }}
+                />
+              </View>
+            ))}
+          {prefs.error && <ThemedText style={styles.danger}>{prefs.error}</ThemedText>}
+
+          <View style={styles.row}>
+            <Button
+              variant="secondary"
+              label="Envoyer une notification test"
+              loading={busy === 'test'}
+              onPress={() =>
+                run('test', async () => {
+                  await sendTestNotification(state.endpoint);
+                  return 'Notification envoyée : elle arrive dans quelques secondes.';
+                })
+              }
+            />
+            <Pressable
+              role="button"
+              aria-label="Désactiver les notifications sur cet appareil"
+              hitSlop={8}
+              disabled={busy !== null}
+              onPress={() => run('disable', async () => void (await disablePush()))}>
+              <ThemedText type="small" style={styles.danger}>
+                Désactiver sur cet appareil
+              </ThemedText>
+            </Pressable>
+          </View>
+        </>
+      )}
+
+      {info && <ThemedText type="small">{info}</ThemedText>}
+      {(error ?? device.error) && <ThemedText style={styles.danger}>{error ?? device.error}</ThemedText>}
+    </ThemedView>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
+  steps: { gap: Spacing.one },
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.three },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three, minHeight: 44 },
+  grow: { flex: 1 },
+  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: Accent.success },
+  danger: { color: Accent.danger },
+});

@@ -5,11 +5,19 @@ export type Row = Record<string, unknown>;
 
 const DEFAULTS: Record<string, Row> = { tasks: { status: 'todo', position: 0, description: '' } };
 
-export function fakeDb(tables: Record<string, Row[]>) {
+/** Fonctions SQL simulées (supabase.rpc) : nom → calcul sur les arguments. */
+export type FakeRpcs = Record<string, (args: Row) => unknown>;
+
+export function fakeDb(tables: Record<string, Row[]>, rpcs: FakeRpcs = {}) {
   let seq = 0;
   return {
+    rpc(name: string, args: Row = {}) {
+      const run = rpcs[name];
+      if (!run) return Promise.resolve({ data: null, error: { message: `fonction inconnue : ${name}` } });
+      return Promise.resolve({ data: run(args), error: null });
+    },
     from(table: string) {
-      let op: 'select' | 'insert' | 'update' = 'select';
+      let op: 'select' | 'insert' | 'update' | 'delete' = 'select';
       let payload: Row = {};
       let single = false;
       let limit = Infinity;
@@ -18,6 +26,9 @@ export function fakeDb(tables: Record<string, Row[]>) {
         select: () => builder,
         insert: (p: Row) => ((op = 'insert'), (payload = p), builder),
         update: (p: Row) => ((op = 'update'), (payload = p), builder),
+        delete: () => ((op = 'delete'), builder),
+        in: (k: string, v: unknown[]) => (filters.push((r) => v.includes(r[k])), builder),
+        is: (k: string, v: null) => (filters.push((r) => (r[k] ?? null) === v), builder),
         eq: (k: string, v: unknown) => (filters.push((r) => r[k] === v), builder),
         neq: (k: string, v: unknown) => (filters.push((r) => r[k] !== v), builder),
         gte: (k: string, v: string) => (filters.push((r) => String(r[k]) >= v), builder),
@@ -40,6 +51,7 @@ export function fakeDb(tables: Record<string, Row[]>) {
           } else {
             out = rows.filter((r) => filters.every((f) => f(r))).slice(0, limit);
             if (op === 'update') out.forEach((r) => Object.assign(r, payload));
+            if (op === 'delete') for (const r of out) rows.splice(rows.indexOf(r), 1);
           }
           if (single && out.length !== 1) return resolve({ data: null, error: { message: 'not found' } });
           resolve({ data: single ? out[0] : out, error: null });

@@ -1,0 +1,8 @@
+{
+  "imports": {
+    "@ia-master/core": "../../../packages/core/src/index.ts",
+    "@negrel/webpush": "jsr:@negrel/webpush@0.5.0",
+    "@supabase/server": "npm:@supabase/server@1.10.0",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.120.0"
+  }
+}
