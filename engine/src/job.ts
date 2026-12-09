@@ -180,6 +180,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   }
 
   let content = '';
+  let newBlock = false;
   let finalText: string | null = null;
   let finalError: string | undefined;
   let usage: Usage | undefined;
@@ -188,7 +189,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   let lastFlush = 0;
   let flushed = '';
   let flushing: Promise<void> = Promise.resolve();
-  const flushEvery = deps.flushEveryMs ?? 400;
+  const flushEvery = deps.flushEveryMs ?? 250;
 
   const flush = (force = false) => {
     if (content === flushed) return;
@@ -201,6 +202,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
 
   const attempt = async (who: EngineProfile, resume: string | null) => {
     content = '';
+    newBlock = false;
     finalText = null;
     finalError = undefined;
     usage = undefined;
@@ -222,7 +224,14 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             current = e.id;
             store.saveSession(chat.id, who.id, e.id).catch(() => {});
           }
+        } else if (e.kind === 'break') {
+          newBlock = content.length > 0;
         } else if (e.kind === 'delta') {
+          // Plusieurs blocs de texte (le Master écrit, lit un fichier, puis reprend) : une ligne vide entre eux.
+          if (newBlock && e.text) {
+            if (!content.endsWith('\n\n')) content += content.endsWith('\n') ? '\n' : '\n\n';
+            newBlock = false;
+          }
           content += e.text;
           flush();
         } else if (e.kind === 'limit') {
@@ -301,7 +310,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     });
     return;
   }
-  const text = (finalText as string | null) || content;
+  const text = finalReply(content, finalText as string | null);
   await store.updateMessage(job.id, {
     status: 'done',
     content: text || '(réponse vide)',
@@ -316,4 +325,17 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       // Les actions ont leur propre compte rendu (message.actions) : la réponse reste enregistrée quoi qu'il arrive.
     }
   }
+}
+
+/**
+ * Texte final d'une réponse. Claude Code ne renvoie dans « result » que le DERNIER bloc de texte : quand l'IA a écrit,
+ * utilisé un outil (lecture du dépôt…), puis repris, le début disparaissait de la réponse enregistrée (« message coupé »).
+ * On garde donc le texte reçu au fil de l'eau s'il contient la réponse finale ; sinon (outil qui ne diffuse pas, ou texte
+ * différent), la réponse finale de l'outil.
+ */
+export function finalReply(streamed: string, final: string | null): string {
+  const f = (final ?? '').trim();
+  if (!streamed.trim()) return final ?? '';
+  if (!f || streamed.includes(f)) return streamed;
+  return final ?? '';
 }
