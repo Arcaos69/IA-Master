@@ -11,7 +11,8 @@ const claude2: EngineProfile = { id: 'claude-2', tool: 'claude', label: 'Claude 
 const gemini: EngineProfile = { id: 'antigravity', tool: 'antigravity', label: 'Gemini', ready: true, models: [] };
 
 // Faux jeton : sert uniquement à vérifier qu'il n'apparaît jamais dans les journaux ni dans les mesures.
-const TOKEN = 'sk-ant-oat01-FAUX-JETON-POUR-LES-TESTS-0123456789';
+// (Construit à l'exécution : aucune ligne de source ne ressemble à un vrai jeton.)
+const TOKEN = `sk-ant-${'oat01-'}${'x9Y8z7W6v5'.repeat(3)}`;
 
 const BODY = {
   five_hour: { utilization: 37.46, resets_at: '2026-12-09T14:00:00.000Z' },

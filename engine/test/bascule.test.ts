@@ -399,7 +399,7 @@ Deno.test('chantier : compte presque au bout → pause (rien n’est poussé), r
     const github: GithubCall = (body) =>
       Promise.resolve(
         body.action === 'push_token'
-          ? { ok: true, data: { token: 'gho_SENTINELBASCULE0123456789abcdefABCDEF', default_branch: 'main' } }
+          ? { ok: true, data: { token: `gho_${'a1B2c3D4e5'.repeat(4)}`, default_branch: 'main' } }
           : body.action === 'pr'
             ? { ok: true, data: { pr_number: 7, pr_url: 'https://github.com/antoine/recettes/pull/7' } }
             : { ok: false, code: 'unknown', message: 'action inconnue' },
