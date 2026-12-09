@@ -7,7 +7,7 @@ import { type EngineConfig, loadConfig, saveConfig } from './config.ts';
 import { say, time } from './console.ts';
 import { defaultLoginSpec, defaultLogout, startCommands } from './commands.ts';
 import { detectProfiles } from './detect.ts';
-import { registerEngine, startEngine, supabaseStore } from './engine.ts';
+import { registerEngine, startEngine } from './engine.ts';
 import { fileHelloState, startHello } from './hello.ts';
 import { resolveCommand, runTool } from './process.ts';
 import { startGeminiUsage } from './quotas.ts';
@@ -137,8 +137,8 @@ export async function runServer(): Promise<void> {
   });
 
   // Quotas : mesures de Gemini toutes les 15 min ; « hello » de 06:00 (lun.-ven., Paris) pour démarrer les fenêtres de 5 h.
-  const quotaStore = supabaseStore(db, engineId);
-  const saveQuota = quotaStore.saveQuota.bind(quotaStore);
+  // (Le pourcentage des comptes Claude est relevé toutes les 5 min par le moteur lui-même ; le hello garde ce pourcentage.)
+  const saveQuota = engine.saveQuota;
   const gemini = startGeminiUsage({ profiles: () => profiles, save: saveQuota, log });
   const hello = startHello({ profiles: () => profiles, runTool: runOfficialTool, saveQuota, log }, fileHelloState());
   log('✓ Serveur en ligne.');

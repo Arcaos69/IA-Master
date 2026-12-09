@@ -45,6 +45,137 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(hours / 24)} j ${hours % 24} h`;
 }
 
+// ---------------------------------------------------------------------------
+// Bascule entre comptes Claude AVANT que la limite tombe
+// ---------------------------------------------------------------------------
+
+/** Les seuils de la bascule : un seul endroit à changer. */
+export const CLAUDE_SWITCH_SETTINGS = {
+  /** À partir de ce pourcentage utilisé sur la fenêtre de 5 h (90 = il reste 10 %), on change de compte. */
+  switchAtUsedPct: 90,
+  /** Si la remise à zéro arrive dans ce délai (minutes), on attend plutôt que de changer de compte. */
+  resetSoonMinutes: 30,
+  /** Marge après la remise à zéro avant de reprendre (minutes). */
+  resumeMarginMinutes: 1,
+};
+
+export type ClaudeSwitchSettings = typeof CLAUDE_SWITCH_SETTINGS;
+
+export type ClaudeDecision =
+  | { action: 'continuer' }
+  | { action: 'basculer'; vers: string }
+  | { action: 'programmer'; compte: string; a: Date };
+
+type AccountState = {
+  /** Le compte n'a aucune mesure Claude valable. */
+  unknown: boolean;
+  /** Fenêtre de 5 h presque pleine, ou une limite refusée. */
+  blocked: boolean;
+  /** Pourcentage utilisé sur 5 h (null si inconnu). */
+  usedPct: number | null;
+  /** Temps avant que le compte soit de nouveau utilisable, en millisecondes (null si inconnu). */
+  freeInMs: number | null;
+};
+
+function accountState(readings: QuotaReading[], id: string, now: number, settings: ClaudeSwitchSettings): AccountState {
+  const own = readings.filter((r) => r.profile_id === id && r.tool === 'claude');
+  let blocked = false;
+  let usedPct: number | null = null;
+  let freeInMs: number | null = 0;
+  let measured = false;
+  for (const r of own) {
+    const v = viewQuota(r, now);
+    // Une mesure dont la remise à zéro est passée ne dit plus rien ; le crédit supplémentaire ne bloque pas l'abonnement.
+    if (v.state === 'reset' || r.window === 'overage') continue;
+    measured = true;
+    const low = r.window === 'five_hour' && v.usedPct !== null && v.usedPct >= settings.switchAtUsedPct;
+    if (r.window === 'five_hour') usedPct = v.usedPct;
+    if (low || r.status === 'rejected' || (v.usedPct !== null && v.usedPct >= 100)) {
+      blocked = true;
+      // Le compte est libre quand TOUTES les limites atteintes sont remises à zéro ; une remise à zéro inconnue = inconnu.
+      freeInMs = v.resetsInMs === null || freeInMs === null ? null : Math.max(freeInMs, v.resetsInMs);
+    }
+  }
+  return { unknown: !measured, blocked, usedPct, freeInMs: blocked ? freeInMs : null };
+}
+
+/**
+ * Quel compte Claude pour la suite ? (jamais Gemini)
+ *  - le compte actuel a plus de 10 % de marge, ou aucune mesure : on continue (sur refus, le filet de sécurité est le
+ *    changement de compte après coup de processJob) ;
+ *  - sinon, si sa remise à zéro arrive dans 30 min ou moins : on reprendra sur CE compte juste après ;
+ *  - sinon on bascule vers un autre compte prêt qui n'est pas bloqué. Un autre compte SANS mesure compte comme libre :
+ *    sans mesure (jeton illisible), mieux vaut le tenter que programmer une attente, comme avant cette fonction ;
+ *  - sinon on programme la reprise sur le compte qui se réinitialise le premier.
+ * `profileIds` = comptes Claude prêts. `now` en millisecondes.
+ */
+export function decideClaudeAccount(
+  readings: QuotaReading[],
+  profileIds: string[],
+  currentId: string,
+  now: number = Date.now(),
+  settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+): ClaudeDecision {
+  const current = accountState(readings, currentId, now, settings);
+  if (!current.blocked) return { action: 'continuer' };
+  const marginMs = settings.resumeMarginMinutes * 60_000;
+  if (current.freeInMs !== null && current.freeInMs <= settings.resetSoonMinutes * 60_000) {
+    return { action: 'programmer', compte: currentId, a: new Date(now + current.freeInMs + marginMs) };
+  }
+  const others = profileIds
+    .filter((id) => id !== currentId)
+    .map((id) => ({ id, state: accountState(readings, id, now, settings) }));
+  const free = others.filter((o) => !o.state.blocked);
+  if (free.length > 0) {
+    free.sort((a, b) => (a.state.usedPct ?? 50) - (b.state.usedPct ?? 50));
+    return { action: 'basculer', vers: free[0].id };
+  }
+  const waiting = [{ id: currentId, state: current }, ...others]
+    .filter((o) => o.state.freeInMs !== null)
+    .sort((a, b) => (a.state.freeInMs as number) - (b.state.freeInMs as number));
+  if (waiting.length === 0) return { action: 'continuer' };
+  return { action: 'programmer', compte: waiting[0].id, a: new Date(now + (waiting[0].state.freeInMs as number) + marginMs) };
+}
+
+/** Pourcentage utilisé sur 5 h d'un compte (null si inconnu ou périmé). */
+export function claudeFiveHourPct(readings: QuotaReading[], id: string, now: number = Date.now()): number | null {
+  const r = readings.find((x) => x.profile_id === id && x.tool === 'claude' && x.window === 'five_hour');
+  return r ? viewQuota(r, now).usedPct : null;
+}
+
+/**
+ * Compte à utiliser pour démarrer : `picked` (choisi par ailleurs : session, charge…) sauf si la mesure dit qu'il est
+ * presque plein et qu'un autre compte prêt est libre. Sans mesure, rien ne change.
+ */
+export function steerClaudeAccount<P extends { id: string; tool: string; ready: boolean }>(
+  profiles: readonly P[],
+  picked: P | null,
+  readings: QuotaReading[] | null | undefined,
+  now: number = Date.now(),
+): P | null {
+  if (!picked || picked.tool !== 'claude' || !readings || readings.length === 0) return picked;
+  const ids = profiles.filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
+  const d = decideClaudeAccount(readings, ids, picked.id, now);
+  return d.action === 'basculer' ? (profiles.find((p) => p.id === d.vers) ?? picked) : picked;
+}
+
+/** Heure « 14 h 32 » à Paris (le serveur tourne en UTC : jamais l'heure locale de la machine). */
+export function formatParisClock(date: Date): string {
+  const parts = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  return `${Number(get('hour'))} h ${get('minute')}`;
+}
+
+/** « Claude 1 presque au bout (92 %) : je continue sur Claude 2 ». */
+export function switchNotice(from: string, to: string, usedPct: number | null): string {
+  return `${from} ${usedPct === null ? 'presque au bout' : `presque au bout (${Math.round(usedPct)} %)`} : je continue sur ${to}`;
+}
+
+/** « Reprise programmée à 14 h 32 sur Claude 1 ». */
+export function resumeNotice(account: string, at: Date): string {
+  return `Reprise programmée à ${formatParisClock(at)} sur ${account}`;
+}
+
 const RANK: Record<QuotaState, number> = { reset: 0, ok: 1, unknown: 2, warning: 3, full: 4 };
 
 /**

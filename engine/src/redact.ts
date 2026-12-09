@@ -7,6 +7,8 @@ const MASK = '***';
 const RULES: [RegExp, string][] = [
   // Jetons GitHub : gho_ (OAuth), ghp_ (classique), ghu_/ghs_/ghr_ (applications), github_pat_ (à portée fine).
   [/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g, MASK],
+  // Jetons OAuth / clés Anthropic (sk-ant-oat01-…, sk-ant-ort01-…, sk-ant-api03-…).
+  [/\bsk-ant-[A-Za-z0-9_-]{10,}/g, MASK],
   // Adresse temporaire de téléchargement : tout le lien, pas seulement son jeton.
   [/https?:\/\/codeload\.github\.com\/[^\s'"<>)\]]*/gi, 'https://codeload.github.com/…'],
   // Paramètres d'adresse qui portent un secret.

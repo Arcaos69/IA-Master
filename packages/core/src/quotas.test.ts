@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { QuotaReading } from './database.ts';
-import { bestClaudeAccount, formatDuration, viewQuota } from './quotas.ts';
+import {
+  bestClaudeAccount,
+  CLAUDE_SWITCH_SETTINGS,
+  claudeFiveHourPct,
+  decideClaudeAccount,
+  formatDuration,
+  formatParisClock,
+  resumeNotice,
+  steerClaudeAccount,
+  switchNotice,
+  viewQuota,
+} from './quotas.ts';
 
 const now = Date.parse('2026-12-09T10:00:00Z');
 const at = (min: number) => new Date(now + min * 60000).toISOString();
@@ -48,4 +59,88 @@ test('compte Claude conseillé : pas bloqué, puis le moins chargé', () => {
   r[1] = reading({ profile_id: 'claude-2', status: 'rejected' });
   assert.equal(bestClaudeAccount(r, ids, now), 'claude-1');
   assert.equal(bestClaudeAccount([...r, reading({ profile_id: 'claude-1', status: 'rejected' })].slice(1), ids, now), null);
+});
+
+// ---------------------------------------------------------------------------
+// decideClaudeAccount
+// ---------------------------------------------------------------------------
+
+const IDS = ['claude-1', 'claude-2'];
+const five = (profile_id: string, used_pct: number | null, resetInMin = 120, extra: Partial<QuotaReading> = {}) =>
+  reading({ profile_id, used_pct, resets_at: at(resetInMin), ...extra });
+
+test('bascule : assez de quota, on continue', () => {
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 60), five('claude-2', 10)], IDS, 'claude-1', now), { action: 'continuer' });
+  // Pile à la limite basse : 89 % utilisés = 11 % restants, on continue ; 90 % = 10 % restants, on agit.
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 89)], IDS, 'claude-1', now), { action: 'continuer' });
+  assert.equal(decideClaudeAccount([five('claude-1', 90), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
+});
+
+test('bascule : bas mais la remise à zéro est proche, reprise sur le même compte (+ 1 minute)', () => {
+  const d = decideClaudeAccount([five('claude-1', 95, 20), five('claude-2', 10)], IDS, 'claude-1', now);
+  assert.deepEqual(d, { action: 'programmer', compte: 'claude-1', a: new Date(now + 21 * 60000) });
+  // Pile 30 minutes : encore « proche » ; 31 minutes : on bascule.
+  assert.equal(decideClaudeAccount([five('claude-1', 95, 30), five('claude-2', 10)], IDS, 'claude-1', now).action, 'programmer');
+  assert.equal(decideClaudeAccount([five('claude-1', 95, 31), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
+});
+
+test('bascule : bas, remise à zéro lointaine, un autre compte est libre', () => {
+  const r = [five('claude-1', 92, 180), five('claude-2', 40)];
+  assert.deepEqual(decideClaudeAccount(r, IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
+  // Le plus libre des autres comptes est choisi.
+  const three = [...r, five('claude-3', 5)];
+  assert.deepEqual(decideClaudeAccount(three, [...IDS, 'claude-3'], 'claude-1', now), { action: 'basculer', vers: 'claude-3' });
+  // Un autre compte sans mesure compte comme libre (jeton illisible : mieux vaut essayer que d'attendre).
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 92, 180)], IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
+});
+
+test('bascule : les deux comptes sont bas, reprise sur celui qui se réinitialise le premier', () => {
+  const r = [five('claude-1', 93, 200), five('claude-2', 97, 90)];
+  assert.deepEqual(decideClaudeAccount(r, IDS, 'claude-1', now), { action: 'programmer', compte: 'claude-2', a: new Date(now + 91 * 60000) });
+  assert.deepEqual(decideClaudeAccount(r, IDS, 'claude-2', now), { action: 'programmer', compte: 'claude-2', a: new Date(now + 91 * 60000) });
+  // Aucune remise à zéro connue : rien à programmer.
+  const noReset = [five('claude-1', 93, 0, { resets_at: null }), five('claude-2', 97, 0, { resets_at: null })];
+  assert.deepEqual(decideClaudeAccount(noReset, IDS, 'claude-1', now), { action: 'continuer' });
+});
+
+test('bascule : compte refusé (rejected), même sans pourcentage', () => {
+  const refused = reading({ profile_id: 'claude-1', status: 'rejected', used_pct: null, resets_at: at(240) });
+  assert.deepEqual(decideClaudeAccount([refused, five('claude-2', 10)], IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
+  const soon = reading({ profile_id: 'claude-1', status: 'rejected', used_pct: null, resets_at: at(10) });
+  assert.deepEqual(decideClaudeAccount([soon, five('claude-2', 10)], IDS, 'claude-1', now), { action: 'programmer', compte: 'claude-1', a: new Date(now + 11 * 60000) });
+  // L'autre compte est refusé aussi : on attend celui qui revient le premier.
+  const other = reading({ profile_id: 'claude-2', status: 'rejected', used_pct: null, resets_at: at(60) });
+  assert.deepEqual(decideClaudeAccount([refused, other], IDS, 'claude-1', now), { action: 'programmer', compte: 'claude-2', a: new Date(now + 61 * 60000) });
+  // Seul le crédit supplémentaire est refusé : l'abonnement n'est pas bloqué.
+  const overage = reading({ profile_id: 'claude-1', window: 'overage', status: 'rejected' });
+  assert.deepEqual(decideClaudeAccount([overage], IDS, 'claude-1', now), { action: 'continuer' });
+});
+
+test('bascule : sans mesure, ou mesure périmée, on continue', () => {
+  assert.deepEqual(decideClaudeAccount([], IDS, 'claude-1', now), { action: 'continuer' });
+  assert.deepEqual(decideClaudeAccount([five('claude-2', 99)], IDS, 'claude-1', now), { action: 'continuer' });
+  // La remise à zéro est passée : la mesure ne vaut plus rien.
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 99, -5)], IDS, 'claude-1', now), { action: 'continuer' });
+  // Réglages personnalisés : bascule dès 80 %.
+  const settings = { ...CLAUDE_SWITCH_SETTINGS, switchAtUsedPct: 80 };
+  assert.equal(decideClaudeAccount([five('claude-1', 85, 180)], IDS, 'claude-1', now, settings).action, 'basculer');
+});
+
+test('bascule : choix du compte au départ, textes', () => {
+  const profiles = [
+    { id: 'claude-1', tool: 'claude', ready: true },
+    { id: 'claude-2', tool: 'claude', ready: true },
+    { id: 'antigravity', tool: 'antigravity', ready: true },
+  ];
+  const low = [five('claude-1', 95, 180), five('claude-2', 20)];
+  assert.equal(steerClaudeAccount(profiles, profiles[0], low, now)?.id, 'claude-2');
+  assert.equal(steerClaudeAccount(profiles, profiles[1], low, now)?.id, 'claude-2');
+  assert.equal(steerClaudeAccount(profiles, profiles[0], [], now)?.id, 'claude-1');
+  assert.equal(steerClaudeAccount(profiles, profiles[2], low, now)?.id, 'antigravity');
+  assert.equal(steerClaudeAccount([profiles[0], { ...profiles[1], ready: false }], profiles[0], [five('claude-1', 95, 180)], now)?.id, 'claude-1');
+  assert.equal(claudeFiveHourPct(low, 'claude-1', now), 95);
+  assert.equal(switchNotice('Claude 1', 'Claude 2', 92), 'Claude 1 presque au bout (92 %) : je continue sur Claude 2');
+  // L'heure est celle de Paris : 13:32 UTC = 14 h 32 en hiver (UTC+1), 12:05 UTC = 14 h 05 en été (UTC+2).
+  assert.equal(resumeNotice('Claude 1', new Date('2026-12-09T13:32:00Z')), 'Reprise programmée à 14 h 32 sur Claude 1');
+  assert.equal(formatParisClock(new Date('2026-07-09T12:05:00Z')), '14 h 05');
 });

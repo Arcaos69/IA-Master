@@ -10,6 +10,8 @@ import {
   MASTER_MODEL,
   MAX_PARALLEL_CHANTIERS,
   pickToStart,
+  type QuotaReading,
+  steerClaudeAccount,
   type Task,
 } from '@ia-master/core';
 
@@ -61,10 +63,19 @@ export type ChantierManager = {
   idle(): Promise<void>;
 };
 
-/** Compte Claude du Master : celui de sa dernière réponse s'il est prêt, sinon un autre compte Claude prêt (jamais Gemini). */
-export function pickMasterProfile(profiles: readonly EngineProfile[], preferred: string | null): EngineProfile | null {
+/**
+ * Compte Claude du Master : celui de sa dernière réponse s'il est prêt, sinon un autre compte Claude prêt (jamais Gemini).
+ * Avec des mesures de quotas : si ce compte est presque au bout (10 % restants ou moins) et qu'un autre est libre, l'autre.
+ */
+export function pickMasterProfile(
+  profiles: readonly EngineProfile[],
+  preferred: string | null,
+  readings?: QuotaReading[] | null,
+  now: number = Date.now(),
+): EngineProfile | null {
   const ready = profiles.filter((p) => p.tool === 'claude' && p.ready);
-  return ready.find((p) => p.id === preferred) ?? ready[0] ?? null;
+  const picked = ready.find((p) => p.id === preferred) ?? ready[0] ?? null;
+  return steerClaudeAccount(ready, picked, readings, now);
 }
 
 const RETRY_MS = 60_000;
@@ -102,7 +113,15 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   async function requestReply(projectId: string, known?: MasterChat | null): Promise<string | null> {
     const master = known ?? (await store.masterChat(projectId));
     if (!master) return null;
-    const profile = pickMasterProfile(deps.profiles(), master.profile_id);
+    let readings: QuotaReading[] | null = null;
+    if (deps.quotas) {
+      try {
+        readings = await deps.quotas();
+      } catch {
+        // Sans mesure, le compte habituel du Master reste choisi.
+      }
+    }
+    const profile = pickMasterProfile(deps.profiles(), master.profile_id, readings);
     if (!profile) {
       log('↳ Le Master ne peut pas répondre : aucun compte Claude prêt sur ce moteur.');
       return null;
@@ -138,6 +157,12 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       // Abandonné par Antoine ou le Master : le dossier ne sert plus. Arrêt du moteur : rien à faire, le chantier repartira.
       const current = await store.task(task.id);
       if (current?.run_state === 'cancelled') await cleanup(task.id);
+      return;
+    }
+    if (outcome.kind === 'paused') {
+      // Reprise programmée : le chantier retourne dans la file mais n'en sort pas avant l'heure prévue (voir heldTaskIds).
+      log(`⏸ Chantier « ${task.title} » en pause : reprise programmée.`);
+      await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '' });
       return;
     }
     if (outcome.kind === 'failed') {
@@ -192,6 +217,15 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     for (const id of ids) if (states[id] !== 'running') running.get(id)?.abort();
   }
 
+  /** Chantiers en attente d'une reprise programmée. Une panne de lecture ne bloque pas la file. */
+  async function heldTaskIds(): Promise<Set<string>> {
+    try {
+      return (await store.heldTaskIds?.()) ?? new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
   async function tick(): Promise<void> {
     if (stopped || ticking) return;
     ticking = true;
@@ -201,7 +235,9 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       if (running.size >= max) return;
       // Un serveur toujours allumé prend les chantiers ; un PC ne les prend que si aucun serveur n'est en ligne.
       if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
-      const queued = await store.queuedTasks();
+      // Les chantiers dont la reprise est programmée attendent l'heure prévue (le moteur de reprises les libère).
+      const held = await heldTaskIds();
+      const queued = (await store.queuedTasks()).filter((t) => !held.has(t.id));
       for (const next of pickToStart(queued, running.size, max)) {
         if (next.attempt >= MAX_ATTEMPTS) {
           await store.moveTask(next.id, ['queued'], {
