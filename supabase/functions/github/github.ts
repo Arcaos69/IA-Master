@@ -12,11 +12,15 @@
 // La logique pure (lecture des réponses de GitHub, résumé de la CI) est dans packages/core.
 import {
   buildActivity,
+  annotationsFromApi,
   type CheckRun,
   checkRunFromApi,
   type CiSummary,
   type Database,
   decideMerge,
+  type FailedCheckDetail,
+  failedCheckRuns,
+  formatFailedChecks,
   GITHUB_API_VERSION,
   GITHUB_CLIENT_ID,
   GITHUB_CONNECTION_COLUMNS,
@@ -25,6 +29,7 @@ import {
   GITHUB_USER_AGENT,
   type GithubRepo,
   isChantierBranch,
+  jobLogTail,
   type MergeFacts,
   parseRepoFullName,
   parseRepoUrl,
@@ -815,6 +820,96 @@ async function readAllChecks(deps: GithubDeps, token: string, repo: RepoRef, sha
   return list.map(checkRunFromApi).filter((c): c is CheckRun => c !== null);
 }
 
+const MAX_DETAILED_JOBS = 3;
+/** On ne garde que la fin du journal : au-delà, on jette le début au fil de la lecture. */
+const MAX_LOG_CHARS = 200_000;
+
+/** Motif court, sans rien venu du réseau : code de l'erreur et, quand GitHub l'a dit, son statut (410 = journal expiré). */
+function reasonOf(e: unknown): string {
+  if (!(e instanceof GhError)) return 'erreur inattendue';
+  const upstream = /\((\d{3})\)/.exec(e.message)?.[1];
+  return `${e.code}, ${upstream ?? e.status}`;
+}
+
+async function readTail(res: Response): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let out = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += decoder.decode(value, { stream: true });
+    if (out.length > MAX_LOG_CHARS * 2) out = out.slice(-MAX_LOG_CHARS);
+  }
+  return out.slice(-MAX_LOG_CHARS);
+}
+
+/** Journal d'un job GitHub Actions : l'API répond par une redirection vers une adresse signée, suivie SANS le jeton. */
+async function readJobLog(deps: GithubDeps, token: string, repo: RepoRef, jobId: number): Promise<string> {
+  const res = await api(deps, token, `${repoPath(repo)}/actions/jobs/${jobId}/logs`, { redirect: 'manual' });
+  if (res.status < 300 || res.status >= 400) return await readTail(res);
+  await res.body?.cancel();
+  let url: URL | null = null;
+  try {
+    url = new URL(res.headers.get('location') ?? '');
+  } catch {
+    // adresse absente ou illisible
+  }
+  if (!url || url.protocol !== 'https:') throw new GhError(502, 'github_error', 'GitHub n’a pas donné l’adresse du journal.');
+  const log = await send(deps, url.toString(), { headers: { 'User-Agent': GITHUB_USER_AGENT } });
+  if (!log.ok) {
+    await log.body?.cancel();
+    throw new GhError(502, 'github_error', `Journal illisible (${log.status}).`);
+  }
+  return await readTail(log);
+}
+
+/**
+ * Détail des tests en échec (annotations + fin du journal) à ajouter au refus. Ne lève jamais : si GitHub refuse
+ * (403, 404, 410 journal expiré, réseau…), on rend une courte phrase et le refus reste celui de decideMerge.
+ */
+async function failureDetail(deps: GithubDeps, token: string, repo: RepoRef, checks: readonly CheckRun[]): Promise<string> {
+  try {
+    const jobs = failedCheckRuns(checks).slice(0, MAX_DETAILED_JOBS);
+    const details: FailedCheckDetail[] = await Promise.all(
+      jobs.map(async (job): Promise<FailedCheckDetail> => {
+        const id = job.id;
+        if (id === undefined) {
+          return { name: job.name, title: job.title, summary: job.summary, annotations: [], log: [], unavailable: 'identifiant du job absent' };
+        }
+        // Chaque lecture échoue seule : l'autre sert quand même.
+        const [annotations, log] = await Promise.all([
+          apiJson(deps, token, `${repoPath(repo)}/check-runs/${id}/annotations?per_page=50`).then(
+            (raw) => ({ value: annotationsFromApi(raw), problem: '' }),
+            (e) => ({ value: [], problem: `annotations : ${reasonOf(e)}` }),
+          ),
+          readJobLog(deps, token, repo, id).then(
+            (raw) => ({ value: jobLogTail(raw), problem: '' }),
+            (e) => ({ value: [] as string[], problem: `journal : ${reasonOf(e)}` }),
+          ),
+        ]);
+        const problems = [annotations.problem, log.problem].filter(Boolean);
+        return {
+          name: job.name,
+          title: job.title,
+          summary: job.summary,
+          annotations: annotations.value,
+          log: log.value,
+          ...(problems.length ? { unavailable: problems.join(' ; ') } : {}),
+        };
+      }),
+    );
+    const useful = details.some((d) => d.annotations.length > 0 || d.log.length > 0);
+    if (!useful) {
+      return ` (détail du journal indisponible : ${details.find((d) => d.unavailable)?.unavailable ?? 'rien à afficher'}).`;
+    }
+    return `\n\n${formatFailedChecks(details)}`;
+  } catch (e) {
+    return ` (détail du journal indisponible : ${reasonOf(e)}).`;
+  }
+}
+
 type MergeOutcome = {
   merged: boolean;
   code?: string;
@@ -892,7 +987,12 @@ async function mergePr(deps: GithubDeps, userId: string, body: unknown): Promise
     if (decision.retry) return reply({ merged: false, code: decision.code, message: decision.message, retry: true });
     // Pas de reprise possible : on rend la main (merging → reported) avec, si seul Antoine peut agir, le motif.
     await setState('reported', NEEDS_ANTOINE.has(decision.code) ? decision.message : '', ['reported', 'merging']);
-    return reply({ merged: false, code: decision.code, message: decision.message, retry: false });
+    // Tests en échec : on joint le détail (annotations, fin du journal) pour que le Master corrige sans deviner.
+    const message =
+      decision.code === 'checks_failed'
+        ? decision.message + (await failureDetail(deps, token, chantier.repo, checks))
+        : decision.message;
+    return reply({ merged: false, code: decision.code, message, retry: false });
   }
 
   // Un seul fusionneur à la fois : reported → merging (sinon un autre s'en occupe déjà).
