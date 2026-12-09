@@ -3,8 +3,12 @@ import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import type { ToolEvent } from '../src/events.ts';
 import { buildPrompt, type ChatInfo, type JobStore, type MessagePatch, processJob, type ToolRequest } from '../src/job.ts';
+import type { QuotaWrite } from '../src/quotas.ts';
+import { explainClaudeError } from '../src/tools/claude.ts';
 
 const claude: EngineProfile = { id: 'claude-1', tool: 'claude', label: 'Claude 1', ready: true, models: [] };
+const claude2: EngineProfile = { id: 'claude-2', tool: 'claude', label: 'Claude 2', ready: true, models: [] };
+const gemini: EngineProfile = { id: 'antigravity', tool: 'antigravity', label: 'Gemini (Google AI Plus, via Antigravity)', ready: true, models: [] };
 
 function msg(id: string, role: 'user' | 'assistant', content: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage {
   return {
@@ -20,26 +24,29 @@ function msg(id: string, role: 'user' | 'assistant', content: string, at: number
     error: null,
     usage: null,
     attachments: [],
+    notice: null,
     created_at: new Date(1_700_000_000_000 + at * 1000).toISOString(),
     updated_at: '',
     ...extra,
   };
 }
 
-function setup(history: ChatMessage[], sessions: Record<string, string> = {}) {
+function setup(history: ChatMessage[], sessions: Record<string, string> = {}, effort: string | null = null) {
   const job = history[history.length - 1];
   const updates: MessagePatch[] = [];
   const saved: Record<string, string> = {};
-  const chat: ChatInfo = { id: 'c', project_id: 'p', system_context: 'Projet : Site vitrine', sessions };
+  const quotas: QuotaWrite[] = [];
+  const chat: ChatInfo = { id: 'c', project_id: 'p', system_context: 'Projet : Site vitrine', sessions, effort };
   const store: JobStore = {
     loadChat: () => Promise.resolve(chat),
     loadHistory: () => Promise.resolve(history),
     updateMessage: (_id, patch) => (updates.push(patch), Promise.resolve()),
     saveSession: (_c, p, s) => ((saved[p] = s), Promise.resolve()),
+    saveQuota: (q) => (quotas.push(q), Promise.resolve()),
     downloadAttachment: (path) =>
       path.includes('absent') ? Promise.reject(new Error('Object not found')) : Promise.resolve(new TextEncoder().encode(`contenu de ${path}`)),
   };
-  return { job, updates, saved, store };
+  return { job, updates, saved, quotas, store };
 }
 
 function fakeRunner(scripts: ((req: ToolRequest) => ToolEvent[] | Promise<ToolEvent[]>)[], calls: ToolRequest[]) {
@@ -188,4 +195,189 @@ Deno.test('pièces jointes : fichier introuvable, erreur claire sans lancer l’
   assertEquals(calls.length, 0);
   assertEquals(updates.at(-1)?.status, 'error');
   assertStringIncludes(updates.at(-1)?.error ?? '', 'absent.png');
+});
+
+// ---------------------------------------------------------------------------
+// Limites d'abonnement : mesures enregistrées, bascule vers l'autre compte Claude
+// ---------------------------------------------------------------------------
+
+const LIMIT_ERROR = explainClaudeError('Claude AI usage limit reached|1796814000');
+const limitEvent = (window: string, status: 'allowed' | 'allowed_warning' | 'rejected', usedPct: number | null = null, resetsAt: string | null = null): ToolEvent => ({
+  kind: 'limit',
+  window,
+  status,
+  usedPct,
+  resetsAt,
+});
+
+/** Une discussion avec un échange passé, une session Claude 1 et une demande en cours sur Claude 1. */
+function limitedChat(effort: string | null = 'high', model = 'opus') {
+  const history = [
+    msg('1', 'user', 'Bonjour', 1),
+    msg('2', 'assistant', 'Salut', 2, { profile_id: 'claude-1' }),
+    msg('3', 'user', 'Résume le projet', 3),
+    msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1', model }),
+  ];
+  return setup(history, { 'claude-1': 's1' }, effort);
+}
+
+Deno.test('limite atteinte : la demande repart sur l’autre compte Claude, sans session, avec le même modèle et le même effort', async () => {
+  const { job, updates, saved, store } = limitedChat('high', 'opus');
+  const calls: ToolRequest[] = [];
+  const runTool = fakeRunner([
+    () => [{ kind: 'session', id: 's1' }, { kind: 'final', text: '', error: LIMIT_ERROR }],
+    () => [{ kind: 'session', id: 's2' }, { kind: 'delta', text: 'Voi' }, { kind: 'delta', text: 'là' }, { kind: 'final', text: 'Voilà', usage: { output_tokens: 3 } }],
+  ], calls);
+  await processJob(job, { store, profiles: () => [claude, claude2], runTool, workspace: () => '/tmp/x', flushEveryMs: 0 }, new AbortController().signal);
+
+  assertEquals(calls.length, 2);
+  assertEquals(calls[0].profile.id, 'claude-1');
+  assertEquals(calls[0].resume, 's1');
+  assertEquals(calls[1].profile.id, 'claude-2');
+  assertEquals(calls[1].resume, null);
+  assertEquals(calls[1].model, 'opus');
+  assertEquals(calls[1].effort, 'high');
+  assertEquals(calls[1].systemContext, 'Projet : Site vitrine');
+  assertStringIncludes(calls[1].prompt, 'Antoine : Bonjour');
+  assertStringIncludes(calls[1].prompt, 'IA : Salut');
+  assertStringIncludes(calls[1].prompt, 'Nouveau message d’Antoine :\nRésume le projet');
+  // Le message annonce tout de suite le changement de compte, puis la réponse arrive.
+  const notice = 'Limite atteinte sur Claude 1 : réponse faite avec Claude 2.';
+  assertEquals(updates.find((u) => u.profile_id === 'claude-2'), { profile_id: 'claude-2', notice, content: '', error: null });
+  assertEquals(updates.at(-1), { status: 'done', content: 'Voilà', error: null, usage: { output_tokens: 3 }, profile_id: 'claude-2', notice });
+  assertEquals(updates.some((u) => u.status === 'error'), false);
+  // La conversation de Claude 1 (déjà connue) reste telle quelle ; Claude 2 a maintenant la sienne.
+  assertEquals(saved, { 'claude-2': 's2' });
+});
+
+Deno.test('limite atteinte : un évènement « rejected » suffit, même si l’erreur ne dit rien de la limite', async () => {
+  const { job, updates, store } = limitedChat();
+  const calls: ToolRequest[] = [];
+  const runTool = fakeRunner([
+    () => [limitEvent('five_hour', 'rejected', 100, '2026-12-09T11:00:00.000Z'), { kind: 'final', text: '', error: 'Claude Code a échoué sans message.' }],
+    () => [{ kind: 'final', text: 'Fait' }],
+  ], calls);
+  await processJob(job, { store, profiles: () => [claude, claude2], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
+  assertEquals(updates.at(-1)?.status, 'done');
+  assertEquals(updates.at(-1)?.profile_id, 'claude-2');
+});
+
+Deno.test('limite atteinte : libellés courts, sans l’adresse e-mail', async () => {
+  const { job, updates, store } = limitedChat();
+  const runTool = fakeRunner([
+    () => [{ kind: 'final', text: '', error: LIMIT_ERROR }],
+    () => [{ kind: 'final', text: 'Fait' }],
+  ], []);
+  const one = { ...claude, label: 'Claude (compte 1) · antoine@example.com' };
+  const two = { ...claude2, label: 'Claude (compte 2) · autre@example.com' };
+  await processJob(job, { store, profiles: () => [one, two], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.notice, 'Limite atteinte sur Claude 1 : réponse faite avec Claude 2.');
+});
+
+Deno.test('limite atteinte : le texte partiel du premier compte n’est pas gardé quand l’autre répond', async () => {
+  const { job, updates, store } = limitedChat();
+  const runTool = fakeRunner([
+    () => [{ kind: 'delta', text: 'Déb' }, { kind: 'final', text: '', error: LIMIT_ERROR }],
+    () => [{ kind: 'delta', text: 'Réponse' }, { kind: 'final', text: 'Réponse' }],
+  ], []);
+  await processJob(job, { store, profiles: () => [claude, claude2], runTool, workspace: () => '/tmp/x', flushEveryMs: 0 }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.content, 'Réponse');
+  assertEquals(updates.findIndex((u) => u.content === 'Déb') < updates.findIndex((u) => u.profile_id === 'claude-2'), true);
+});
+
+Deno.test('limite atteinte et pas d’autre compte prêt : l’erreur d’origine est gardée', async () => {
+  for (const others of [[], [{ ...claude2, ready: false, detail: 'pas connecté' }], [gemini]]) {
+    const { job, updates, store } = limitedChat();
+    const calls: ToolRequest[] = [];
+    const runTool = fakeRunner([() => [{ kind: 'final', text: '', error: LIMIT_ERROR }]], calls);
+    await processJob(job, { store, profiles: () => [claude, ...others], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+    assertEquals(calls.length, 1, 'aucune seconde tentative (Gemini n’est jamais choisi automatiquement)');
+    assertEquals(updates.at(-1), { status: 'error', content: '', error: LIMIT_ERROR, usage: null });
+    assertEquals(updates.some((u) => 'profile_id' in u || 'notice' in u), false);
+  }
+});
+
+Deno.test('limite atteinte sur les deux comptes : une seule relance, erreur et état d’origine gardés', async () => {
+  const { job, updates, store } = limitedChat();
+  const calls: ToolRequest[] = [];
+  const claude3 = { ...claude2, id: 'claude-3', label: 'Claude 3' };
+  const runTool = fakeRunner([
+    () => [{ kind: 'delta', text: 'Déb' }, { kind: 'final', text: '', error: LIMIT_ERROR, usage: { output_tokens: 1 } }],
+    () => [limitEvent('five_hour', 'rejected'), { kind: 'final', text: '', error: explainClaudeError('Claude AI usage limit reached') }],
+  ], calls);
+  await processJob(job, { store, profiles: () => [claude, claude2, claude3], runTool, workspace: () => '/tmp/x', flushEveryMs: 0 }, new AbortController().signal);
+  assertEquals(calls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
+  // Le message est remis au nom du premier compte, sans information de bascule.
+  assertEquals(updates.find((u) => u.profile_id === 'claude-1'), { profile_id: 'claude-1', notice: null, content: 'Déb' });
+  assertEquals(updates.at(-1), { status: 'error', content: 'Déb', error: LIMIT_ERROR, usage: { output_tokens: 1 } });
+});
+
+Deno.test('limite atteinte : l’autre compte plante, l’erreur d’origine est gardée', async () => {
+  const { job, updates, store } = limitedChat();
+  const runTool = fakeRunner([
+    () => [{ kind: 'final', text: '', error: LIMIT_ERROR }],
+    () => {
+      throw new Error('boum');
+    },
+  ], []);
+  await processJob(job, { store, profiles: () => [claude, claude2], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.status, 'error');
+  assertEquals(updates.at(-1)?.error, LIMIT_ERROR);
+  assertEquals(updates.some((u) => u.profile_id === 'claude-1' && u.notice === null), true);
+});
+
+Deno.test('pas de bascule : autre erreur, arrêt demandé, crédit supplémentaire refusé, ou compte Gemini', async () => {
+  const profiles = () => [claude, claude2, gemini];
+  // Erreur sans rapport avec les limites.
+  let t = limitedChat();
+  let calls: ToolRequest[] = [];
+  await processJob(t.job, { store: t.store, profiles, runTool: fakeRunner([() => [{ kind: 'final', text: '', error: explainClaudeError('Not logged in') }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls.length, 1);
+  assertEquals(t.updates.at(-1)?.status, 'error');
+
+  // Seul le crédit supplémentaire est refusé : l'abonnement n'est pas bloqué.
+  t = limitedChat();
+  calls = [];
+  await processJob(t.job, { store: t.store, profiles, runTool: fakeRunner([() => [limitEvent('overage', 'rejected'), { kind: 'final', text: '', error: 'Claude Code a échoué sans message.' }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls.length, 1);
+
+  // Arrêt demandé pendant la réponse.
+  t = limitedChat();
+  calls = [];
+  const ctrl = new AbortController();
+  await processJob(t.job, { store: t.store, profiles, runTool: fakeRunner([() => (ctrl.abort(), [{ kind: 'final', text: '', error: LIMIT_ERROR }])], calls), workspace: () => '/tmp/x' }, ctrl.signal);
+  assertEquals(calls.length, 1);
+  assertEquals(t.updates.at(-1)?.status, 'cancelled');
+
+  // Réponse faite sur Gemini : jamais de bascule, même avec une erreur de limite et des comptes Claude prêts.
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'antigravity' })];
+  t = setup(history);
+  calls = [];
+  await processJob(t.job, { store: t.store, profiles, runTool: fakeRunner([() => [{ kind: 'final', text: '', error: LIMIT_ERROR }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls.length, 1);
+  assertEquals(t.updates.at(-1)?.error, LIMIT_ERROR);
+});
+
+Deno.test('limites mesurées : chaque évènement « limit » est enregistré pour le compte qui répond', async () => {
+  const { job, quotas, store } = limitedChat();
+  const runTool = fakeRunner([() => [
+    limitEvent('five_hour', 'allowed_warning', 82.5, '2026-12-09T11:00:00.000Z'),
+    limitEvent('seven_day', 'allowed'),
+    limitEvent('unknown', 'allowed', 10),
+    { kind: 'final', text: 'Ok' },
+  ]], []);
+  await processJob(job, { store, profiles: () => [claude, claude2], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(quotas, [
+    { profile_id: 'claude-1', tool: 'claude', window: 'five_hour', label: '5 heures', status: 'allowed_warning', used_pct: 82.5, resets_at: '2026-12-09T11:00:00.000Z' },
+    { profile_id: 'claude-1', tool: 'claude', window: 'seven_day', label: '7 jours', status: 'allowed', used_pct: null, resets_at: null },
+  ]);
+});
+
+Deno.test('limites mesurées : une erreur d’enregistrement ne fait pas échouer la réponse', async () => {
+  const { job, updates, store } = limitedChat();
+  store.saveQuota = () => Promise.reject(new Error('base indisponible'));
+  const runTool = fakeRunner([() => [limitEvent('five_hour', 'allowed', 5), { kind: 'final', text: 'Ok' }]], []);
+  await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.status, 'done');
 });

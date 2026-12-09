@@ -1,8 +1,14 @@
+import type { QuotaStatus } from '@ia-master/core';
+
 /** Ce que le moteur retient de la sortie d'un outil officiel, quel qu'il soit. */
 export type ToolEvent =
   | { kind: 'session'; id: string }
   | { kind: 'delta'; text: string }
-  | { kind: 'final'; text: string; error?: string; usage?: Usage };
+  | { kind: 'final'; text: string; error?: string; usage?: Usage }
+  | { kind: 'limit'; window: string; status: LimitStatus | null; usedPct: number | null; resetsAt: string | null };
+
+/** État d'une limite d'abonnement vu par l'outil : sous le seuil, proche de la limite, atteinte. */
+export type LimitStatus = QuotaStatus;
 
 export type Usage = {
   input_tokens?: number;
@@ -17,6 +23,25 @@ export function num(v: unknown): number | undefined {
 
 export function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+/**
+ * Remise à zéro d'une limite, en date ISO. Claude Code donne un instant UNIX : en secondes
+ * (1,7 milliard) ou en millisecondes (1,7 millier de milliards) ; au-delà de 1e11, ce sont des millisecondes.
+ */
+export function limitResetsAt(v: unknown): string | null {
+  let n = num(v);
+  if (n === undefined && typeof v === 'string' && v.trim() !== '') {
+    n = Number(v);
+    if (!Number.isFinite(n)) {
+      const t = Date.parse(v);
+      return Number.isFinite(t) ? new Date(t).toISOString() : null;
+    }
+  }
+  if (n === undefined || n <= 0) return null;
+  const ms = n >= 1e11 ? n : n * 1000;
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 export function parseJsonLine(line: string): Record<string, unknown> | null {

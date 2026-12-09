@@ -48,6 +48,14 @@ Deno.test('Claude : message par l’entrée standard, compte séparé, jamais de
   assertEquals(events.filter((e) => e.kind === 'delta').map((e) => e.kind === 'delta' && e.text).join(''), 'Bonjour !');
   const final = events.find((e) => e.kind === 'final');
   assertEquals(final?.kind === 'final' && final.text, 'Bonjour !');
+  // La limite d'abonnement lue dans la sortie de l'outil arrive comme un évènement « limit ».
+  assertEquals(events.find((e) => e.kind === 'limit'), {
+    kind: 'limit',
+    window: 'five_hour',
+    status: 'allowed',
+    usedPct: 30,
+    resetsAt: '2026-12-09T11:00:00.000Z',
+  });
   // Le fichier de contexte temporaire est supprimé.
   assertEquals([...Deno.readDirSync(`${home}/espace`)].filter((f) => f.name.startsWith('.ia-master')).length, 0);
 });

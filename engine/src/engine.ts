@@ -12,7 +12,7 @@ const REDETECT_MS = 10 * 60_000;
 /** Réponses en parallèle (1 sur les petites machines : réglé par le lanceur du serveur). */
 const MAX_PARALLEL = Math.max(1, Number(Deno.env.get('IA_MASTER_PARALLELE') ?? '2') || 2);
 
-export function supabaseStore(db: Db): JobStore {
+export function supabaseStore(db: Db, engineId: string): JobStore {
   return {
     async loadChat(chatId) {
       const { data, error } = await db
@@ -42,6 +42,16 @@ export function supabaseStore(db: Db): JobStore {
       const { data } = await db.from('chats').select('sessions').eq('id', chatId).single();
       const sessions = { ...((data?.sessions as Record<string, string>) ?? {}), [profileId]: session };
       await db.from('chats').update({ sessions }).eq('id', chatId);
+    },
+    async saveQuota(q) {
+      // Une ligne par compte et par fenêtre : la mesure la plus récente remplace la précédente.
+      const { error } = await db
+        .from('quota_readings')
+        .upsert(
+          { ...q, engine_id: engineId, source: 'officiel', measured_at: new Date().toISOString() },
+          { onConflict: 'owner_id,profile_id,window' },
+        );
+      if (error) throw new Error(`Quota non enregistré : ${error.message}`);
     },
     async downloadAttachment(path) {
       const { data, error } = await db.storage.from(ATTACHMENTS_BUCKET).download(path);
@@ -92,7 +102,7 @@ export function startEngine(o: {
   let stopped = false;
   let claiming = false;
 
-  const store = supabaseStore(db);
+  const store = supabaseStore(db, engineId);
 
   const claimLoop = async () => {
     if (claiming || stopped) return;
