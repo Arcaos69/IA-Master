@@ -5,7 +5,10 @@
 // le relit, pour parler à GitHub à la place d'Antoine. Ni l'app ni le moteur ne le reçoivent jamais :
 //   - start / poll / status / disconnect : connexion ;
 //   - repos / activity / ci : lecture des dépôts (jamais d'écriture sur GitHub) ;
-//   - archive : adresse TEMPORAIRE (5 minutes, un seul dépôt) d'une copie du code, pour le moteur.
+//   - archive : adresse TEMPORAIRE (5 minutes, un seul dépôt) d'une copie du code, pour le moteur ;
+//   - push_token / pr / merge / close_pr : le travail des chantiers (Master). push_token remet le jeton au moteur, pour un seul
+//     `git push` de la branche d'un chantier en cours ; pr ouvre la PR ; merge la fusionne après les vérifications
+//     (PR ouverte, sans conflit, tests réussis, « Fusion automatique » activée) faites ICI, jamais sur la foi du Master.
 // La logique pure (lecture des réponses de GitHub, résumé de la CI) est dans packages/core.
 import {
   buildActivity,
@@ -13,6 +16,7 @@ import {
   checkRunFromApi,
   type CiSummary,
   type Database,
+  decideMerge,
   GITHUB_API_VERSION,
   GITHUB_CLIENT_ID,
   GITHUB_CONNECTION_COLUMNS,
@@ -20,10 +24,14 @@ import {
   GITHUB_SCOPE,
   GITHUB_USER_AGENT,
   type GithubRepo,
+  isChantierBranch,
+  type MergeFacts,
   parseRepoFullName,
+  parseRepoUrl,
   repoFromApi,
   repoFullName,
   type RepoRef,
+  type RunState,
   sortByPush,
   summarizeChecks,
 } from '@ia-master/core';
@@ -566,6 +574,414 @@ async function archive(deps: GithubDeps, userId: string, ref: RepoRef): Promise<
 }
 
 // ---------------------------------------------------------------------------
+// Chantiers : push_token, pr, merge
+// ---------------------------------------------------------------------------
+//
+// Limite à connaître : le moteur est connecté avec la session d'Antoine, la même que l'app. Rien ne permet donc de
+// « réserver » ces actions au moteur par un secret : ce qui les encadre, c'est l'état du chantier (en cours, rapporté),
+// le dépôt du projet, la branche `ia-master/…` du chantier, et le fait que le jeton ne sort jamais d'ici ailleurs que
+// dans la réponse de push_token (jamais dans un cache, ni dans un journal).
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_PR_TITLE = 200;
+const MAX_PR_BODY = 20_000;
+/** Refus qui ne se règlent pas par une correction du Master : seul Antoine peut agir, on le lui montre. */
+const NEEDS_ANTOINE = new Set(['auto_merge_off', 'not_mergeable', 'draft', 'not_open', 'wrong_branch']);
+
+type Chantier = {
+  id: string;
+  title: string;
+  run_state: string;
+  branch: string;
+  pr_number: number | null;
+  repo: RepoRef;
+  autoMerge: boolean;
+};
+
+const asObject = (v: unknown): Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+
+/** Le chantier d'Antoine (jamais celui d'un autre) avec le dépôt de son projet et sa branche. */
+async function loadChantier(deps: GithubDeps, userId: string, body: unknown): Promise<Chantier> {
+  const id = (body as { task_id?: unknown } | null)?.task_id;
+  if (typeof id !== 'string' || !UUID_RE.test(id)) {
+    throw new GhError(400, 'invalid_chantier', 'Chantier inconnu : il faut son identifiant.');
+  }
+  const found = await deps.db
+    .from('tasks')
+    .select('id, project_id, title, run_state, branch, pr_number')
+    .eq('id', id)
+    .eq('owner_id', userId)
+    .limit(1);
+  fail(found.error);
+  const task = found.data?.[0];
+  if (!task) throw new GhError(404, 'unknown_chantier', 'Chantier introuvable.');
+  const projects = await deps.db
+    .from('projects')
+    .select('repo_url, auto_merge')
+    .eq('id', task.project_id)
+    .eq('owner_id', userId)
+    .limit(1);
+  fail(projects.error);
+  const project = projects.data?.[0];
+  const repo = parseRepoUrl(project?.repo_url);
+  if (!project || !repo) {
+    throw new GhError(409, 'no_repo', 'Ce projet n’a pas de dépôt GitHub : relie-le dans le projet.');
+  }
+  if (!isChantierBranch(task.branch)) {
+    throw new GhError(409, 'no_branch', 'Ce chantier n’a pas de branche « ia-master/… » : rien à envoyer sur GitHub.');
+  }
+  return {
+    id: task.id,
+    title: task.title,
+    run_state: task.run_state,
+    branch: task.branch,
+    pr_number: task.pr_number,
+    repo,
+    autoMerge: project.auto_merge,
+  };
+}
+
+const prUrl = (repo: RepoRef, n: number) => `https://github.com/${repo.owner}/${repo.name}/pull/${n}`;
+
+/** Appel d'écriture : seuls les échecs qui concernent tout le monde (connexion, limite, panne) sont des erreurs ici. */
+async function apiWrite(
+  deps: GithubDeps,
+  token: string,
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const res = await send(deps, `${API}${path}`, {
+    method,
+    headers: { ...apiHeaders(token), 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = asObject(await res.json().catch(() => null));
+  if (res.status === 401) {
+    throw new GhError(401, 'reconnect', 'GitHub a refusé la connexion : reconnecte GitHub dans Réglages.');
+  }
+  if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
+    throw new GhError(429, 'rate_limited', 'GitHub limite le nombre de demandes. Réessaie dans quelques minutes.');
+  }
+  if (res.status >= 500) {
+    throw new GhError(502, 'github_error', `GitHub a répondu une erreur (${res.status}). Réessaie plus tard.`);
+  }
+  return { status: res.status, json };
+}
+
+/**
+ * Le jeton, pour UN `git push` de la branche d'un chantier en cours. Il part dans la réponse (et nulle part ailleurs :
+ * ni cache, ni journal) ; le moteur le passe à git le temps de la commande, sans jamais l'écrire sur le disque.
+ */
+async function pushToken(deps: GithubDeps, userId: string, body: unknown): Promise<GithubResponse> {
+  const chantier = await loadChantier(deps, userId, body);
+  if (chantier.run_state !== 'running') {
+    throw new GhError(409, 'not_running', 'Ce chantier n’est pas en cours : aucun jeton à donner.');
+  }
+  const connection = await readConnection(deps, userId);
+  if (!connection) throw notConnected();
+  if (!connection.scopes.includes('repo')) {
+    throw new GhError(
+      403,
+      'no_repo_scope',
+      'La connexion GitHub n’a pas le droit « repo » : reconnecte GitHub dans Réglages pour que les chantiers puissent pousser.',
+    );
+  }
+  const token = await accessToken(deps, userId);
+  const info = asObject(await apiJson(deps, token, repoPath(chantier.repo)));
+  const defaultBranch = str(info.default_branch, 100);
+  if (!defaultBranch) throw new GhError(404, 'empty_repo', 'Ce dépôt est vide : il n’y a pas encore de code à modifier.');
+  if (asObject(info.permissions).push === false) {
+    throw new GhError(403, 'no_push_right', 'Ta connexion GitHub n’a pas le droit d’écrire dans ce dépôt.');
+  }
+  return {
+    status: 200,
+    body: {
+      token,
+      repo: repoFullName(chantier.repo),
+      default_branch: defaultBranch,
+      branch: chantier.branch,
+    },
+  };
+}
+
+type Pull = { number: number; state: string; merged: boolean; draft: boolean; headRef: string; headSha: string };
+
+function pullFrom(raw: unknown, repo: RepoRef): Pull | null {
+  const r = asObject(raw);
+  const number = typeof r.number === 'number' && Number.isInteger(r.number) && r.number > 0 ? r.number : 0;
+  if (!number) return null;
+  const head = asObject(r.head);
+  const headRepo = str(asObject(head.repo).full_name, 200).toLowerCase();
+  return {
+    number,
+    state: str(r.state, 20),
+    merged: r.merged === true || (typeof r.merged_at === 'string' && r.merged_at !== ''),
+    draft: r.draft === true,
+    // Une PR venue d'un autre dépôt (fork) ne peut pas être celle du chantier.
+    headRef: headRepo === repoFullName(repo).toLowerCase() ? str(head.ref, 200) : '',
+    headSha: str(head.sha, 64),
+  };
+}
+
+async function savePr(deps: GithubDeps, userId: string, chantier: Chantier, number: number): Promise<void> {
+  const { error } = await deps.db
+    .from('tasks')
+    .update({ pr_url: prUrl(chantier.repo, number), pr_number: number })
+    .eq('id', chantier.id)
+    .eq('owner_id', userId);
+  fail(error);
+}
+
+/** Ouvre la PR de la branche du chantier (ou retrouve celle qui existe déjà : une correction repousse sur la même). */
+async function openPr(deps: GithubDeps, userId: string, body: unknown): Promise<GithubResponse> {
+  const chantier = await loadChantier(deps, userId, body);
+  if (chantier.run_state !== 'running') {
+    throw new GhError(409, 'not_running', 'Ce chantier n’est pas en cours : pas de PR à ouvrir maintenant.');
+  }
+  const title = str((body as { title?: unknown }).title, MAX_PR_TITLE).replace(/\s+/g, ' ').trim();
+  const text = str((body as { body?: unknown }).body, MAX_PR_BODY);
+  if (!title) throw new GhError(400, 'invalid_pr', 'Il faut un titre pour la PR.');
+
+  const token = await accessToken(deps, userId);
+  const path = repoPath(chantier.repo);
+  const existing = async (): Promise<Pull | null> => {
+    const list = await apiJson(
+      deps,
+      token,
+      `${path}/pulls?state=open&head=${encodeURIComponent(`${chantier.repo.owner}:${chantier.branch}`)}&per_page=5`,
+    );
+    for (const raw of Array.isArray(list) ? list : []) {
+      const pull = pullFrom(raw, chantier.repo);
+      if (pull && pull.headRef === chantier.branch) return pull;
+    }
+    return null;
+  };
+  const done = async (pull: Pull, created: boolean): Promise<GithubResponse> => {
+    await savePr(deps, userId, chantier, pull.number);
+    return {
+      status: 200,
+      body: { pr_number: pull.number, pr_url: prUrl(chantier.repo, pull.number), created },
+    };
+  };
+
+  const open = await existing();
+  if (open) return done(open, false);
+
+  const info = asObject(await apiJson(deps, token, path));
+  const base = str(info.default_branch, 100);
+  if (!base) throw new GhError(404, 'empty_repo', 'Ce dépôt est vide : il n’y a pas encore de code à modifier.');
+  const created = await apiWrite(deps, token, 'POST', `${path}/pulls`, {
+    title,
+    head: chantier.branch,
+    base,
+    body: text,
+  });
+  if (created.status === 201) {
+    const pull = pullFrom(created.json, chantier.repo);
+    if (pull) return done(pull, true);
+    throw new GhError(502, 'github_error', 'GitHub n’a pas confirmé la PR. Réessaie plus tard.');
+  }
+  if (created.status === 422) {
+    // Une PR vient d'être ouverte entre-temps, ou rien à proposer, ou la branche n'est pas arrivée sur GitHub.
+    const again = await existing();
+    if (again) return done(again, false);
+    const detail = JSON.stringify(created.json);
+    if (/No commits between/i.test(detail)) {
+      throw new GhError(409, 'no_changes', 'La branche du chantier n’a aucun changement par rapport à la branche par défaut.');
+    }
+    throw new GhError(409, 'no_branch', 'GitHub ne trouve pas la branche du chantier : le push n’a pas abouti.');
+  }
+  if (created.status === 403 || created.status === 404) {
+    throw new GhError(403, 'forbidden', 'GitHub refuse d’ouvrir la PR (droits manquants sur ce dépôt).');
+  }
+  throw new GhError(502, 'github_error', `GitHub a répondu une erreur (${created.status}). Réessaie plus tard.`);
+}
+
+/** Tous les check-runs du dernier commit de la PR ; une lecture partielle ou en échec n'est jamais « aucun test ». */
+async function readAllChecks(deps: GithubDeps, token: string, repo: RepoRef, sha: string): Promise<CheckRun[]> {
+  if (!/^[0-9a-f]{7,64}$/.test(sha)) throw new GhError(502, 'github_error', 'GitHub n’a pas donné le dernier commit de la PR.');
+  const raw = asObject(await apiJson(deps, token, `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100`));
+  const list = Array.isArray(raw.check_runs) ? raw.check_runs : [];
+  const total = typeof raw.total_count === 'number' ? raw.total_count : list.length;
+  if (total > list.length) {
+    throw new GhError(
+      409,
+      'too_many_checks',
+      `Ce commit a plus de ${list.length} tests : je ne les relis pas tous. Antoine doit fusionner lui-même.`,
+    );
+  }
+  return list.map(checkRunFromApi).filter((c): c is CheckRun => c !== null);
+}
+
+type MergeOutcome = {
+  merged: boolean;
+  code?: string;
+  message: string;
+  retry?: boolean;
+  already?: boolean;
+};
+
+/**
+ * Fusionne la PR du chantier (squash) si TOUTES les règles de decideMerge sont réunies. Le Master peut demander, il ne
+ * décide pas : tout est relu sur GitHub ici. Le chantier passe à « fusionné » ; un refus qui n'attend qu'Antoine laisse
+ * un motif visible (« À relire »), les autres reviennent au Master avec leur raison.
+ */
+async function mergePr(deps: GithubDeps, userId: string, body: unknown): Promise<GithubResponse> {
+  const by = (body as { by?: unknown } | null)?.by;
+  if (by !== 'master' && by !== 'user') {
+    throw new GhError(400, 'invalid_by', 'Il faut dire qui demande la fusion (« master » ou « user »).');
+  }
+  const chantier = await loadChantier(deps, userId, body);
+  if (chantier.run_state !== 'reported' && chantier.run_state !== 'merging') {
+    throw new GhError(409, 'not_reported', 'Ce chantier n’a pas de rapport à valider : rien à fusionner pour l’instant.');
+  }
+  if (!chantier.pr_number) throw new GhError(409, 'no_pr', 'Ce chantier n’a pas de PR.');
+
+  const token = await accessToken(deps, userId);
+  const path = repoPath(chantier.repo);
+  let raw: unknown;
+  try {
+    raw = await apiJson(deps, token, `${path}/pulls/${chantier.pr_number}`);
+  } catch (e) {
+    if (e instanceof GhError && e.code === 'not_found') {
+      throw new GhError(404, 'pr_not_found', 'GitHub ne trouve plus cette PR.');
+    }
+    throw e;
+  }
+  const pull = pullFrom(raw, chantier.repo);
+  if (!pull) throw new GhError(502, 'github_error', 'Réponse illisible de GitHub. Réessaie plus tard.');
+  const details = asObject(raw);
+  const checks = pull.state === 'open' && !pull.merged ? await readAllChecks(deps, token, chantier.repo, pull.headSha) : [];
+  const facts: MergeFacts = {
+    by,
+    autoMerge: chantier.autoMerge,
+    expectedBranch: chantier.branch,
+    pull: {
+      state: pull.state,
+      merged: pull.merged,
+      draft: pull.draft,
+      mergeable: typeof details.mergeable === 'boolean' ? details.mergeable : null,
+      mergeableState: str(details.mergeable_state, 30),
+      headRef: pull.headRef,
+    },
+    checks,
+  };
+  const decision = decideMerge(facts);
+
+  const setState = async (run_state: 'reported' | 'merged', attention: string, from: RunState[]): Promise<boolean> => {
+    const res = await deps.db
+      .from('tasks')
+      .update({ run_state, attention })
+      .eq('id', chantier.id)
+      .eq('owner_id', userId)
+      .in('run_state', from)
+      .select('id');
+    fail(res.error);
+    return (res.data?.length ?? 0) > 0;
+  };
+  const reply = (o: MergeOutcome): GithubResponse => ({ status: 200, body: { ...o } });
+
+  if (!decision.ok) {
+    if (decision.code === 'already_merged') {
+      // Fusionnée à la main sur GitHub : le chantier en prend acte.
+      await setState('merged', '', ['reported', 'merging']);
+      return reply({ merged: true, already: true, message: 'La PR était déjà fusionnée.' });
+    }
+    if (decision.retry) return reply({ merged: false, code: decision.code, message: decision.message, retry: true });
+    // Pas de reprise possible : on rend la main (merging → reported) avec, si seul Antoine peut agir, le motif.
+    await setState('reported', NEEDS_ANTOINE.has(decision.code) ? decision.message : '', ['reported', 'merging']);
+    return reply({ merged: false, code: decision.code, message: decision.message, retry: false });
+  }
+
+  // Un seul fusionneur à la fois : reported → merging (sinon un autre s'en occupe déjà).
+  let claimed = false;
+  if (chantier.run_state === 'reported') {
+    const res = await deps.db
+      .from('tasks')
+      .update({ run_state: 'merging' })
+      .eq('id', chantier.id)
+      .eq('owner_id', userId)
+      .eq('run_state', 'reported')
+      .select('id');
+    fail(res.error);
+    if (!res.data?.length) throw new GhError(409, 'busy', 'Une fusion de ce chantier est déjà en cours.');
+    claimed = true;
+  }
+  try {
+    // « sha » : GitHub refuse si un nouveau commit est arrivé depuis la lecture des tests.
+    const merge = await apiWrite(deps, token, 'PUT', `${path}/pulls/${chantier.pr_number}/merge`, {
+      merge_method: 'squash',
+      sha: pull.headSha,
+    });
+    if (merge.status === 200) {
+      await setState('merged', '', ['merging', 'reported']);
+      // Ménage : la branche du chantier ne sert plus (jamais une autre branche que « ia-master/… »).
+      await deleteBranch(deps, token, chantier);
+      return reply({ merged: true, message: `PR fusionnée (squash). ${decision.note}` });
+    }
+    if (merge.status === 409) {
+      if (claimed) await setState('reported', '', ['merging']);
+      return reply({
+        merged: false,
+        code: 'head_changed',
+        retry: true,
+        message: 'Un nouveau commit est arrivé sur la PR pendant la vérification : les tests sont à relire.',
+      });
+    }
+    await setState('reported', 'GitHub a refusé la fusion (règles de la branche ou droits).', ['merging', 'reported']);
+    return reply({
+      merged: false,
+      code: 'not_mergeable',
+      retry: false,
+      message: 'GitHub a refusé la fusion (règles de la branche, relecture obligatoire ou droits manquants).',
+    });
+  } catch (e) {
+    // Panne réseau, limite… : si c'est nous qui avions pris la main, on la rend.
+    if (claimed) await setState('reported', '', ['merging']).catch(() => false);
+    throw e;
+  }
+}
+
+/** Supprime la branche du chantier sur GitHub (jamais une autre : le nom vient de la base et suit « ia-master/… »). */
+async function deleteBranch(deps: GithubDeps, token: string, chantier: Chantier): Promise<boolean> {
+  const path = chantier.branch.split('/').map(encodeURIComponent).join('/');
+  const res = await apiWrite(deps, token, 'DELETE', `${repoPath(chantier.repo)}/git/refs/heads/${path}`).catch(() => null);
+  return res?.status === 204;
+}
+
+/**
+ * Ferme la PR d'un chantier abandonné et supprime sa branche. Sans PR (le push a échoué avant), seule la branche est
+ * retirée, si elle existe. Une PR déjà fusionnée n'est jamais touchée.
+ */
+async function closePr(deps: GithubDeps, userId: string, body: unknown): Promise<GithubResponse> {
+  const chantier = await loadChantier(deps, userId, body);
+  if (['merged', 'merging', 'closed'].includes(chantier.run_state)) {
+    throw new GhError(409, 'not_closable', 'Ce chantier est déjà fusionné ou en cours de fusion : je ne ferme pas sa PR.');
+  }
+  const token = await accessToken(deps, userId);
+  let closed = false;
+  if (chantier.pr_number) {
+    const path = `${repoPath(chantier.repo)}/pulls/${chantier.pr_number}`;
+    const pull = pullFrom(await apiJson(deps, token, path), chantier.repo);
+    if (!pull) throw new GhError(502, 'github_error', 'Réponse illisible de GitHub. Réessaie plus tard.');
+    if (pull.merged) throw new GhError(409, 'already_merged', 'La PR de ce chantier est déjà fusionnée.');
+    // Une PR qui ne vient pas de la branche du chantier n'est pas la nôtre : on n'y touche pas.
+    if (pull.headRef !== chantier.branch) {
+      throw new GhError(409, 'wrong_branch', 'Cette PR ne vient pas de la branche du chantier : je ne la ferme pas.');
+    }
+    if (pull.state === 'open') {
+      const res = await apiWrite(deps, token, 'PATCH', path, { state: 'closed' });
+      if (res.status !== 200) throw new GhError(502, 'github_error', `GitHub a refusé de fermer la PR (${res.status}).`);
+      closed = true;
+    }
+  }
+  const branchDeleted = await deleteBranch(deps, token, chantier);
+  return { status: 200, body: { closed, branch_deleted: branchDeleted } };
+}
+
+// ---------------------------------------------------------------------------
 // Point d'entrée
 // ---------------------------------------------------------------------------
 
@@ -590,6 +1006,14 @@ export async function handleGithub(deps: GithubDeps, request: GithubRequest): Pr
         return await ci(deps, userId, body);
       case 'archive':
         return await archive(deps, userId, repoOf(body));
+      case 'push_token':
+        return await pushToken(deps, userId, body);
+      case 'pr':
+        return await openPr(deps, userId, body);
+      case 'merge':
+        return await mergePr(deps, userId, body);
+      case 'close_pr':
+        return await closePr(deps, userId, body);
       default:
         return { status: 400, body: { error: 'Action inconnue.', code: 'unknown_action' } };
     }

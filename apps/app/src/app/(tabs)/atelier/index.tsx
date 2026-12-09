@@ -4,7 +4,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
-import { QuotaStrip, ReviewList, WeekStrip } from '@/components/atelier-widgets';
+import { ChantierList, QuotaStrip, WeekStrip } from '@/components/atelier-widgets';
 import { CI_LOOK, CiPill } from '@/components/ci-pill';
 import { EngineStatusCard } from '@/components/engine-status';
 import { Screen } from '@/components/screen';
@@ -19,7 +19,7 @@ import { useProjectsCi } from '@/hooks/use-projects-ci';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useTheme } from '@/hooks/use-theme';
 import { chatHref, createChat, listChats } from '@/lib/chat';
-import { listActivityStamps, listProjects, listReviewTasks } from '@/lib/data';
+import { listActiveChantiers, listActivityStamps, listProjects, listReviewTasks } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
 
 /** Accueil : reprendre là où tu t'étais arrêté, voir tes projets en cours. */
@@ -29,6 +29,7 @@ export default function AtelierScreen() {
   const projects = useAsync(listProjects);
   const chats = useAsync(useCallback(() => listChats(), []));
   const review = useAsync(listReviewTasks);
+  const active = useAsync(listActiveChantiers);
   const activity = useAsync(listActivityStamps);
   const { targets } = useEngines();
   const quotas = useQuotas();
@@ -41,6 +42,7 @@ export default function AtelierScreen() {
       projects.reload();
       chats.reload();
       review.reload();
+      active.reload();
       activity.reload();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []),
@@ -108,9 +110,18 @@ export default function AtelierScreen() {
       {(review.data?.length ?? 0) > 0 && (
         <Animated.View entering={FadeInDown.delay(60).duration(350)} style={styles.section}>
           <ThemedText type="label" themeColor="textSecondary">
-            À relire · {review.data!.length}
+            À toi de jouer · {review.data!.length}
           </ThemedText>
-          <ReviewList tasks={review.data!} />
+          <ChantierList tasks={review.data!} mode="attention" />
+        </Animated.View>
+      )}
+
+      {(active.data?.length ?? 0) > 0 && (
+        <Animated.View entering={FadeInDown.delay(90).duration(350)} style={styles.section}>
+          <ThemedText type="label" themeColor="textSecondary">
+            Le Master travaille · {active.data!.length}
+          </ThemedText>
+          <ChantierList tasks={active.data!} mode="state" />
         </Animated.View>
       )}
 

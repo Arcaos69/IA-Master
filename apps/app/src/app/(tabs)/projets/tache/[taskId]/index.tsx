@@ -1,42 +1,78 @@
-import { LABELS, PILOT_ACTIONS, PILOT_MODEL, type Project, type Task, type TaskStatus } from '@ia-master/core';
-import { Link, Stack, useLocalSearchParams } from 'expo-router';
-import { useCallback, useState } from 'react';
+import {
+  autoMessageBody,
+  type Chat,
+  type ChantierAction,
+  chantierActions,
+  chantierTone,
+  isFinished,
+  PILOT_ACTIONS,
+  PILOT_MODEL,
+  type Project,
+  type Task,
+} from '@ia-master/core';
+import { Link, Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { ChatView } from '@/components/chat-view';
+import { Fold, StatePill, toneLook } from '@/components/chantier-parts';
+import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { Button } from '@/components/ui/button';
+import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
-import { openPilotChat } from '@/lib/chat';
-import { getProject, getTask, nextStatus, updateTaskStatus } from '@/lib/data';
+import { abandonChantier, finishChantier, mergeChantier, retryChantier, watchTasks } from '@/lib/chantiers';
+import { findTaskChat } from '@/lib/chat';
+import { deleteTask, getProject, getTask } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
+import { openUrl } from '@/lib/github';
 
-const QUICK_ACTIONS = [
+const isWeb = Platform.OS === 'web';
+
+const PILOT_QUICK_ACTIONS = [
   { label: 'Écrire le prompt pour Claude Code', send: PILOT_ACTIONS.writePrompt },
   { label: 'Relire le travail de Claude Code', prefill: PILOT_ACTIONS.reviewIntro },
 ];
 
-async function loadPart(taskId: string) {
+async function loadChantier(taskId: string) {
   const task = await getTask(taskId);
-  const [project, chat] = await Promise.all([getProject(task.project_id), openPilotChat(taskId)]);
+  const [project, chat] = await Promise.all([getProject(task.project_id), findTaskChat(taskId)]);
   return { task, project, chat };
 }
 
-/** Une partie = sa conversation de pilotage avec Claude Opus (effort élevé). */
-export default function PartieScreen() {
+/** Un chantier du Master : son état, son prompt, ses rapports, sa PR et la conversation de Claude Code (en lecture). */
+export default function ChantierScreen() {
   const { taskId } = useLocalSearchParams<{ taskId: string }>();
-  const part = useAsync(useCallback(() => loadPart(taskId), [taskId]));
+  const page = useAsync(useCallback(() => loadChantier(taskId), [taskId]));
+  const reload = page.reload;
 
-  if (part.error) {
+  useFocusEffect(
+    useCallback(() => {
+      reload();
+    }, [reload]),
+  );
+
+  // L'état avance tout seul (file, travail, rapport, fusion) : temps réel, avec une relecture de secours.
+  useEffect(() => {
+    const stop = watchTasks({ taskId }, reload);
+    const timer = setInterval(reload, 20_000);
+    return () => {
+      stop();
+      clearInterval(timer);
+    };
+  }, [taskId, reload]);
+
+  if (page.error && !page.data) {
     return (
       <ThemedView style={styles.center}>
-        <ThemedText style={styles.error}>{part.error}</ThemedText>
+        <ThemedText style={styles.error}>{page.error}</ThemedText>
       </ThemedView>
     );
   }
-  if (!part.data) {
+  if (!page.data) {
     return (
       <ThemedView style={styles.center}>
         <ActivityIndicator color={Accent.primary} />
@@ -44,40 +80,50 @@ export default function PartieScreen() {
     );
   }
 
-  const { task, project, chat } = part.data;
+  const { task, project, chat } = page.data;
+  const header = <ChantierHeader task={task} project={project} chat={chat} onChanged={reload} />;
+
+  // Pas encore de conversation : la session de Claude Code naît au lancement du chantier.
+  if (!chat) {
+    return (
+      <Screen>
+        <Stack.Screen options={{ title: task.title }} />
+        {header}
+      </Screen>
+    );
+  }
+
+  // Ancienne conversation de pilotage d'une partie : on peut la continuer ; la session de Claude Code se lit seulement.
+  const pilot = chat.kind === 'pilot';
   return (
     <>
       <Stack.Screen options={{ title: task.title }} />
       <ChatView
         chatId={chat.id}
-        pilot={{ model: PILOT_MODEL, effortLabel: 'Réflexion élevée' }}
-        quickActions={QUICK_ACTIONS}
-        header={<PartHeader task={task} project={project} onChanged={part.reload} />}
+        header={header}
+        stickToEnd={false}
+        {...(pilot
+          ? { pilot: { model: PILOT_MODEL, effortLabel: 'Réflexion élevée' }, quickActions: PILOT_QUICK_ACTIONS }
+          : {
+              readOnly: 'Lecture seule : c’est le Master qui parle à Claude Code. Pour changer la consigne, écris au Master.',
+              userLabel: 'Consigne du Master',
+              emptyText: 'Claude Code n’a encore rien écrit : sa conversation apparaît ici dès que le chantier démarre.',
+            })}
       />
     </>
   );
 }
 
-function PartHeader({ task, project, onChanged }: { task: Task; project: Project; onChanged: () => void }) {
+function ChantierHeader({ task, project, chat, onChanged }: { task: Task; project: Project; chat: Chat | null; onChanged: () => void }) {
   const theme = useTheme();
   const color = projectColor(project.color);
-  const [moving, setMoving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const forward: TaskStatus | null = task.status === 'done' ? null : nextStatus(task.status);
-
-  async function move(status: TaskStatus) {
-    setMoving(true);
-    setError(null);
-    try {
-      await updateTaskStatus(task.id, status);
-      onChanged();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setMoving(false);
-    }
-  }
-
+  const tone = chantierTone(task);
+  const legacy = !task.branch && !task.prompt.trim();
+  const sub = legacy
+    ? 'Ancienne partie (avant le Master)'
+    : task.attempt > 0
+      ? `Chantier du Master · passage ${task.attempt} de Claude Code`
+      : 'Chantier du Master · pas encore lancé';
   return (
     <View style={styles.header}>
       <Link href={`/projets/${project.id}`}>
@@ -86,59 +132,152 @@ function PartHeader({ task, project, onChanged }: { task: Task; project: Project
       <View style={styles.titleRow}>
         <View style={[styles.swatch, { backgroundColor: color }]} />
         <View style={styles.flex}>
-          {Platform.OS === 'web' && <ThemedText type="subtitle">{task.title}</ThemedText>}
+          {isWeb && <ThemedText type="subtitle">{task.title}</ThemedText>}
           <ThemedText type="small" themeColor="textSecondary">
-            Pilotage avec Claude Opus · {LABELS.taskKind[task.kind]}
+            {sub}
           </ThemedText>
         </View>
       </View>
-      <View style={styles.statusRow}>
-        <View style={[styles.status, { borderColor: color }]}>
-          <ThemedText type="label">{LABELS.taskStatus[task.status]}</ThemedText>
-        </View>
-        {forward && (
-          <Pressable
-            role="button"
-            aria-label={`Passer la partie dans ${LABELS.taskStatus[forward]}`}
-            disabled={moving}
-            onPress={() => move(forward)}
-            style={({ pressed }) => [styles.move, { borderColor: theme.border }, pressed && styles.pressed]}>
-            <ThemedText type="label" style={{ color: theme.accentText }}>
-              {forward === 'done' ? 'Marquer fini ✓' : `${LABELS.taskStatus[forward]} →`}
+      <View style={styles.facts}>
+        <StatePill task={task} />
+        {task.pr_url ? (
+          <Pressable role="link" aria-label="Ouvrir la PR sur GitHub" hitSlop={6} onPress={() => openUrl(task.pr_url)} style={({ pressed }) => pressed && styles.pressed}>
+            <ThemedText type="small" style={{ color: theme.accentText }}>
+              PR{task.pr_number ? ` n° ${task.pr_number}` : ''} sur GitHub →
             </ThemedText>
           </Pressable>
-        )}
-        <View style={styles.flex} />
-        <Link href={`/projets/tache/${task.id}/outils`}>
-          <ThemedText type="small" themeColor="textSecondary">
-            Autres façons de travailler
+        ) : null}
+        {task.branch ? (
+          <ThemedText type="code" themeColor="textSecondary" selectable>
+            {task.branch}
           </ThemedText>
-        </Link>
+        ) : null}
       </View>
-      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-      <ThemedText type="small" themeColor="textSecondary">
-        Opus connaît le projet et cette partie. Demande-lui le prompt à coller dans Claude Code, puis colle ici le
-        rapport de Claude Code pour qu’il le relise.
+      {task.attention.trim() ? (
+        <View role="alert" style={[styles.attention, { borderColor: toneLook(tone).color, backgroundColor: theme.backgroundElement }]}>
+          <ThemedText type="label" style={{ color: tone === 'failed' ? Accent.danger : theme.accentText }}>
+            {tone === 'failed' ? 'En échec' : 'À toi de jouer'}
+          </ThemedText>
+          <ThemedText type="small" selectable>
+            {task.attention}
+          </ThemedText>
+        </View>
+      ) : null}
+      <ChantierActions task={task} projectId={project.id} onChanged={onChanged} />
+      {legacy ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          Cette partie date d’avant le Master : elle n’est pas lancée automatiquement. Demande au Master de la refaire en
+          chantier, ou termine-la.{' '}
+          {task.run_state === 'draft' && (
+            <Link href={`/projets/tache/${task.id}/outils`}>
+              <ThemedText type="linkPrimary">Autres façons de travailler</ThemedText>
+            </Link>
+          )}
+        </ThemedText>
+      ) : (
+        <>
+          <Fold title="Prompt donné à Claude Code" text={task.prompt} empty="Pas de prompt." />
+          <Fold title="Dernier rapport" text={autoMessageBody(task.last_report)} empty="Pas encore de rapport : Claude Code travaille ou attend sa place." />
+        </>
+      )}
+      <ThemedText type="label" themeColor="textSecondary">
+        {!chat ? 'Conversation' : chat.kind === 'pilot' ? 'Ancien pilotage avec Claude Opus' : 'Conversation de Claude Code'}
       </ThemedText>
+      {!chat && (
+        <ThemedText type="small" themeColor="textSecondary">
+          {legacy
+            ? 'Cette partie n’a pas de conversation.'
+            : 'La conversation de Claude Code apparaît ici dès que le chantier démarre.'}
+        </ThemedText>
+      )}
+    </View>
+  );
+}
+
+const ACTION_LABELS: Record<ChantierAction, string> = {
+  merge: 'Fusionner la PR',
+  abandon: 'Abandonner',
+  retry: 'Relancer',
+  finish: 'Marquer terminé',
+};
+
+/** Ce qu'Antoine peut faire à la main : la base et la fonction GitHub vérifient tout, l'écran affiche leur réponse. */
+function ChantierActions({ task, projectId, onChanged }: { task: Task; projectId: string; onChanged: () => void }) {
+  const router = useRouter();
+  const actions = chantierActions(task);
+  const [busy, setBusy] = useState<ChantierAction | null>(null);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const canDelete = isFinished(task.run_state) || task.run_state === 'draft';
+
+  async function run(action: ChantierAction) {
+    setBusy(action);
+    setMessage(null);
+    try {
+      if (action === 'merge') {
+        const r = await mergeChantier(task);
+        setMessage({ error: !r.merged && !r.retry, text: r.merged ? (r.already ? 'La PR était déjà fusionnée.' : 'PR fusionnée ✓') : r.message });
+      } else if (action === 'abandon') {
+        const { warning } = await abandonChantier(task);
+        if (warning) setMessage({ error: false, text: warning });
+      } else if (action === 'retry') {
+        await retryChantier(task);
+      } else {
+        await finishChantier(task);
+      }
+      onChanged();
+    } catch (e) {
+      setMessage({ error: true, text: errorMessage(e) });
+      onChanged();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove() {
+    try {
+      await deleteTask(task.id);
+      router.replace(`/projets/${projectId}`);
+    } catch (e) {
+      setMessage({ error: true, text: errorMessage(e) });
+    }
+  }
+
+  if (actions.length === 0 && !canDelete) return null;
+  return (
+    <View style={styles.actions}>
+      <View style={styles.actionRow}>
+        {actions.includes('merge') && <Button label={ACTION_LABELS.merge} onPress={() => run('merge')} loading={busy === 'merge'} disabled={busy !== null} />}
+        {actions.includes('retry') && (
+          <Button label={ACTION_LABELS.retry} variant="outline" onPress={() => run('retry')} loading={busy === 'retry'} disabled={busy !== null} />
+        )}
+        {actions.includes('finish') && (
+          <Button label={ACTION_LABELS.finish} variant="outline" onPress={() => run('finish')} loading={busy === 'finish'} disabled={busy !== null} />
+        )}
+        {actions.includes('abandon') && (
+          <ConfirmDelete label={ACTION_LABELS.abandon} aria-label="Abandonner ce chantier" onConfirm={() => run('abandon')} />
+        )}
+        {canDelete && <ConfirmDelete label="Supprimer le chantier" onConfirm={remove} />}
+      </View>
+      {actions.includes('merge') && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Le serveur relit tout sur GitHub avant de fusionner : PR ouverte, sans conflit, tous les tests réussis.
+        </ThemedText>
+      )}
+      {message && <ThemedText type="small" style={message.error ? styles.error : undefined}>{message.text}</ThemedText>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.four },
-  header: { gap: Spacing.two, paddingBottom: Spacing.two },
+  header: { gap: Spacing.three, paddingBottom: Spacing.two },
   titleRow: { flexDirection: 'row', gap: Spacing.three, alignItems: 'stretch' },
   swatch: { width: 8, borderRadius: Radius.small },
-  flex: { flex: 1 },
-  statusRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
-  status: { borderWidth: 1.5, borderRadius: Radius.small, paddingHorizontal: Spacing.two, minHeight: 32, justifyContent: 'center' },
-  move: {
-    minHeight: 36,
-    paddingHorizontal: Spacing.three,
-    borderWidth: 1,
-    borderRadius: Radius.small,
-    justifyContent: 'center',
-  },
+  flex: { flex: 1, gap: Spacing.half },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.three },
+  attention: { borderWidth: 1, borderLeftWidth: 4, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.one },
+  actions: { gap: Spacing.two },
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   pressed: { opacity: 0.7 },
   error: { color: Accent.danger },
 });

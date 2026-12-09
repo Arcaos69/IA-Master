@@ -72,6 +72,11 @@ export type RunOptions = {
   args: string[];
   env?: Record<string, string>;
   removeEnv?: string[];
+  /**
+   * Vrai : l'outil ne reçoit QUE `env` (rien de l'environnement du moteur : clés, trousseau, jetons éventuels).
+   * Utilisé pour git et pour les sessions de travail des chantiers.
+   */
+  cleanEnv?: boolean;
   cwd?: string;
   stdin?: string;
   signal?: AbortSignal;
@@ -81,8 +86,52 @@ export type RunOptions = {
 
 export type RunResult = { code: number; stdout: string; stderr: string; aborted: boolean; timedOut: boolean };
 
-function childEnv(env: Record<string, string> = {}, remove: string[] = []): Record<string, string> {
-  const out = { ...Deno.env.toObject(), ...env };
+/** Variables du moteur qu'un outil lancé en environnement propre peut quand même recevoir (rien de secret). */
+const PASSTHROUGH_ENV = [
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'SystemRoot',
+  'ComSpec',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'TZ',
+  // Réseau d'entreprise ou serveur derrière un proxy.
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+];
+
+/** Environnement minimal (voir `cleanEnv`) : le chemin des programmes, le dossier personnel, le réseau. */
+export function passthroughEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of PASSTHROUGH_ENV) {
+    const value = Deno.env.get(key);
+    if (value !== undefined) out[key] = value;
+  }
+  return { ...out, ...extra };
+}
+
+function childEnv(env: Record<string, string> = {}, remove: string[] = [], clean = false): Record<string, string> {
+  const out = { ...(clean ? {} : Deno.env.toObject()), ...env };
   for (const k of remove) {
     for (const key of Object.keys(out)) if (key.toUpperCase() === k.toUpperCase()) delete out[key];
   }
@@ -94,7 +143,7 @@ export async function runTool(o: RunOptions): Promise<RunResult> {
   const child = new Deno.Command(command, {
     args,
     cwd: o.cwd,
-    env: childEnv(o.env, o.removeEnv),
+    env: childEnv(o.env, o.removeEnv, o.cleanEnv),
     clearEnv: true,
     stdin: 'piped',
     stdout: 'piped',

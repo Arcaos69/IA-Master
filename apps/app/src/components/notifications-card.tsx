@@ -10,7 +10,7 @@ import { useAsync } from '@/hooks/use-async';
 import { errorMessage } from '@/lib/errors';
 import { deviceState, disablePush, enablePush, listPrefs, sendTestNotification, setPref } from '@/lib/push';
 
-/** « Notifications » : prévient Antoine sur cet appareil (réponse d'IA, partie à relire, panne, limite). */
+/** « Notifications » : prévient Antoine sur cet appareil (réponse d'IA, rapport de chantier, PR fusionnée, question du Master, panne, limite). */
 export function NotificationsCard() {
   return Platform.OS === 'web' ? <WebNotifications /> : <NativeNotifications />;
 }

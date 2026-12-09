@@ -1,0 +1,305 @@
+// Un passage de Claude Code sur un chantier : récupérer le code, installer le kit, lancer la session de travail, puis
+// committer, pousser la branche, ouvrir la PR et écrire le rapport. L'état du chantier (file, fusion…) est géré par
+// chantiers.ts ; ici, tout ce qui se passe entre « Claude Code démarre » et « le rapport est prêt ».
+//
+// Sécurité du jeton GitHub (voir git.ts) : il est demandé à la fonction « github » au dernier moment, passé à git le temps
+// d'une commande, puis oublié. La session Claude Code ne le voit jamais (environnement propre, aucun accès à git en réseau).
+import {
+  buildChantierReport,
+  buildWorkerContext,
+  CLAUDE_KIT_FILES,
+  type EngineProfile,
+  isChantierBranch,
+  type KitFile,
+  parseRepoUrl,
+  pickWorkerProfile,
+  type RepoRef,
+  shortId,
+  type Task,
+  truncateMiddle,
+  WORKER_CONTINUE_PROMPT,
+  WORKER_EFFORT,
+  WORKER_MODEL,
+} from '@ia-master/core';
+
+import type { ChantierStore } from './chantier-store.ts';
+import { join } from './config.ts';
+import type { GithubCall } from './depot.ts';
+import {
+  cloneForChantier,
+  commitAll,
+  commitsAhead,
+  currentBranch,
+  diffStat,
+  diffText,
+  fetchDefault,
+  findSecrets,
+  type GitRunner,
+  pushBranch,
+} from './git.ts';
+import { type JobStore, type MessagePatch, processJob, type ToolRunner } from './job.ts';
+import { redact, safeError } from './redact.ts';
+
+export type WorkerDeps = {
+  store: ChantierStore;
+  /** Accès aux messages de la session de travail (le même que celui des discussions). */
+  jobStore: JobStore;
+  engineId: string;
+  profiles: () => EngineProfile[];
+  runTool: ToolRunner;
+  github: GithubCall;
+  git: GitRunner;
+  /** Adresse du dépôt pour git (HTTPS sans identifiants ; un dépôt local dans les tests). */
+  remoteUrl: (repo: RepoRef) => string;
+  chantierDir: (taskId: string) => string;
+  /** Chantiers en cours par compte Claude (pour répartir la charge). */
+  busyProfiles: () => Record<string, number>;
+  /** Appelé dès que le compte Claude du chantier est choisi. */
+  onProfile?: (taskId: string, profileId: string) => void;
+  log: (message: string) => void;
+  flushEveryMs?: number;
+};
+
+export type WorkerOutcome =
+  | { kind: 'reported'; report: string; prNumber: number | null }
+  | { kind: 'failed'; message: string }
+  | { kind: 'cancelled' };
+
+const failed = (message: string): WorkerOutcome => ({ kind: 'failed', message });
+
+// ---------------------------------------------------------------------------
+// Kit et fichiers locaux
+// ---------------------------------------------------------------------------
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await Deno.stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Fichiers que le moteur ou Claude Code créent dans le clone et qui n'ont rien à faire dans la PR. */
+const ALWAYS_EXCLUDED = ['.claude/settings.local.json', '.ia-master-*'];
+
+/** Ajoute des chemins à .git/info/exclude (local au clone : jamais committé, jamais poussé). */
+export async function excludeLocally(codeDir: string, paths: readonly string[]): Promise<void> {
+  const file = join(codeDir, '.git', 'info', 'exclude');
+  await Deno.mkdir(join(codeDir, '.git', 'info'), { recursive: true });
+  const current = await Deno.readTextFile(file).catch(() => '');
+  const known = new Set(current.split('\n').map((l) => l.trim()));
+  const add = paths.filter((p) => !known.has(p));
+  if (add.length) await Deno.writeTextFile(file, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
+}
+
+/**
+ * Installe le kit Claude Code d'Antoine dans le clone : seulement les fichiers qui n'existent pas (ceux du projet
+ * gagnent toujours), et ceux qui sont créés ici restent hors de la PR. Renvoie les fichiers créés.
+ */
+export async function installKit(codeDir: string, files: readonly KitFile[] = CLAUDE_KIT_FILES): Promise<string[]> {
+  const created: string[] = [];
+  for (const file of files) {
+    const target = join(codeDir, ...file.path.split('/'));
+    if (await exists(target)) continue;
+    await Deno.mkdir(target.slice(0, Math.max(target.lastIndexOf('/'), target.lastIndexOf('\\'))), { recursive: true });
+    await Deno.writeTextFile(target, file.content);
+    created.push(file.path);
+  }
+  await excludeLocally(codeDir, created);
+  return created;
+}
+
+// ---------------------------------------------------------------------------
+// Session de travail (conversation « worker »)
+// ---------------------------------------------------------------------------
+
+/** La conversation du chantier : créée au premier lancement, avec le prompt du Master comme premier message. */
+export async function ensureWorkerChat(deps: WorkerDeps, task: Task, project: { name: string; repo_url: string }): Promise<string> {
+  if (task.worker_chat_id) return task.worker_chat_id;
+  const chatId = await deps.store.createWorkerChat({
+    project_id: task.project_id,
+    task_id: task.id,
+    title: `Chantier · ${task.title}`.slice(0, 200),
+    system_context: buildWorkerContext({ project, task }),
+    model: WORKER_MODEL,
+    effort: WORKER_EFFORT,
+    engine_id: deps.engineId,
+  });
+  await deps.store.addMessage(chatId, { role: 'user', content: task.prompt });
+  await deps.store.patchTask(task.id, { worker_chat_id: chatId });
+  return chatId;
+}
+
+function prBody(task: Task, summary: string): string {
+  return [
+    `Chantier IA Master [${shortId(task.id)}] : ${task.title}`,
+    '',
+    truncateMiddle(redact(summary.trim()), 6000) || '(pas de résumé)',
+    '',
+    '---',
+    'PR ouverte automatiquement par IA Master après le travail de Claude Code.',
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Un passage complet
+// ---------------------------------------------------------------------------
+
+export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSignal): Promise<WorkerOutcome> {
+  const { store, git, github } = deps;
+  const project = await store.project(task.project_id);
+  const repo = project ? parseRepoUrl(project.repo_url) : null;
+  if (!project || !repo) return failed('Ce projet n’a pas de dépôt GitHub : relie-le dans le projet, puis relance le chantier.');
+  if (!isChantierBranch(task.branch)) return failed('Ce chantier n’a pas de branche « ia-master/… » valide.');
+
+  const dir = deps.chantierDir(task.id);
+  const code = join(dir, 'code');
+
+  // 1. Le code : cloné au premier passage, remis à jour ensuite (le jeton ne sert que le temps de ces commandes).
+  let defaultBranch = '';
+  {
+    const credentials = await github({ action: 'push_token', task_id: task.id });
+    if (!credentials.ok) return failed(`GitHub : ${credentials.message}`);
+    const token = String(credentials.data.token ?? '');
+    defaultBranch = String(credentials.data.default_branch ?? '');
+    if (!token || !defaultBranch) return failed('GitHub n’a pas donné les accès nécessaires au chantier.');
+    try {
+      if (await exists(join(code, '.git'))) {
+        await fetchDefault(git, code, defaultBranch, token);
+        if ((await currentBranch(git, code)) !== task.branch) {
+          const r = await git(['checkout', task.branch], { cwd: code });
+          if (r.code !== 0) throw new Error('la branche du chantier est introuvable dans le dossier de travail');
+        }
+      } else {
+        await Deno.remove(code, { recursive: true }).catch(() => {});
+        await Deno.mkdir(dir, { recursive: true });
+        await cloneForChantier(git, { remote: deps.remoteUrl(repo), dir: code, defaultBranch, branch: task.branch, token, parent: dir });
+      }
+    } catch (e) {
+      return failed(`Le code du dépôt n’a pas pu être récupéré : ${safeError(e)}`);
+    }
+  }
+  if (signal.aborted) return { kind: 'cancelled' };
+
+  // 2. Le kit Claude Code d'Antoine (s'il est activé pour ce projet) et les fichiers qui ne partent jamais dans la PR.
+  try {
+    await excludeLocally(code, ALWAYS_EXCLUDED);
+    if (project.claude_kit) await installKit(code);
+  } catch (e) {
+    deps.log(`↳ Kit non installé : ${safeError(e, 160)}`);
+  }
+
+  // 3. La session de travail : le prompt est le dernier message d'Antoine (ou du Master) dans la conversation du chantier.
+  const chatId = await ensureWorkerChat(deps, task, project);
+  const last = await store.lastMessage(chatId);
+  if (!last || last.role !== 'user') await store.addMessage(chatId, { role: 'user', content: WORKER_CONTINUE_PROMPT });
+  const chat = await deps.jobStore.loadChat(chatId);
+  const profile = pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles());
+  if (!profile) return failed('Aucun compte Claude n’est prêt sur ce moteur : connecte un compte Claude dans le moteur.');
+  deps.onProfile?.(task.id, profile.id);
+  const job = await store.addMessage(chatId, {
+    role: 'assistant',
+    status: 'running',
+    profile_id: profile.id,
+    model: WORKER_MODEL,
+    engine_id: deps.engineId,
+  });
+
+  const seen: { status?: string; content: string; error?: string } = { content: '' };
+  const watched: JobStore = {
+    ...deps.jobStore,
+    updateMessage: (id: string, patch: MessagePatch) => {
+      if (id === job.id) {
+        if (patch.status) seen.status = patch.status;
+        if (patch.content !== undefined) seen.content = patch.content;
+        if ('error' in patch) seen.error = patch.error ?? undefined;
+      }
+      return deps.jobStore.updateMessage(id, patch);
+    },
+  };
+  await processJob(
+    job,
+    { store: watched, profiles: deps.profiles, runTool: deps.runTool, workspace: () => code, flushEveryMs: deps.flushEveryMs },
+    signal,
+  );
+  if (signal.aborted || seen.status === 'cancelled') return { kind: 'cancelled' };
+  if (seen.status !== 'done') return failed(`Claude Code s’est arrêté : ${redact(seen.error ?? 'raison inconnue')}`);
+  const summary = redact(seen.content);
+
+  // 4. Committer, vérifier, pousser, ouvrir la PR.
+  const problems: string[] = [];
+  let stat = '';
+  let diff = '';
+  let prNumber: number | null = null;
+  let prUrl = '';
+  try {
+    await commitAll(git, code, `${task.title}\n\nChantier IA Master ${shortId(task.id)}`);
+    const ahead = await commitsAhead(git, code, defaultBranch);
+    if (ahead === 0) {
+      problems.push('Claude Code n’a rien changé dans le dépôt : aucune branche poussée, aucune PR.');
+    } else {
+      stat = await diffStat(git, code, defaultBranch);
+      diff = await diffText(git, code, defaultBranch);
+      const secrets = findSecrets(diff);
+      if (secrets.length) {
+        problems.push(
+          `Le diff contient ${secrets.join(', ')} : rien n’a été poussé (IA Master ne pousse jamais de secret). ` +
+            'Demande à Claude Code de le retirer (corriger).',
+        );
+        diff = '';
+      } else {
+        diff = redact(diff);
+        const pushed = await pushAndOpenPr(deps, task, code, summary);
+        problems.push(...pushed.problems);
+        prNumber = pushed.number;
+        prUrl = pushed.url;
+      }
+    }
+  } catch (e) {
+    return failed(`Le travail est fait mais l’envoi sur GitHub a échoué : ${safeError(e)}`);
+  }
+
+  const report = buildChantierReport({
+    title: task.title,
+    id: task.id,
+    attempt: task.attempt,
+    summary,
+    diffStat: stat,
+    diff,
+    branch: task.branch,
+    pr: prNumber && prUrl ? { number: prNumber, url: prUrl } : null,
+    tests: null,
+    problems,
+  });
+  return { kind: 'reported', report, prNumber };
+}
+
+/** push_token (frais) → git push → action « pr ». Les échecs deviennent des « problèmes » du rapport. */
+async function pushAndOpenPr(
+  deps: WorkerDeps,
+  task: Task,
+  code: string,
+  summary: string,
+): Promise<{ problems: string[]; number: number | null; url: string }> {
+  const out = { problems: [] as string[], number: null as number | null, url: '' };
+  const credentials = await deps.github({ action: 'push_token', task_id: task.id });
+  if (!credentials.ok) {
+    out.problems.push(`Poussée impossible : ${credentials.message}`);
+    return out;
+  }
+  try {
+    await pushBranch(deps.git, code, task.branch, String(credentials.data.token ?? ''));
+  } catch (e) {
+    out.problems.push(`Poussée refusée : ${safeError(e)}`);
+    return out;
+  }
+  const pr = await deps.github({ action: 'pr', task_id: task.id, title: task.title, body: prBody(task, summary) });
+  if (!pr.ok) {
+    out.problems.push(`La branche est poussée mais la PR n’a pas pu être ouverte : ${pr.message}`);
+    return out;
+  }
+  out.number = Number(pr.data.pr_number) || null;
+  out.url = String(pr.data.pr_url ?? '');
+  return out;
+}

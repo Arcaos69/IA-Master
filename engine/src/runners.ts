@@ -1,11 +1,13 @@
 // Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity).
 import { claudeConfigDir, join } from './config.ts';
 import type { ToolRequest, ToolRunner } from './job.ts';
-import { resolveCommand, runTool } from './process.ts';
+import { passthroughEnv, resolveCommand, runTool } from './process.ts';
 import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
 import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
 
 const TIMEOUT_MS = 20 * 60 * 1000;
+/** Un chantier peut travailler longtemps (tests, plusieurs fichiers). */
+const WORKER_TIMEOUT_MS = 90 * 60 * 1000;
 
 const BASE_INSTRUCTIONS =
   'Tu discutes avec Antoine dans IA Master, son espace qui centralise ses projets et ses IA. ' +
@@ -32,21 +34,26 @@ async function runClaude(req: ToolRequest): Promise<{ error?: string }> {
   const tool = resolveCommand('claude');
   if (!tool) return { error: 'Claude Code n’est pas installé sur ton PC.' };
   Deno.mkdirSync(req.cwd, { recursive: true });
-  const promptFile = join(req.cwd, `.ia-master-contexte-${crypto.randomUUID()}.md`);
-  Deno.writeTextFileSync(promptFile, systemPrompt(req.systemContext));
+  const worker = req.mode === 'worker';
+  // Le contexte est écrit à côté du dossier de travail d'un chantier (jamais dans le clone : il serait committé).
+  const promptDir = worker ? join(req.cwd, '..') : req.cwd;
+  const promptFile = join(promptDir, `.ia-master-contexte-${crypto.randomUUID()}.md`);
+  Deno.writeTextFileSync(promptFile, worker ? req.systemContext ?? '' : systemPrompt(req.systemContext));
   try {
     const r = await runTool({
       tool,
-      args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile }),
-      env: claudeEnv(req.profile.id, req.effort),
+      args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile, mode: req.mode }),
+      // Un chantier ne reçoit RIEN de l'environnement du moteur (clés, trousseau, jetons éventuels du serveur).
+      env: worker ? passthroughEnv(claudeEnv(req.profile.id, req.effort)) : claudeEnv(req.profile.id, req.effort),
+      cleanEnv: worker,
       removeEnv: CLAUDE_ENV_TO_REMOVE,
       cwd: req.cwd,
       stdin: req.prompt,
       signal: req.signal,
-      timeoutMs: TIMEOUT_MS,
+      timeoutMs: worker ? WORKER_TIMEOUT_MS : TIMEOUT_MS,
       onLine: (line) => parseClaudeLine(line).forEach(req.onEvent),
     });
-    if (r.timedOut) return { error: 'Claude n’a pas fini en 20 minutes : réponse interrompue.' };
+    if (r.timedOut) return { error: worker ? 'Claude n’a pas fini en 90 minutes : travail interrompu.' : 'Claude n’a pas fini en 20 minutes : réponse interrompue.' };
     if (r.code !== 0 && !r.aborted) return { error: explainClaudeError(lastLines(r.stderr || r.stdout)) };
     return {};
   } finally {

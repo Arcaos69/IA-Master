@@ -59,6 +59,26 @@ Aucune clé dans le dépôt : `.env*` est ignoré, sauf `.env.example` qui ne co
 cd supabase/functions/mcp && deno test --allow-env --allow-read .
 ```
 
+## Le Master et les chantiers
+
+La page d'un projet s'ouvre sur la conversation « Master » : Claude Opus (réflexion élevée) qui s'occupe de tout le
+projet. Il discute avec Antoine, découpe le travail en **chantiers** (la table `tasks`), écrit le prompt de chacun et
+les lance lui-même sur le serveur : 2 sessions Claude Code au maximum en même temps, les autres attendent en file.
+Chaque chantier a sa branche `ia-master/<id>-<titre>`, sa PR et sa conversation de travail (lue en lecture).
+
+- Le Master agit par des blocs balisés (`chantier`, `corriger`, `fusionner`, `fermer`, `note`, `question`) que le
+  **moteur** analyse une fois sa réponse terminée (`packages/core/src/master-blocks.ts`, `engine/src/master-actions.ts`).
+  L'app les montre comme de petites cartes avec leur état.
+- Le moteur clone le dépôt, lance Claude Code avec le kit, committe, pousse la branche et ouvre la PR
+  (`engine/src/worker.ts`, `engine/src/git.ts`), puis poste le rapport dans la conversation du Master, qui répond tout seul.
+- **Jeton GitHub** : il ne passe que par `git -c http.extraheader=…` le temps d'une commande. Jamais sur le disque
+  (`.git/config`), jamais dans l'environnement de Claude Code, jamais dans les journaux (`engine/src/redact.ts`).
+- **Fusion** : action `merge` de la fonction `github`, qui relit tout sur GitHub (PR ouverte, sans conflit, tous les tests
+  réussis, « Fusion automatique » activée pour le projet) et fusionne en squash. Si les tests tournent encore, le
+  moteur réessaie.
+- Bascule de compte Claude 1 ↔ 2 quand une limite est atteinte ; jamais Gemini automatiquement.
+- Migration : `supabase/migrations/20261209150000_master_chantiers.sql` (les anciennes parties deviennent des chantiers).
+
 ## Lancement par API (canal B)
 
 `supabase/functions/run-task` : l'app envoie `{ task_id, model_id }`, la fonction vérifie que le compte
@@ -68,7 +88,7 @@ serveur, appelle le modèle (SDK Anthropic pour Claude, Vercel AI SDK pour Gemin
 ## Notifications (web push, gratuites)
 
 `supabase/functions/push` + `apps/app/public/sw.js` : Réglages > Notifications abonne l'appareil et règle chaque
-type (réponse d'IA, partie à relire, panne, limite atteinte, remise à zéro). Rien à configurer : la fonction
+type (réponse d'IA, à toi de jouer, rapport de chantier, PR fusionnée, panne, limite atteinte, remise à zéro). Rien à configurer : la fonction
 génère elle-même ses clés VAPID au premier appel, la migration génère le secret partagé avec Postgres (table
 `push_config`, réservée au `service_role`), et la fonction y inscrit son adresse. Les déclencheurs Postgres
 préviennent la fonction via `pg_net`, et `pg_cron` la réveille chaque minute (pannes, remises à zéro).

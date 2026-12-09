@@ -6,7 +6,11 @@
  * Ce n'est pas un secret : le Device Flow n'utilise jamais de « client secret ».
  */
 export const GITHUB_CLIENT_ID = 'Ov23livT6cTarMGCxsKH';
-/** Droits demandés : lire les dépôts (privés compris) et le profil. Rien n'est jamais écrit sur GitHub. */
+/**
+ * Droits demandés : « repo » (lire ET écrire les dépôts, privés compris : le moteur pousse les branches des chantiers,
+ * la fonction « github » ouvre et fusionne leurs PR) et le profil. Le jeton ne quitte jamais Vault, sauf vers le moteur
+ * d'Antoine, le temps d'une commande Git (action push_token).
+ */
 export const GITHUB_SCOPE = 'repo read:user';
 export const GITHUB_API_VERSION = '2022-11-28';
 /** User-Agent générique exigé par GitHub : aucune donnée personnelle. */
@@ -338,6 +342,92 @@ export function formatActivityText(a: GithubActivity, now: Date): string {
   return lines.join('\n');
 }
 
+// ---------------------------------------------------------------------------
+// Fusion d'une PR de chantier : les règles, vérifiées côté serveur (sans faire confiance au Master)
+// ---------------------------------------------------------------------------
+
+export type MergeRefusal =
+  | 'wrong_branch'
+  | 'already_merged'
+  | 'not_open'
+  | 'draft'
+  | 'auto_merge_off'
+  | 'conflict'
+  | 'checks_failed'
+  | 'checks_pending'
+  | 'mergeable_unknown'
+  | 'not_mergeable';
+
+/** Ce que la fonction « github » a lu sur GitHub au sujet de la PR. */
+export type MergeFacts = {
+  /** master : action du Master (strict). user : Antoine appuie lui-même sur « Fusionner » (l'interrupteur ne compte pas). */
+  by: 'master' | 'user';
+  autoMerge: boolean;
+  /** Branche du chantier, telle qu'enregistrée : la PR doit venir de celle-là et d'aucune autre. */
+  expectedBranch: string;
+  pull: {
+    state: string;
+    merged: boolean;
+    draft: boolean;
+    /** null : GitHub calcule encore. */
+    mergeable: boolean | null;
+    mergeableState: string;
+    headRef: string;
+  };
+  /** Check-runs du dernier commit de la PR. */
+  checks: readonly CheckRun[];
+};
+
+export type MergeDecision =
+  | { ok: true; note: string }
+  | { ok: false; code: MergeRefusal; message: string; /** Réessayer plus tard a un sens (tests en cours, calcul en cours). */ retry: boolean };
+
+const refuse = (code: MergeRefusal, message: string, retry = false): MergeDecision => ({ ok: false, code, message, retry });
+
+/**
+ * Peut-on fusionner ? PR ouverte (et pas un brouillon), venue de la branche du chantier, sans conflit, tous les
+ * check-runs du dernier commit terminés et réussis (ou aucun check : on le dit), et « Fusion automatique » activée
+ * quand c'est le Master qui demande. L'ordre compte : le premier motif rencontré est celui qui est renvoyé.
+ */
+export function decideMerge(f: MergeFacts): MergeDecision {
+  if (f.pull.headRef !== f.expectedBranch) {
+    return refuse('wrong_branch', 'Cette PR ne vient pas de la branche du chantier : je ne la fusionne pas.');
+  }
+  if (f.pull.merged) return refuse('already_merged', 'La PR est déjà fusionnée.');
+  if (f.pull.state !== 'open') return refuse('not_open', 'La PR est fermée (sans fusion).');
+  if (f.pull.draft) return refuse('draft', 'La PR est un brouillon : elle doit être marquée « prête » sur GitHub.');
+  if (f.by === 'master' && !f.autoMerge) {
+    return refuse(
+      'auto_merge_off',
+      '« Fusion automatique » est coupée pour ce projet : Antoine doit fusionner lui-même (ou la réactiver).',
+    );
+  }
+  if (f.pull.mergeable === false || f.pull.mergeableState === 'dirty') {
+    return refuse('conflict', 'La PR a un conflit avec la branche par défaut : il faut le résoudre avant de fusionner.');
+  }
+  const ci = summarizeChecks(f.checks);
+  if (ci.state === 'failure') {
+    return refuse('checks_failed', `Des tests ont échoué : ${ci.failed.map((x) => x.name).join(', ')}.`);
+  }
+  if (ci.state === 'pending') {
+    return refuse(
+      'checks_pending',
+      `${ci.pending} test${ci.pending > 1 ? 's' : ''} pas encore terminé${ci.pending > 1 ? 's' : ''} : la fusion attend.`,
+      true,
+    );
+  }
+  if (f.pull.mergeable === null || f.pull.mergeableState === 'unknown') {
+    return refuse('mergeable_unknown', 'GitHub calcule encore si la PR peut être fusionnée.', true);
+  }
+  if (f.pull.mergeableState === 'blocked' || f.pull.mergeableState === 'draft') {
+    return refuse('not_mergeable', 'Les règles de la branche (relecture obligatoire, tests requis…) empêchent la fusion.');
+  }
+  return {
+    ok: true,
+    note: ci.state === 'none' ? 'Aucun test automatique (check) n’est configuré sur ce dépôt.' : `${ci.total} test${ci.total > 1 ? 's' : ''} réussi${ci.total > 1 ? 's' : ''}.`,
+  };
+}
+
 /** Ce que le moteur a pu préparer pour le pilote à ce message. */
 export type PilotCodeState =
   /** Le code est dans le dossier depot/ (copie de la branche par défaut). */
@@ -356,7 +446,13 @@ export type PilotCodeState =
  * Note ajoutée à chaque message de la conversation de pilotage d'une partie quand le projet a un dépôt.
  * Elle dit au pilote où est le code et ce qu'il peut en faire, ou pourquoi il n'y est pas.
  */
-export function buildPilotCodeNote(repo: string, state: PilotCodeState, now: Date): string {
+export function buildPilotCodeNote(
+  repo: string,
+  state: PilotCodeState,
+  now: Date,
+  /** Ce que la conversation fait pour changer le code : un prompt pour Claude Code (pilote) ou un chantier (Master). */
+  changes = 'Les changements se font par les prompts que tu écris pour Claude Code.',
+): string {
   const head = `[Note automatique d’IA Master sur GitHub, ce n’est pas un message d’Antoine] Dépôt : ${repo}.`;
   switch (state.kind) {
     case 'not_connected':
@@ -379,7 +475,7 @@ export function buildPilotCodeNote(repo: string, state: PilotCodeState, now: Dat
         `${head} Le code est dans le dossier ${PILOT_CODE_DIR}/ ` +
           `(copie de la branche par défaut, mise à jour ${sinceFr(state.syncedAt, now)}). ` +
           'Lis-le avec Read, Grep et Glob. Il est en lecture seule : ne modifie rien, ne fais ni commit ni push. ' +
-          'Les changements se font par les prompts que tu écris pour Claude Code.',
+          changes,
         ...(state.activity ? [formatActivityText(state.activity, now), DATA_NOTICE] : []),
       ].join('\n');
   }

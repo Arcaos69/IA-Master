@@ -237,6 +237,145 @@ Deno.test('partie à relire : projet et lien vers la partie', async () => {
   assertEquals(t.sent.length, 2);
 });
 
+// --- Chantiers et Master ---------------------------------------------------------------------------------------------
+
+const masterSeed = (extra: Record<string, Row[]> = {}): Record<string, Row[]> => ({
+  projects: [{ id: 'p1', owner_id: OWNER, name: 'Site vitrine' }],
+  tasks: [
+    { id: 't1', owner_id: OWNER, project_id: 'p1', title: 'Connexion', status: 'review', run_state: 'failed', attention: 'Claude Code s’est arrêté : limite atteinte.', pr_number: null },
+    { id: 't2', owner_id: OWNER, project_id: 'p1', title: 'Contact', status: 'review', run_state: 'reported', attention: 'Fusion automatique coupée : fusionne toi-même.', pr_number: 7 },
+    { id: 't3', owner_id: OWNER, project_id: 'p1', title: 'Accueil', status: 'done', run_state: 'merged', attention: '', pr_number: 12 },
+    { id: 't4', owner_id: OWNER, project_id: 'p1', title: 'Pied de page', status: 'in_progress', run_state: 'running', attention: '', pr_number: null },
+  ],
+  chats: [
+    { id: 'cm', owner_id: OWNER, project_id: 'p1', title: 'Master', kind: 'master', task_id: null },
+    { id: 'cw', owner_id: OWNER, project_id: 'p1', title: 'Session', kind: 'worker', task_id: 't1' },
+  ],
+  chat_messages: [],
+  ...extra,
+});
+
+Deno.test('chantier en échec : notification « en échec » avec la raison, jamais « À relire »', async () => {
+  const t = setup(masterSeed());
+  const r = await t.call(t.internal({ type: 'review', id: 't1' }));
+  assertEquals(r.body.sent, 2);
+  assertEquals(t.sent[0].message, {
+    type: 'failed',
+    title: 'Chantier en échec : Connexion',
+    body: 'Claude Code s’est arrêté : limite atteinte.',
+    url: '/projets/tache/t1',
+    tag: 'failed-t1',
+  });
+  // Un autre motif (fusion refusée) : « À toi de jouer », avec le motif.
+  const other = await t.call(t.internal({ type: 'review', id: 't2' }));
+  assertEquals(other.body.sent, 2);
+  assertEquals(t.sent[2].message.type, 'review');
+  assertEquals(t.sent[2].message.title, 'À toi de jouer : Contact');
+  assertEquals(t.sent[2].message.body, 'Fusion automatique coupée : fusionne toi-même.');
+});
+
+Deno.test('rapport de chantier : une notification pour le rapport, pas pour un message normal', async () => {
+  const t = setup(masterSeed({
+    chat_messages: [
+      { id: 'r1', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'report', chantier_id: 't3', content: 'Rapport' },
+      { id: 'r2', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'text', chantier_id: null, content: 'Bonjour' },
+      { id: 'r3', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'report', chantier_id: 'inconnu', content: 'Rapport' },
+    ],
+  }));
+  const r = await t.call(t.internal({ type: 'report', id: 'r1' }));
+  assertEquals(r.body.sent, 2);
+  assertEquals(t.sent[0].message, {
+    type: 'report',
+    title: 'Rapport reçu : Accueil',
+    body: 'Projet « Site vitrine » : le Master relit le travail de Claude Code.',
+    url: '/projets/tache/t3',
+    tag: 'report-t3',
+  });
+  assertEquals((await t.call(t.internal({ type: 'report', id: 'r2' }))).body, { skipped: 'message' });
+  assertEquals((await t.call(t.internal({ type: 'report', id: 'r3' }))).body, { skipped: 'chantier' });
+  assertEquals((await t.call(t.internal({ type: 'report', id: 'absent' }))).body, { skipped: 'message' });
+  assertEquals(t.sent.length, 2);
+});
+
+Deno.test('PR fusionnée : notification seulement si le chantier est bien fusionné', async () => {
+  const t = setup(masterSeed());
+  const r = await t.call(t.internal({ type: 'merged', id: 't3' }));
+  assertEquals(r.body.sent, 2);
+  assertEquals(t.sent[0].message, {
+    type: 'merged',
+    title: 'PR fusionnée : Accueil',
+    body: 'La PR n° 12 est fusionnée dans « Site vitrine ».',
+    url: '/projets/tache/t3',
+    tag: 'merged-t3',
+  });
+  for (const id of ['t1', 't4', 'nope']) {
+    assertEquals((await t.call(t.internal({ type: 'merged', id }))).body, { skipped: 'chantier' });
+  }
+  assertEquals(t.sent.length, 2);
+});
+
+Deno.test('question du Master : notification avec la question, vers la page du projet', async () => {
+  const question = [{ kind: 'question', status: 'done', message: 'Un écran de connexion ou deux ?' }];
+  const t = setup(masterSeed({
+    chat_messages: [
+      { id: 'q1', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: 'Une question.', actions: question },
+      { id: 'q2', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: 'Lancé.', actions: [{ kind: 'note', status: 'done', message: 'ok' }] },
+      { id: 'q3', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'running', content: '', actions: question },
+      { id: 'q4', owner_id: OWNER, chat_id: 'cw', role: 'assistant', status: 'done', content: 'Session', actions: question },
+      { id: 'q5', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: 'Rien', actions: null },
+    ],
+  }));
+  const r = await t.call(t.internal({ type: 'question', id: 'q1' }));
+  assertEquals(r.body.sent, 2);
+  assertEquals(t.sent[0].message, {
+    type: 'review',
+    title: 'Le Master a besoin de toi : Site vitrine',
+    body: 'Un écran de connexion ou deux ?',
+    url: '/projets/p1',
+    tag: 'question-p1',
+  });
+  assertEquals((await t.call(t.internal({ type: 'question', id: 'q2' }))).body, { skipped: 'question' });
+  assertEquals((await t.call(t.internal({ type: 'question', id: 'q3' }))).body, { skipped: 'message' });
+  assertEquals((await t.call(t.internal({ type: 'question', id: 'q4' }))).body, { skipped: 'discussion' });
+  assertEquals((await t.call(t.internal({ type: 'question', id: 'q5' }))).body, { skipped: 'question' });
+  assertEquals(t.sent.length, 2);
+});
+
+Deno.test('réponses : pas de notification pour la session de travail ni pour le Master qui relit un rapport tout seul', async () => {
+  const t = setup(masterSeed({
+    chat_messages: [
+      { id: 'u1', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'report', content: 'Rapport' },
+      { id: 'a1', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: 'Je relis, tout est bon.' },
+      { id: 'a2', owner_id: OWNER, chat_id: 'cw', role: 'assistant', status: 'done', content: 'J’ai fini.' },
+    ],
+  }));
+  assertEquals((await t.call(t.internal({ type: 'reply', id: 'a2' }))).body, { skipped: 'session de travail' });
+  assertEquals((await t.call(t.internal({ type: 'reply', id: 'a1' }))).body, { skipped: 'réponse automatique' });
+  assertEquals(t.sent.length, 0);
+
+  // Réponse du Master à un message d'Antoine : notification normale.
+  const asked = setup(masterSeed({
+    chat_messages: [
+      { id: 'u1', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'text', content: 'Où en est-on ?' },
+      { id: 'a1', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: 'Deux chantiers en cours.' },
+    ],
+  }));
+  assertEquals((await asked.call(asked.internal({ type: 'reply', id: 'a1' }))).body.sent, 2);
+  assertEquals(asked.sent[0].message.type, 'reply');
+});
+
+Deno.test('réglages : chaque nouveau type a son interrupteur', async () => {
+  const t = setup(masterSeed({
+    notification_prefs: [
+      { owner_id: OWNER, type: 'failed', enabled: false },
+      { owner_id: OWNER, type: 'merged', enabled: false },
+    ],
+  }));
+  assertEquals((await t.call(t.internal({ type: 'review', id: 't1' }))).body.skipped, 'reglage');
+  assertEquals((await t.call(t.internal({ type: 'merged', id: 't3' }))).body.skipped, 'reglage');
+  assertEquals((await t.call(t.internal({ type: 'review', id: 't2' }))).body.sent, 2, 'les autres types continuent');
+});
+
 const server = (lastSeenMin: number, ready = true) => ({
   id: 'e1',
   owner_id: OWNER,

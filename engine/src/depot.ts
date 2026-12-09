@@ -266,12 +266,19 @@ const NOT_CONNECTED = new Set(['not_connected', 'reconnect']);
  */
 export async function preparePilotCode(o: PilotCodeDeps): Promise<string | null> {
   // Seul Claude Code reçoit le code : ses outils sont limités à la lecture (Read, Grep, Glob).
-  if (o.chat.kind !== 'pilot' || o.profile.tool !== 'claude' || !o.chat.project_id) return null;
+  const master = o.chat.kind === 'master';
+  if ((o.chat.kind !== 'pilot' && !master) || o.profile.tool !== 'claude' || !o.chat.project_id) return null;
   const ref = parseRepoUrl(await o.loadRepoUrl(o.chat.project_id).catch(() => ''));
   if (!ref) return null;
   const repo = repoFullName(ref);
   const now = o.now?.() ?? new Date();
-  const note = (state: PilotCodeState) => buildPilotCodeNote(repo, state, now);
+  const note = (state: PilotCodeState) =>
+    buildPilotCodeNote(
+      repo,
+      state,
+      now,
+      master ? 'Le code ne se change que par les chantiers que tu lances (bloc « chantier » ou « corriger »), jamais directement.' : undefined,
+    );
 
   const reply = await o.github({ action: 'activity', repo });
   if (!reply.ok) {

@@ -1,0 +1,619 @@
+// Chantiers de bout en bout (sans réseau) : base en mémoire, vrai git avec un « GitHub » local, faux Claude Code.
+import { chantierBranch, type EngineProfile, type Task } from '@ia-master/core';
+import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from 'jsr:@std/assert@1';
+
+import { createChantierManager, type ChantierManager, pickMasterProfile } from '../src/chantiers.ts';
+import type { GithubCall } from '../src/depot.ts';
+import { createGit } from '../src/git.ts';
+import type { ToolRequest, ToolRunner } from '../src/job.ts';
+import { installKit } from '../src/worker.ts';
+import { memoryStore } from './fake-store.ts';
+import { filesContaining, makeRemote, sh, waitFor } from './helpers.ts';
+
+const TOKEN = 'gho_SENTINELCHANTIER0123456789abcdefABCDEF';
+const B64 = btoa(`x-access-token:${TOKEN}`);
+const claude1: EngineProfile = { id: 'claude-1', tool: 'claude', label: 'Claude 1', ready: true, models: [] };
+const claude2: EngineProfile = { id: 'claude-2', tool: 'claude', label: 'Claude 2', ready: true, models: [] };
+const gemini: EngineProfile = { id: 'antigravity', tool: 'antigravity', label: 'Gemini', ready: true, models: [] };
+
+const ID1 = '3f9a1c2b-0000-4000-8000-000000000001';
+const ID2 = '4a0b2d3c-0000-4000-8000-000000000002';
+const ID3 = '5b1c3e4d-0000-4000-8000-000000000003';
+
+type GithubLog = Record<string, unknown>[];
+
+/** Faux « github » : donne le jeton comme la vraie fonction, ouvre une PR n° 7, fusionne ou attend selon le scénario. */
+function fakeGithub(
+  log: GithubLog,
+  options: { merge?: (n: number) => Record<string, unknown>; pushToken?: () => ReturnType<GithubCall>; pr?: () => ReturnType<GithubCall> } = {},
+): GithubCall {
+  let merges = 0;
+  return (body) => {
+    log.push(body);
+    switch (body.action) {
+      case 'push_token':
+        return options.pushToken?.() ?? Promise.resolve({ ok: true, data: { token: TOKEN, repo: 'antoine/recettes', default_branch: 'main', branch: 'x' } });
+      case 'pr':
+        return options.pr?.() ?? Promise.resolve({ ok: true, data: { pr_number: 7, pr_url: 'https://github.com/antoine/recettes/pull/7', created: true } });
+      case 'merge':
+        return Promise.resolve({ ok: true, data: options.merge?.(++merges) ?? { merged: true, message: 'PR fusionnée (squash). 1 test réussi.' } });
+      case 'close_pr':
+        return Promise.resolve({ ok: true, data: { closed: true, branch_deleted: true } });
+      default:
+        return Promise.resolve({ ok: false, code: 'unknown', message: 'action inconnue' });
+    }
+  };
+}
+
+type Script = (req: ToolRequest, call: number) => void | Promise<void>;
+
+/** Faux Claude Code : exécute le script (il écrit dans le dossier de travail), puis répond. */
+function fakeClaude(requests: ToolRequest[], script: Script, summary = '**Ce qui a changé** : la page.\n**Ce qui a été vérifié** : npm test OK.\n**Risques restants** : aucun.'): ToolRunner {
+  return async (req) => {
+    requests.push(req);
+    req.onEvent({ kind: 'session', id: `sess-${requests.length}` });
+    await script(req, requests.length);
+    req.onEvent({ kind: 'delta', text: summary.slice(0, 10) });
+    req.onEvent({ kind: 'final', text: summary, usage: { output_tokens: 12 } });
+    return {};
+  };
+}
+
+async function harness(
+  o: { script?: Script; profiles?: EngineProfile[]; project?: Record<string, unknown>; github?: Parameters<typeof fakeGithub>[1]; maxParallel?: number; summary?: string } = {},
+) {
+  const root = Deno.makeTempDirSync({ prefix: 'ia-chantiers-' });
+  const remote = await makeRemote(root);
+  const mem = memoryStore();
+  mem.addProject({ id: 'p1', ...o.project });
+  const masterId = mem.addMaster('p1');
+  const github: GithubLog = [];
+  const requests: ToolRequest[] = [];
+  const logs: string[] = [];
+  const profiles = o.profiles ?? [claude1];
+  const manager = createChantierManager({
+    store: mem.store,
+    jobStore: mem.store,
+    engineId: 'engine-1',
+    engineKind: 'server',
+    profiles: () => profiles,
+    runTool: fakeClaude(requests, o.script ?? ((req) => Deno.writeTextFileSync(`${req.cwd}/connexion.ts`, 'export const connexion = true;\n')), o.summary),
+    github: fakeGithub(github, o.github),
+    git: createGit(root),
+    remoteUrl: () => remote,
+    chantierDir: (id) => `${root}/chantiers/${id}`,
+    log: (m) => logs.push(m),
+    maxParallel: o.maxParallel,
+    mergeRetryMs: 0,
+    flushEveryMs: 0,
+  });
+  const queue = (id: string, title: string, extra: Partial<Task> = {}) =>
+    mem.addTask({ id, project_id: 'p1', title, branch: chantierBranch(id, title), run_state: 'queued', ...extra });
+  return {
+    root,
+    remote,
+    mem,
+    masterId,
+    github,
+    requests,
+    logs,
+    manager,
+    queue,
+    run: async () => {
+      await manager.tick();
+      await manager.idle();
+    },
+    clean: async () => {
+      await manager.stop();
+      Deno.removeSync(root, { recursive: true });
+    },
+  };
+}
+
+Deno.test('chantier de bout en bout : clone, travail de Claude Code, commit, poussée, PR, rapport au Master', async () => {
+  const h = await harness({ summary: '**Ce qui a changé** : connexion.\n**Ce qui a été vérifié** : npm test OK.\n**Risques restants** : aucun.' });
+  try {
+    const task = h.queue(ID1, 'Écran de connexion');
+    await h.run();
+
+    // État : rapporté, avec le rapport et la PR (écrite par la fonction « github », simulée ici).
+    const done = h.mem.tasks.get(ID1)!;
+    assertEquals(done.run_state, 'reported');
+    assertEquals(done.attempt, 1);
+    assertEquals(done.engine_id, 'engine-1');
+    assertEquals(done.status, 'in_progress');
+    assertStringIncludes(done.last_report, 'Rapport du chantier « Écran de connexion » [3f9a1c2b], tentative 1.');
+    assertStringIncludes(done.last_report, 'PR : #7 https://github.com/antoine/recettes/pull/7');
+    assertStringIncludes(done.last_report, 'connexion.ts');
+    assertStringIncludes(done.last_report, '+export const connexion = true;');
+    assertStringIncludes(done.last_report, '**Ce qui a changé** : connexion.');
+
+    // La branche du chantier est sur le « GitHub » ; main n'a pas bougé.
+    assertStringIncludes(await sh(h.remote, 'branch', '--list', task.branch), task.branch);
+    assertEquals((await sh(h.remote, 'log', '-1', '--format=%s', task.branch)).trim(), 'Écran de connexion');
+    assertEquals((await sh(h.remote, 'log', '--format=%s', 'main')).trim(), 'Départ');
+
+    // Claude Code : session de travail avec ses permissions, son dossier, son contexte, sa conversation.
+    assertEquals(h.requests.length, 1);
+    const req = h.requests[0];
+    assertEquals(req.mode, 'worker');
+    assertEquals(req.model, 'sonnet');
+    assertEquals(req.effort, 'medium');
+    assert(req.cwd.endsWith(`/chantiers/${ID1}/code`), req.cwd);
+    assertStringIncludes(req.prompt, 'Objectif : ajouter la page.');
+    assertStringIncludes(req.systemContext ?? '', 'Tu ne pousses pas');
+    assertEquals(req.resume, null);
+    const workerChat = h.mem.chats.get(done.worker_chat_id!)!;
+    assertEquals(workerChat.kind, 'worker');
+    assertEquals(workerChat.sessions, { 'claude-1': 'sess-1' });
+    assertEquals(h.mem.messagesOf(workerChat.id).map((m) => [m.role, m.status]), [['user', 'done'], ['assistant', 'done']]);
+
+    // Le Master reçoit le rapport comme un message automatique, puis une réponse (Claude Opus) est demandée.
+    const master = h.mem.messagesOf(h.masterId);
+    assertEquals(master.map((m) => [m.role, m.kind, m.status]), [['user', 'report', 'done'], ['assistant', 'text', 'pending']]);
+    assertEquals(master[0].chantier_id, ID1);
+    assertEquals(master[0].content, done.last_report);
+    assertEquals([master[1].profile_id, master[1].model, master[1].engine_id], ['claude-1', 'opus', 'engine-1']);
+
+    // Le jeton : demandé deux fois (clone, poussée), jamais écrit nulle part.
+    assertEquals(h.github.filter((g) => g.action === 'push_token').length, 2);
+    assertEquals(h.github.map((g) => g.action), ['push_token', 'push_token', 'pr']);
+    assertEquals(filesContaining(h.root, [TOKEN, B64]), []);
+    const everything = JSON.stringify([...h.mem.messages, ...h.mem.tasks.values(), ...h.logs]);
+    assertFalse(everything.includes(TOKEN));
+    assertFalse(everything.includes(B64));
+    assertFalse(Deno.readTextFileSync(`${h.root}/chantiers/${ID1}/code/.git/config`).includes('extraheader'));
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('file à 2 : jamais plus de 2 chantiers en même temps, le plus ancien d’abord, le suivant part dès qu’une place se libère', async () => {
+  // Une « porte » par chantier : lequel démarre en premier dépend de la vitesse du clonage, pas de l'ancienneté.
+  const gates = new Map<string, () => void>();
+  let live = 0;
+  let peak = 0;
+  const order: string[] = [];
+  const h = await harness({
+    script: async (req) => {
+      const id = req.cwd.split('/').at(-2)!;
+      order.push(id);
+      live++;
+      peak = Math.max(peak, live);
+      Deno.writeTextFileSync(`${req.cwd}/${order.length}.txt`, 'x');
+      await new Promise<void>((resolve) => gates.set(id, resolve));
+      live--;
+    },
+  });
+  try {
+    h.queue(ID1, 'Premier');
+    h.queue(ID2, 'Deuxième');
+    h.queue(ID3, 'Troisième');
+    await h.manager.tick();
+    await waitFor(() => order.length === 2, 'le démarrage des deux premiers chantiers');
+    assertEquals(h.manager.runningIds().sort(), [ID1, ID2].sort());
+    assertEquals([h.mem.stateOf(ID1), h.mem.stateOf(ID2), h.mem.stateOf(ID3)], ['running', 'running', 'queued']);
+    assertEquals(peak, 2);
+    // Un tick de plus ne change rien : toutes les places sont prises.
+    await h.manager.tick();
+    assertEquals(h.manager.runningIds().length, 2);
+    assertEquals(h.mem.stateOf(ID3), 'queued');
+
+    // Le premier finit : le troisième démarre tout seul.
+    gates.get(ID1)!();
+    await waitFor(() => h.mem.stateOf(ID1) === 'reported', 'le rapport du premier chantier');
+    await h.manager.tick();
+    await waitFor(() => h.mem.stateOf(ID3) === 'running' && order.length === 3, 'le démarrage du troisième chantier');
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertEquals(h.mem.stateOf(ID3), 'running');
+    assertEquals(peak, 2);
+    assertEquals(order[2], ID3);
+    gates.forEach((open) => open());
+    await h.manager.idle();
+    // Un 3e passage en parallèle n'a jamais eu lieu.
+    assertEquals(peak, 2);
+    assertEquals([h.mem.stateOf(ID1), h.mem.stateOf(ID2), h.mem.stateOf(ID3)], ['reported', 'reported', 'reported']);
+  } finally {
+    gates.forEach((open) => open());
+    await h.clean();
+  }
+});
+
+Deno.test('file : sur un petit serveur (1 en même temps), un PC laisse les chantiers au serveur, ancienneté respectée', async () => {
+  const gates: (() => void)[] = [];
+  const h = await harness({
+    maxParallel: 1,
+    script: async () => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+    },
+  });
+  try {
+    h.queue(ID2, 'Récent', { queued_at: '2026-12-09T11:00:00.000Z' });
+    h.queue(ID1, 'Ancien', { queued_at: '2026-12-09T09:00:00.000Z' });
+    await h.manager.tick();
+    await waitFor(() => gates.length === 1, 'le démarrage du chantier le plus ancien');
+    assertEquals(h.manager.runningIds(), [ID1]);
+    assertEquals(h.mem.stateOf(ID2), 'queued');
+    gates.forEach((open) => open());
+    await h.manager.idle();
+  } finally {
+    gates.forEach((open) => open());
+    await h.clean();
+  }
+
+  // Un PC (engineKind « pc ») ne prend rien tant qu'un serveur est en ligne.
+  const pc = await harness();
+  try {
+    const manager = createChantierManager({
+      store: pc.mem.store,
+      jobStore: pc.mem.store,
+      engineId: 'engine-1',
+      engineKind: 'pc',
+      profiles: () => [claude1],
+      runTool: fakeClaude([], () => {}),
+      github: fakeGithub([]),
+      git: createGit(pc.root),
+      remoteUrl: () => pc.remote,
+      chantierDir: (id) => `${pc.root}/chantiers/${id}`,
+      log: () => {},
+    });
+    pc.queue(ID1, 'Pour le serveur');
+    pc.mem.state.serverOnline = true;
+    await manager.tick();
+    assertEquals(pc.mem.stateOf(ID1), 'queued');
+    pc.mem.state.serverOnline = false;
+    await manager.tick();
+    await manager.idle();
+    assertEquals(pc.mem.stateOf(ID1), 'reported');
+    await manager.stop();
+  } finally {
+    await pc.clean();
+  }
+});
+
+Deno.test('chantier qui appartient à un autre moteur : ignoré', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'Ailleurs', { engine_id: 'engine-autre' });
+    await h.run();
+    assertEquals(h.mem.stateOf(ID1), 'queued');
+    assertEquals(h.requests.length, 0);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('Claude Code s’arrête en erreur : chantier « en échec » avec le motif, le Master est prévenu', async () => {
+  const h = await harness();
+  try {
+    const runTool: ToolRunner = (req) => {
+      req.onEvent({ kind: 'final', text: '', error: 'Limite d’utilisation de ton abonnement Claude atteinte pour l’instant.' });
+      return Promise.resolve({});
+    };
+    const failing = createChantierManager({
+      store: h.mem.store, jobStore: h.mem.store, engineId: 'engine-1', engineKind: 'server', profiles: () => [claude1], runTool,
+      github: fakeGithub(h.github), git: createGit(h.root), remoteUrl: () => h.remote, chantierDir: (id) => `${h.root}/chantiers/${id}`, log: () => {}, flushEveryMs: 0,
+    });
+    h.queue(ID1, 'Fragile');
+    await failing.tick();
+    await failing.idle();
+    const task = h.mem.tasks.get(ID1)!;
+    assertEquals(task.run_state, 'failed');
+    assertEquals(task.status, 'review');
+    assertMatch(task.attention, /Limite d’utilisation/);
+    const master = h.mem.messagesOf(h.masterId);
+    assertEquals(master[0].kind, 'event');
+    assertEquals(master[0].chantier_id, ID1);
+    assertStringIncludes(master[0].content, 'le travail a échoué');
+    assertEquals(master[1].status, 'pending');
+    assertFalse(h.github.some((g) => g.action === 'pr'), 'rien n’est poussé après un échec');
+    await failing.stop();
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('GitHub non connecté : échec clair, aucun lancement de Claude Code', async () => {
+  const h = await harness({
+    github: { pushToken: () => Promise.resolve({ ok: false, code: 'not_connected', message: 'GitHub n’est pas connecté. Connecte-le dans Réglages.' }) },
+  });
+  try {
+    h.queue(ID1, 'Sans GitHub');
+    await h.run();
+    assertEquals(h.requests.length, 0);
+    assertEquals(h.mem.stateOf(ID1), 'failed');
+    assertStringIncludes(h.mem.tasks.get(ID1)!.attention, 'GitHub n’est pas connecté');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('projet sans dépôt, ou aucun compte Claude prêt, ou seulement Gemini : échec clair (jamais de repli sur Gemini)', async () => {
+  const noRepo = await harness({ project: { repo_url: '' } });
+  try {
+    noRepo.queue(ID1, 'Sans dépôt');
+    await noRepo.run();
+    assertEquals(noRepo.mem.stateOf(ID1), 'failed');
+    assertStringIncludes(noRepo.mem.tasks.get(ID1)!.attention, 'pas de dépôt GitHub');
+  } finally {
+    await noRepo.clean();
+  }
+  const onlyGemini = await harness({ profiles: [gemini, { ...claude1, ready: false }] });
+  try {
+    onlyGemini.queue(ID1, 'Sans Claude');
+    await onlyGemini.run();
+    assertEquals(onlyGemini.requests.length, 0);
+    assertEquals(onlyGemini.mem.stateOf(ID1), 'failed');
+    assertStringIncludes(onlyGemini.mem.tasks.get(ID1)!.attention, 'Aucun compte Claude');
+  } finally {
+    await onlyGemini.clean();
+  }
+});
+
+Deno.test('rien changé : pas de poussée ni de PR, le rapport le dit', async () => {
+  const h = await harness({ script: () => {} });
+  try {
+    h.queue(ID1, 'Rien à faire');
+    await h.run();
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertStringIncludes(h.mem.tasks.get(ID1)!.last_report, 'rien changé');
+    assertStringIncludes(h.mem.tasks.get(ID1)!.last_report, 'PR : aucune');
+    assertFalse(h.github.some((g) => g.action === 'pr'));
+    assertEquals((await sh(h.remote, 'branch', '--list', 'ia-master/*')).trim(), '');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('secret dans le diff : rien n’est poussé, le diff n’est pas recopié dans le rapport', async () => {
+  const leaked = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+  const h = await harness({ script: (req) => Deno.writeTextFileSync(`${req.cwd}/.env`, `TOKEN=${leaked}\n`) });
+  try {
+    h.queue(ID1, 'Avec un secret');
+    await h.run();
+    const task = h.mem.tasks.get(ID1)!;
+    assertEquals(task.run_state, 'reported');
+    assertStringIncludes(task.last_report, 'un jeton GitHub');
+    assertStringIncludes(task.last_report, 'rien n’a été poussé');
+    assertFalse(task.last_report.includes(leaked));
+    assertFalse(JSON.stringify(h.mem.messages).includes(leaked));
+    assertEquals((await sh(h.remote, 'branch', '--list', 'ia-master/*')).trim(), '');
+    assertEquals(h.github.filter((g) => g.action === 'push_token').length, 1, 'le jeton de poussée n’est même pas demandé');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('poussée refusée ou PR impossible : le rapport garde le problème, le chantier n’est pas perdu', async () => {
+  const h = await harness({ github: { pr: () => Promise.resolve({ ok: false, code: 'forbidden', message: 'GitHub refuse d’ouvrir la PR (droits manquants).' }) } });
+  try {
+    h.queue(ID1, 'PR refusée');
+    await h.run();
+    const task = h.mem.tasks.get(ID1)!;
+    assertEquals(task.run_state, 'reported');
+    assertStringIncludes(task.last_report, 'Problème : La branche est poussée mais la PR n’a pas pu être ouverte');
+    assertStringIncludes(task.last_report, 'PR : aucune');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('correction : même session Claude Code, même dossier, même branche, la PR n’est pas dupliquée', async () => {
+  const h = await harness({
+    script: (req, call) => Deno.writeTextFileSync(`${req.cwd}/${call === 1 ? 'connexion' : 'correction'}.ts`, `export const n = ${call};\n`),
+  });
+  try {
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    const first = h.mem.tasks.get(ID1)!;
+    assertEquals(first.run_state, 'reported');
+    const chatId = first.worker_chat_id!;
+
+    // Le Master demande une correction : message dans la session, retour dans la file.
+    await h.mem.store.addMessage(chatId, { role: 'user', content: 'Le test X échoue : corrige-le puis relance npm test.' });
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued', attention: '' });
+    await h.run();
+
+    const second = h.mem.tasks.get(ID1)!;
+    assertEquals(second.run_state, 'reported');
+    assertEquals(second.attempt, 2);
+    assertEquals(second.worker_chat_id, chatId, 'même conversation');
+    assertEquals(h.requests.length, 2);
+    assertEquals(h.requests[1].resume, 'sess-1', 'même session Claude Code');
+    assertEquals(h.requests[1].prompt, 'Le test X échoue : corrige-le puis relance npm test.');
+    assertEquals(h.requests[1].cwd, h.requests[0].cwd, 'même dossier');
+    assertStringIncludes(second.last_report, 'tentative 2');
+    assertStringIncludes(second.last_report, 'correction.ts');
+    // Deux commits sur la même branche.
+    assertEquals((await sh(h.remote, 'rev-list', '--count', `main..${first.branch}`)).trim(), '2');
+    assertEquals(h.github.filter((g) => g.action === 'pr').length, 2, 'la fonction retrouve la PR ouverte (created: false) : pas de doublon côté GitHub');
+    assertEquals(filesContaining(h.root, [TOKEN, B64]), []);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('relance sans nouvelle consigne : « Reprends le chantier là où il s’est arrêté »', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'À reprendre');
+    await h.run();
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+    assertMatch(h.requests[1].prompt, /Reprends le chantier là où il s’est arrêté/);
+    assertEquals(h.requests[1].resume, 'sess-1');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('kit Claude Code : installé dans le clone si le projet l’a activé, sans écraser ni partir dans la PR', async () => {
+  const h = await harness({ project: { claude_kit: true }, script: (req) => Deno.writeTextFileSync(`${req.cwd}/page.ts`, 'export {};\n') });
+  try {
+    h.queue(ID1, 'Avec le kit');
+    await h.run();
+    const code = `${h.root}/chantiers/${ID1}/code`;
+    assert(Deno.statSync(`${code}/.claude/agents/deep-worker.md`).isFile);
+    assert(Deno.statSync(`${code}/CLAUDE.md`).isFile);
+    const branch = h.mem.tasks.get(ID1)!.branch;
+    const files = (await sh(h.remote, 'ls-tree', '-r', '--name-only', branch)).trim().split('\n');
+    assertEquals(files.sort(), ['README.md', 'page.ts']);
+  } finally {
+    await h.clean();
+  }
+
+  // Un fichier du projet n'est jamais remplacé.
+  const dir = Deno.makeTempDirSync();
+  try {
+    await sh(dir, 'init', '-b', 'main');
+    Deno.writeTextFileSync(`${dir}/CLAUDE.md`, '# Règles du projet\n');
+    const created = await installKit(dir);
+    assertFalse(created.includes('CLAUDE.md'));
+    assertEquals(Deno.readTextFileSync(`${dir}/CLAUDE.md`), '# Règles du projet\n');
+    assert(created.includes('.claude/settings.json'));
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test('chantier abandonné pendant qu’il tourne : session arrêtée, dossier supprimé', async () => {
+  let started: () => void = () => {};
+  const running = new Promise<void>((r) => (started = r));
+  const h = await harness({
+    script: async (req) => {
+      started();
+      await new Promise<void>((resolve) => {
+        if (req.signal.aborted) return resolve();
+        req.signal.addEventListener('abort', () => resolve());
+      });
+    },
+  });
+  try {
+    h.queue(ID1, 'À abandonner');
+    await h.manager.tick();
+    await running;
+    await h.mem.store.moveTask(ID1, ['running'], { run_state: 'cancelled' });
+    await h.manager.tick();
+    await h.manager.idle();
+    assertEquals(h.mem.stateOf(ID1), 'cancelled');
+    assertEquals(h.manager.runningIds(), []);
+    assertFalse(h.github.some((g) => g.action === 'pr'));
+    assertEquals(await Deno.stat(`${h.root}/chantiers/${ID1}`).then(() => true, () => false), false, 'dossier supprimé');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('redémarrage du serveur : les chantiers en cours repartent (même dossier), les fusions en attente reprennent', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'Interrompu', { run_state: 'running', engine_id: 'engine-1', attempt: 1 });
+    h.queue(ID2, 'En fusion', { run_state: 'merging', engine_id: 'engine-1', pr_number: 7 });
+    h.queue(ID3, 'Autre moteur', { run_state: 'running', engine_id: 'engine-autre' });
+    await h.manager.recover();
+    assertEquals(h.mem.stateOf(ID1), 'queued');
+    assertEquals(h.mem.stateOf(ID3), 'running', 'pas touché : il appartient à un autre moteur');
+    await h.manager.tick();
+    await h.manager.idle();
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertEquals(h.mem.tasks.get(ID1)!.attempt, 2);
+    // La fusion en attente est reprise au tick suivant.
+    await h.manager.tick();
+    assertEquals(h.github.filter((g) => g.action === 'merge').length, 1);
+    assertEquals(h.mem.stateOf(ID2), 'merged');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('fusion : refus, attente des tests puis fusion tardive annoncée au Master, abandon au bout du délai', async () => {
+  // Refus (conflit) : le chantier redevient « rapporté ».
+  const refused = await harness({ github: { merge: () => ({ merged: false, code: 'conflict', retry: false, message: 'La PR a un conflit.' }) } });
+  try {
+    refused.queue(ID1, 'Conflit', { run_state: 'reported', pr_number: 7 });
+    const r = await refused.manager.startMerge(refused.mem.tasks.get(ID1)!);
+    assertEquals(r, { status: 'refused', code: 'conflict', message: 'La PR a un conflit.' });
+    assertEquals(refused.mem.stateOf(ID1), 'reported');
+  } finally {
+    await refused.clean();
+  }
+
+  // Tests en cours : attente, puis la fusion se fait toute seule et le Master est prévenu.
+  const waiting = await harness({
+    github: {
+      merge: (n) => n < 3 ? { merged: false, code: 'checks_pending', retry: true, message: '1 test pas encore terminé : la fusion attend.' } : { merged: true, message: 'PR fusionnée (squash). 2 tests réussis.' },
+    },
+  });
+  try {
+    waiting.queue(ID1, 'Tests lents', { run_state: 'reported', pr_number: 7 });
+    const first = await waiting.manager.startMerge(waiting.mem.tasks.get(ID1)!);
+    assertEquals(first.status, 'waiting');
+    assertEquals(waiting.mem.stateOf(ID1), 'merging');
+    await waiting.manager.tick(); // 2e essai : toujours en cours
+    assertEquals(waiting.mem.stateOf(ID1), 'merging');
+    assertEquals(waiting.mem.messagesOf(waiting.masterId).length, 0, 'le Master n’est pas dérangé pour rien');
+    await waiting.manager.tick(); // 3e essai : fusionné
+    assertEquals(waiting.mem.stateOf(ID1), 'merged');
+    assertEquals(waiting.mem.tasks.get(ID1)!.status, 'done');
+    await waiting.manager.tick();
+    assertEquals(waiting.github.filter((g) => g.action === 'merge').length, 3, 'plus d’essai une fois fusionné');
+    assertStringIncludes(waiting.mem.messagesOf(waiting.masterId)[0].content, 'les tests sont terminés');
+  } finally {
+    await waiting.clean();
+  }
+
+  const late = await harness({
+    github: { merge: (n) => n < 2 ? { merged: false, code: 'checks_pending', retry: true, message: 'attente' } : { merged: true, message: 'PR fusionnée (squash).' } },
+  });
+  try {
+    late.queue(ID1, 'Tardif', { run_state: 'reported', pr_number: 7 });
+    await late.manager.startMerge(late.mem.tasks.get(ID1)!);
+    await late.manager.tick();
+    const events = late.mem.messagesOf(late.masterId);
+    assertEquals(events[0].kind, 'event');
+    assertStringIncludes(events[0].content, 'la PR est fusionnée');
+    assertEquals(events[1].status, 'pending', 'le Master répond pour enchaîner');
+  } finally {
+    await late.clean();
+  }
+
+  // Les tests ne finissent jamais : abandon, le Master est prévenu.
+  const never = await harness({ github: { merge: () => ({ merged: false, code: 'checks_pending', retry: true, message: '1 test pas terminé.' }) } });
+  try {
+    never.queue(ID1, 'Interminable', { run_state: 'reported', pr_number: 7 });
+    const manager: ChantierManager = createChantierManager({
+      store: never.mem.store, jobStore: never.mem.store, engineId: 'engine-1', engineKind: 'server', profiles: () => [claude1],
+      runTool: fakeClaude([], () => {}), github: fakeGithub(never.github, { merge: () => ({ merged: false, code: 'checks_pending', retry: true, message: '1 test pas terminé.' }) }),
+      git: createGit(never.root), remoteUrl: () => never.remote, chantierDir: (id) => `${never.root}/chantiers/${id}`, log: () => {},
+      mergeRetryMs: 0, mergeGiveUpMs: -1,
+    });
+    await manager.startMerge(never.mem.tasks.get(ID1)!);
+    await manager.tick();
+    assertEquals(never.mem.stateOf(ID1), 'reported');
+    const events = never.mem.messagesOf(never.masterId);
+    assertStringIncludes(events[0].content, 'la fusion est abandonnée');
+    await manager.stop();
+  } finally {
+    await never.clean();
+  }
+});
+
+Deno.test('compte du Master : celui de sa dernière réponse s’il est prêt, sinon un autre compte Claude, jamais Gemini', () => {
+  assertEquals(pickMasterProfile([claude1, claude2], 'claude-2')?.id, 'claude-2');
+  assertEquals(pickMasterProfile([claude1, claude2], 'inconnu')?.id, 'claude-1');
+  assertEquals(pickMasterProfile([{ ...claude1, ready: false }, claude2], 'claude-1')?.id, 'claude-2');
+  assertEquals(pickMasterProfile([gemini], 'antigravity'), null);
+  assertEquals(pickMasterProfile([gemini, { ...claude1, ready: false }], null), null);
+});
+
+Deno.test('jamais de compte Gemini pour un chantier, même si c’est le seul prêt', async () => {
+  const h = await harness({ profiles: [gemini] });
+  try {
+    h.queue(ID1, 'Pas Gemini');
+    await h.run();
+    assertEquals(h.requests.length, 0);
+    assertEquals(h.mem.stateOf(ID1), 'failed');
+  } finally {
+    await h.clean();
+  }
+});

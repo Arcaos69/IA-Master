@@ -1,10 +1,14 @@
 // Boucle du moteur : présence, réservation des réponses à produire, arrêt à la demande.
-import { ATTACHMENTS_BUCKET, type ChatMessage, type EngineProfile } from '@ia-master/core';
+import { ATTACHMENTS_BUCKET, buildMasterStateNote, type ChatMessage, type EngineProfile } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
-import { type EngineConfig, saveConfig, workspaceDir } from './config.ts';
+import { supabaseChantierStore } from './chantier-store.ts';
+import { createChantierManager } from './chantiers.ts';
+import { chantierDir, dataDir, type EngineConfig, saveConfig, workspaceDir } from './config.ts';
 import { githubCaller, preparePilotCode } from './depot.ts';
+import { createGit } from './git.ts';
 import { type ChatInfo, type JobStore, processJob, type ToolRunner } from './job.ts';
+import { runMasterActions } from './master-actions.ts';
 import type { Db } from './supabase.ts';
 
 const HEARTBEAT_MS = 30_000;
@@ -97,6 +101,8 @@ export function startEngine(o: {
   redetect: () => Promise<EngineProfile[]>;
   runTool: ToolRunner;
   log: (msg: string) => void;
+  /** pc : un ordinateur d'Antoine. server : le serveur toujours allumé (il prend les chantiers en priorité). */
+  kind?: 'pc' | 'server';
 }): EngineHandle {
   const { db, engineId, log } = o;
   const running = new Map<string, AbortController>();
@@ -108,6 +114,31 @@ export function startEngine(o: {
   const loadRepoUrl = async (projectId: string) => {
     const { data } = await db.from('projects').select('repo_url').eq('id', projectId).single();
     return data?.repo_url ?? '';
+  };
+
+  // Les chantiers : file à 2, sessions de travail, rapports, fusion. Le Master les pilote par des blocs d'action.
+  const chantierStore = supabaseChantierStore(db, engineId);
+  const manager = createChantierManager({
+    store: chantierStore,
+    jobStore: store,
+    engineId,
+    engineKind: o.kind ?? 'pc',
+    profiles: o.profiles,
+    runTool: o.runTool,
+    github,
+    git: createGit(dataDir()),
+    remoteUrl: (repo) => `https://github.com/${repo.owner}/${repo.name}.git`,
+    chantierDir,
+    log,
+    maxParallel: MAX_PARALLEL,
+  });
+  const actionDeps = { store: chantierStore, manager, github, engineId, log };
+  const masterNote = async (chat: ChatInfo): Promise<string | null> => {
+    if (!chat.project_id) return null;
+    const project = await chantierStore.project(chat.project_id);
+    if (!project) return null;
+    const [chantiers, notes] = await Promise.all([chantierStore.projectTasks(chat.project_id), chantierStore.notes(chat.project_id)]);
+    return buildMasterStateNote({ project, chantiers, notes });
   };
 
   const claimLoop = async () => {
@@ -134,6 +165,11 @@ export function startEngine(o: {
             runTool: o.runTool,
             workspace: (c) => workspaceDir(c.project_id ?? c.id),
             pilotCode: (chat, profile, cwd) => preparePilotCode({ chat, profile, cwd, github, loadRepoUrl, log }),
+            masterNote,
+            afterReply: async (chat, job, text) => {
+              if (!chat.project_id) return;
+              await runMasterActions(actionDeps, { chatId: chat.id, projectId: chat.project_id, messageId: job.id, text });
+            },
           },
           ctrl.signal,
         )
@@ -193,12 +229,14 @@ export function startEngine(o: {
   ];
   heartbeat();
   claimLoop();
+  manager.start();
 
   return {
     async stop() {
       stopped = true;
       timers.forEach(clearInterval);
       for (const ctrl of running.values()) ctrl.abort();
+      await manager.stop();
       await db.removeChannel(channel);
       // Hors ligne tout de suite dans l'app, sans attendre l'expiration de la présence.
       await db.from('engines').update({ last_seen_at: new Date(0).toISOString() }).eq('id', engineId);

@@ -1,0 +1,260 @@
+// Exécution des blocs d'action du Master (```chantier, ```corriger, ```fusionner, ```fermer, ```note, ```question).
+//
+// Le Master ÉCRIT ses actions, le moteur les EXÉCUTE une fois la réponse terminée, après les avoir analysées strictement
+// (packages/core/src/master-blocks.ts). Chaque bloc a un résultat (fait, en file, refusé et pourquoi) écrit dans
+// chat_messages.actions : l'app l'affiche comme une petite carte. Un refus ou une erreur est aussi renvoyé au Master
+// (message automatique) pour qu'il corrige, avec un garde-fou contre les boucles.
+import {
+  type ActionResult,
+  type BlockKind,
+  chantierBranch,
+  findChantier,
+  isFinished,
+  type MasterBlock,
+  MAX_OPEN_CHANTIERS,
+  parseMasterBlocks,
+  parseRepoUrl,
+  RUN_STATE_LABELS,
+  type RunState,
+  shortId,
+  type Task,
+} from '@ia-master/core';
+
+import type { ChantierStore } from './chantier-store.ts';
+import type { ChantierManager } from './chantiers.ts';
+import type { GithubCall } from './depot.ts';
+import { safeError } from './redact.ts';
+
+export type ActionDeps = {
+  store: ChantierStore;
+  manager: ChantierManager;
+  github: GithubCall;
+  engineId: string;
+  log: (message: string) => void;
+  now?: () => Date;
+  newId?: () => string;
+};
+
+/** Chantiers qui comptent dans le plafond : ceux qui travaillent, attendent ou ont besoin d'une décision (pas les anciennes parties). */
+const ACTIVE: readonly RunState[] = ['queued', 'running', 'reported', 'merging', 'failed'];
+/** Après autant de réponses de suite dont des actions échouent, le moteur n'en renvoie plus tout seul au Master. */
+const MAX_FAILING_TURNS = 3;
+
+const label = (t: Pick<Task, 'title' | 'id'>) => `« ${t.title} » [${shortId(t.id)}]`;
+const refused = (kind: BlockKind, message: string, chantier_id?: string): ActionResult => ({ kind, status: 'refused', message, chantier_id });
+
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+}
+
+// ---------------------------------------------------------------------------
+// Un bloc
+// ---------------------------------------------------------------------------
+
+async function resolve(
+  deps: ActionDeps,
+  kind: BlockKind,
+  projectId: string,
+  ref: string,
+): Promise<{ task: Task } | { result: ActionResult }> {
+  const found = findChantier(ref, await deps.store.projectTasks(projectId));
+  if (found === 'ambigu') return { result: refused(kind, `Plusieurs chantiers commencent par « ${ref} » : donne plus de caractères de l’identifiant.`) };
+  if (!found) return { result: refused(kind, `Aucun chantier ne correspond à « ${ref} ». Relis l’état des chantiers (identifiants entre crochets).`) };
+  return { task: found };
+}
+
+async function createChantier(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'chantier' }>): Promise<ActionResult> {
+  const project = await deps.store.project(projectId);
+  if (!project || !parseRepoUrl(project.repo_url)) {
+    return refused('chantier', 'Ce projet n’a pas de dépôt GitHub : Antoine doit d’abord le choisir dans le panneau GitHub du projet.');
+  }
+  const tasks = await deps.store.projectTasks(projectId);
+  const active = tasks.filter((t) => ACTIVE.includes(t.run_state));
+  if (active.length >= MAX_OPEN_CHANTIERS) {
+    return refused('chantier', `Il y a déjà ${active.length} chantiers ouverts (${MAX_OPEN_CHANTIERS} au maximum) : termine ou ferme-en avant d’en lancer un autre.`);
+  }
+  const twin = active.find((t) => t.title.trim().toLowerCase() === block.titre.trim().toLowerCase());
+  if (twin) {
+    return refused('chantier', `Un chantier ${label(twin)} est déjà ouvert (${RUN_STATE_LABELS[twin.run_state].toLowerCase()}) : utilise « corriger » pour le relancer, ou choisis un autre titre.`, twin.id);
+  }
+  const id = (deps.newId ?? crypto.randomUUID.bind(crypto))();
+  const task = await deps.store.createTask({
+    id,
+    project_id: projectId,
+    title: block.titre,
+    prompt: block.prompt,
+    branch: chantierBranch(id, block.titre),
+    queued_at: (deps.now?.() ?? new Date()).toISOString(),
+  });
+  const busy = deps.manager.runningIds().length + tasks.filter((t) => t.run_state === 'queued').length;
+  deps.manager.kick();
+  const waits = busy >= 2;
+  return {
+    kind: 'chantier',
+    status: waits ? 'queued' : 'done',
+    chantier_id: task.id,
+    message: waits
+      ? `Chantier ${label(task)} créé et mis en file : 2 chantiers travaillent déjà, il démarre dès qu’une place se libère.`
+      : `Chantier ${label(task)} créé : Claude Code démarre.`,
+  };
+}
+
+async function correct(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'corriger' }>): Promise<ActionResult> {
+  const r = await resolve(deps, 'corriger', projectId, block.chantier);
+  if ('result' in r) return r.result;
+  const task = r.task;
+  if (task.run_state !== 'reported' && task.run_state !== 'failed') {
+    return refused('corriger', `Le chantier ${label(task)} est « ${RUN_STATE_LABELS[task.run_state]} » : je ne peux le corriger que s’il a rendu son rapport ou échoué.`, task.id);
+  }
+  if (!task.worker_chat_id) return refused('corriger', `Le chantier ${label(task)} n’a pas de session Claude Code à reprendre.`, task.id);
+  await deps.store.addMessage(task.worker_chat_id, { role: 'user', content: block.prompt });
+  const row = await deps.store.moveTask(task.id, ['reported', 'failed'], { run_state: 'queued', attention: '' });
+  if (!row) return refused('corriger', `Le chantier ${label(task)} a changé d’état entre-temps : relis l’état des chantiers.`, task.id);
+  deps.manager.kick();
+  return {
+    kind: 'corriger',
+    status: 'queued',
+    chantier_id: task.id,
+    message: `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : nouveau passage en file.`,
+  };
+}
+
+async function merge(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'fusionner' }>): Promise<ActionResult> {
+  const r = await resolve(deps, 'fusionner', projectId, block.chantier);
+  if ('result' in r) return r.result;
+  const task = r.task;
+  if (task.run_state === 'merging') {
+    return { kind: 'fusionner', status: 'queued', chantier_id: task.id, message: `La fusion de ${label(task)} est déjà en cours : elle attend la fin des tests.` };
+  }
+  if (task.run_state !== 'reported') {
+    return refused('fusionner', `Le chantier ${label(task)} est « ${RUN_STATE_LABELS[task.run_state]} » : il n’a pas de rapport à valider, je ne fusionne pas.`, task.id);
+  }
+  const project = await deps.store.project(projectId);
+  if (!project?.auto_merge) {
+    return refused('fusionner', '« Fusion automatique » est coupée pour ce projet : Antoine doit fusionner lui-même (ou la réactiver).', task.id);
+  }
+  const result = await deps.manager.startMerge(task);
+  switch (result.status) {
+    case 'merged':
+      return { kind: 'fusionner', status: 'done', chantier_id: task.id, message: `PR ${task.pr_number ? `n° ${task.pr_number} ` : ''}de ${label(task)} fusionnée. ${result.message}` };
+    case 'waiting':
+      return {
+        kind: 'fusionner',
+        status: 'queued',
+        chantier_id: task.id,
+        message: `${result.message} La fusion sera refaite toute seule dès que c’est prêt (une vérification par minute, 45 minutes au plus) et tu seras prévenu.`,
+      };
+    case 'refused':
+      return refused('fusionner', result.message, task.id);
+    case 'error':
+      return { kind: 'fusionner', status: 'error', chantier_id: task.id, message: `Fusion impossible pour l’instant : ${result.message}` };
+  }
+}
+
+async function close(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'fermer' }>): Promise<ActionResult> {
+  const r = await resolve(deps, 'fermer', projectId, block.chantier);
+  if ('result' in r) return r.result;
+  const task = r.task;
+  const from: RunState[] = ['draft', 'queued', 'running', 'reported', 'failed'];
+  if (task.run_state === 'merging') return refused('fermer', `La fusion de ${label(task)} est en cours : attends son résultat.`, task.id);
+  if (isFinished(task.run_state) || !from.includes(task.run_state)) {
+    return refused('fermer', `Le chantier ${label(task)} est déjà « ${RUN_STATE_LABELS[task.run_state]} ».`, task.id);
+  }
+  // La PR et la branche sont fermées sur GitHub ; si GitHub ne répond pas, le chantier est quand même abandonné.
+  let github = '';
+  if (task.branch && task.run_state !== 'draft' && task.run_state !== 'queued') {
+    const closed = await deps.github({ action: 'close_pr', task_id: task.id });
+    if (!closed.ok) github = ` (la PR n’a pas pu être fermée sur GitHub : ${closed.message})`;
+    else if (closed.data.closed === true) github = ' La PR est fermée sur GitHub.';
+  }
+  const row = await deps.store.moveTask(task.id, from, { run_state: 'cancelled', attention: '' });
+  if (!row) return refused('fermer', `Le chantier ${label(task)} a changé d’état entre-temps : relis l’état des chantiers.`, task.id);
+  if (task.run_state === 'running') deps.manager.abort(task.id);
+  else await deps.manager.cleanup(task.id);
+  const why = block.raison ? ` Raison : ${oneLine(block.raison, 200)}` : '';
+  return { kind: 'fermer', status: 'done', chantier_id: task.id, message: `Chantier ${label(task)} abandonné.${github}${why}` };
+}
+
+/** Exécute un bloc ; une exception devient une erreur lisible, jamais un plantage. */
+async function execute(deps: ActionDeps, projectId: string, block: MasterBlock): Promise<ActionResult> {
+  try {
+    switch (block.kind) {
+      case 'chantier':
+        return await createChantier(deps, projectId, block);
+      case 'corriger':
+        return await correct(deps, projectId, block);
+      case 'fusionner':
+        return await merge(deps, projectId, block);
+      case 'fermer':
+        return await close(deps, projectId, block);
+      case 'note': {
+        await deps.store.addNote(projectId, oneLine(block.texte, 120), block.texte.length > 120 ? block.texte : '');
+        return { kind: 'note', status: 'done', message: `Prochaine étape ajoutée : ${oneLine(block.texte, 140)}` };
+      }
+      case 'question':
+        // Rien à exécuter : la carte et la notification demandent la décision à Antoine.
+        return { kind: 'question', status: 'done', message: block.texte };
+    }
+  } catch (e) {
+    return { kind: block.kind, status: 'error', message: `Erreur technique : ${safeError(e, 200)}` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Une réponse du Master
+// ---------------------------------------------------------------------------
+
+const FAILING = new Set(['refused', 'invalid', 'error']);
+
+/** Combien de réponses du Master de suite (en comptant la dernière) ont eu des actions en échec, depuis le dernier message d'Antoine. */
+async function failingStreak(store: ChantierStore, chatId: string): Promise<number> {
+  let streak = 0;
+  for (const m of await store.recentMessages(chatId, 12)) {
+    if (m.role === 'user' && m.kind === 'text') break;
+    if (m.role === 'assistant' && m.status === 'done') {
+      if (m.actions.some((a) => FAILING.has(a.status))) streak++;
+      else break;
+    }
+  }
+  return streak;
+}
+
+/**
+ * Exécute les blocs de la réponse `text` du Master et enregistre leurs résultats. Renvoie les résultats.
+ * Les actions qui échouent sont renvoyées au Master (message automatique) sauf si cela tourne en boucle.
+ */
+export async function runMasterActions(
+  deps: ActionDeps,
+  o: { chatId: string; projectId: string; messageId: string; text: string },
+): Promise<ActionResult[]> {
+  const parsed = parseMasterBlocks(o.text);
+  const results: ActionResult[] = [];
+  for (const p of parsed) {
+    results.push(p.ok ? await execute(deps, o.projectId, p.block) : { kind: p.lang, status: 'invalid', message: `Bloc « ${p.lang} » refusé : ${p.error}` });
+  }
+  if (results.length > 0) {
+    await deps.store.setActions(o.messageId, results);
+    deps.log(`↳ Master : ${results.map((r) => `${r.kind} ${r.status}`).join(', ')}`);
+  }
+
+  const failing = results.filter((r) => FAILING.has(r.status));
+  if (failing.length > 0) {
+    if ((await failingStreak(deps.store, o.chatId)) <= MAX_FAILING_TURNS) {
+      const lines = failing.map((r) => `- ${r.kind} : ${r.status === 'invalid' ? 'bloc invalide' : r.status === 'refused' ? 'refusé' : 'erreur'}. ${r.message}`);
+      await deps.store.addMessage(o.chatId, {
+        role: 'user',
+        kind: 'event',
+        content:
+          '[Résultat automatique d’IA Master, ce n’est pas un message d’Antoine]\n' +
+          `${failing.length} de tes actions n’ont pas été exécutées :\n${lines.join('\n')}\n` +
+          'Corrige si c’est possible (bloc corrigé, autre action), sinon explique la situation à Antoine en deux phrases.',
+      });
+    } else {
+      deps.log('↳ Master : actions en échec plusieurs fois de suite, je ne le relance plus tout seul.');
+    }
+  }
+  // Réponse à tout message arrivé pendant qu'il répondait (rapport, résultat d'action) ; sans effet s'il n'y en a pas.
+  await deps.manager.requestReply(o.projectId).catch((e) => deps.log(`↳ Réponse du Master non demandée : ${safeError(e, 160)}`));
+  return results;
+}

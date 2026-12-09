@@ -11,10 +11,48 @@ export const CLAUDE_MODELS = [
 /** Outils permis pendant une discussion : recherche web et lecture dans le dossier du projet. */
 const CHAT_TOOLS = 'WebSearch,WebFetch,Read,Glob,Grep';
 
-export function claudeArgs(o: { model?: string | null; resume?: string | null; systemPromptFile?: string | null }) {
+/**
+ * Session de travail d'un chantier : elle lit et écrit dans son dossier (un clone du dépôt), lance les commandes du
+ * projet (tests, lint, build) et committe en local. Tout le reste est refusé d'office (mode « dontAsk » : ce qui n'est pas
+ * permis est refusé, sans question) : ni recherche sur le web, ni réseau git, ni suppression de fichiers hors git.
+ * Le jeton GitHub n'existe pas pour cette session : c'est le moteur qui pousse, avec son propre git.
+ */
+export const WORKER_ALLOWED_TOOLS = [
+  'Read',
+  'Edit',
+  'Write',
+  'Glob',
+  'Grep',
+  'Task',
+  'Agent',
+  // git : local seulement.
+  ...['status', 'diff', 'log', 'show', 'add', 'commit', 'merge', 'checkout', 'branch', 'stash', 'rm', 'mv', 'restore', 'rev-parse', 'ls-files', 'blame'].map((c) => `Bash(git ${c}:*)`),
+  // Commandes de vérification et de construction des projets courants.
+  ...['npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'deno', 'python', 'python3', 'pytest', 'cargo', 'go', 'make', 'tsc', 'eslint', 'ls', 'cat', 'echo', 'mkdir', 'pwd', 'wc', 'head', 'tail', 'sort', 'diff', 'test', 'true'].map((c) => `Bash(${c}:*)`),
+];
+
+/** Refusé même si une règle plus large le permettait (la liste de refus l'emporte). */
+export const WORKER_DENIED_TOOLS = [
+  'WebFetch',
+  'WebSearch',
+  ...['push', 'fetch', 'pull', 'clone', 'remote', 'config', 'credential', 'submodule', 'reset --hard', 'clean'].map((c) => `Bash(git ${c}:*)`),
+  ...['curl', 'wget', 'ssh', 'scp', 'sftp', 'nc', 'gh', 'sudo', 'su', 'chmod', 'chown', 'rm', 'dd', 'kill', 'pkill', 'env', 'printenv', 'export'].map((c) => `Bash(${c}:*)`),
+];
+
+export function claudeArgs(o: {
+  model?: string | null;
+  resume?: string | null;
+  systemPromptFile?: string | null;
+  /** chat : discussion (lecture seule). worker : session de travail d'un chantier. */
+  mode?: 'chat' | 'worker';
+}) {
   // Le message est envoyé sur l'entrée standard : rien de long ni de spécial sur la ligne de commande.
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
-  args.push('--permission-mode', 'dontAsk', '--tools', CHAT_TOOLS, '--allowedTools', 'WebSearch,WebFetch,Read(./fichiers-joints/**)');
+  if (o.mode === 'worker') {
+    args.push('--permission-mode', 'dontAsk', '--allowedTools', WORKER_ALLOWED_TOOLS.join(','), '--disallowedTools', WORKER_DENIED_TOOLS.join(','));
+  } else {
+    args.push('--permission-mode', 'dontAsk', '--tools', CHAT_TOOLS, '--allowedTools', 'WebSearch,WebFetch,Read(./fichiers-joints/**)');
+  }
   if (o.model) args.push('--model', o.model);
   if (o.resume) args.push('--resume', o.resume);
   if (o.systemPromptFile) args.push('--append-system-prompt-file', o.systemPromptFile);

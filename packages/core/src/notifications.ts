@@ -9,9 +9,10 @@ import { formatDuration, viewQuota } from './quotas.ts';
 // Types de notification et réglages
 // ---------------------------------------------------------------------------
 
-export const NOTIFICATION_TYPES = ['reply', 'review', 'down', 'limit', 'reset'] as const;
+export const NOTIFICATION_TYPES = ['reply', 'review', 'report', 'merged', 'failed', 'down', 'limit', 'reset'] as const;
 /**
- * reply : une IA a fini de répondir. review : une partie passe « À relire ».
+ * reply : une IA a fini de répondre. review : le Master ou un chantier a besoin d'Antoine (question, fusion refusée…).
+ * report : le rapport d'un chantier est arrivé. merged : une PR a été fusionnée. failed : un chantier a échoué.
  * down : le serveur ou un compte ne répond plus (et revient). limit : limite d'abonnement atteinte.
  * reset : la limite est de nouveau disponible.
  */
@@ -22,7 +23,10 @@ export type NotificationPrefs = Record<NotificationType, boolean>;
 
 export const NOTIFICATION_INFO: Record<NotificationType, { label: string; hint: string }> = {
   reply: { label: 'Réponse d’une IA', hint: 'Quand une IA a fini de répondre dans une discussion.' },
-  review: { label: 'Partie à relire', hint: 'Quand une partie de projet passe à « À relire ».' },
+  review: { label: 'À toi de jouer', hint: 'Quand le Master ou un chantier a besoin de toi (question, fusion refusée…).' },
+  report: { label: 'Rapport de chantier', hint: 'Quand Claude Code a fini un chantier et que son rapport est arrivé au Master.' },
+  merged: { label: 'PR fusionnée', hint: 'Quand le Master a fusionné la PR d’un chantier.' },
+  failed: { label: 'Chantier en échec', hint: 'Quand le travail d’un chantier a planté.' },
   down: { label: 'Panne', hint: 'Quand ton serveur ou un compte IA ne répond plus, puis quand il revient.' },
   limit: { label: 'Limite atteinte', hint: 'Quand un abonnement a atteint sa limite (5 heures, semaine…).' },
   reset: { label: 'Limite remise à zéro', hint: 'Quand une limite est de nouveau disponible.' },
@@ -85,16 +89,75 @@ export function replyMessage(chat: Pick<Chat, 'id' | 'kind' | 'task_id' | 'title
   };
 }
 
-/** Une partie de projet est prête à être relue. */
-export function reviewMessage(task: { id: string; title: string }, projectName: string | null): PushMessage {
+/**
+ * Un chantier attend Antoine : `attention` dit pourquoi (fusion refusée…). Sans motif, c'est une ancienne partie passée
+ * à « À relire » à la main.
+ */
+export function reviewMessage(
+  task: { id: string; title: string },
+  projectName: string | null,
+  attention = '',
+): PushMessage {
+  const why = truncate(attention, 140);
   return {
     type: 'review',
-    title: `À relire : ${truncate(task.title, 70)}`,
-    body: projectName
-      ? `Projet « ${truncate(projectName, 60)} » : cette partie est prête à être relue.`
-      : 'Cette partie est prête à être relue.',
+    title: why ? `À toi de jouer : ${truncate(task.title, 70)}` : `À relire : ${truncate(task.title, 70)}`,
+    body: why
+      ? why
+      : projectName
+        ? `Projet « ${truncate(projectName, 60)} » : cette partie est prête à être relue.`
+        : 'Cette partie est prête à être relue.',
     url: taskPath(task.id),
     tag: `review-${task.id}`,
+  };
+}
+
+/** Le Master pose une question à Antoine (bloc « question »). */
+export function questionMessage(question: string, projectName: string | null, projectId: string): PushMessage {
+  return {
+    type: 'review',
+    title: projectName ? `Le Master a besoin de toi : ${truncate(projectName, 60)}` : 'Le Master a besoin de toi',
+    body: plainSnippet(question) || 'Il attend ta réponse.',
+    url: `/projets/${projectId}`,
+    tag: `question-${projectId}`,
+  };
+}
+
+/** Le rapport d'un chantier est arrivé dans la conversation du Master. */
+export function reportMessage(task: { id: string; title: string }, projectName: string | null): PushMessage {
+  return {
+    type: 'report',
+    title: `Rapport reçu : ${truncate(task.title, 70)}`,
+    body: projectName
+      ? `Projet « ${truncate(projectName, 60)} » : le Master relit le travail de Claude Code.`
+      : 'Le Master relit le travail de Claude Code.',
+    url: taskPath(task.id),
+    tag: `report-${task.id}`,
+  };
+}
+
+/** La PR d'un chantier a été fusionnée. */
+export function mergedMessage(
+  task: { id: string; title: string; pr_number: number | null },
+  projectName: string | null,
+): PushMessage {
+  return {
+    type: 'merged',
+    title: `PR fusionnée : ${truncate(task.title, 70)}`,
+    body: `${task.pr_number ? `La PR n° ${task.pr_number}` : 'La PR'} est fusionnée${projectName ? ` dans « ${truncate(projectName, 60)} »` : ''}.`,
+    url: taskPath(task.id),
+    tag: `merged-${task.id}`,
+  };
+}
+
+/** Le travail d'un chantier a échoué. */
+export function failedMessage(task: { id: string; title: string }, reason: string): PushMessage {
+  return {
+    type: 'failed',
+    title: `Chantier en échec : ${truncate(task.title, 70)}`,
+    body: truncate(reason, 140) || 'Le travail de Claude Code a planté.',
+    url: taskPath(task.id),
+    tag: `failed-${task.id}`,
   };
 }
 

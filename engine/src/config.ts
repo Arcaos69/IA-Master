@@ -35,6 +35,11 @@ export function workspaceDir(name: string): string {
   return join(dataDir(), 'espaces', name.replace(/[^a-zA-Z0-9_-]/g, '_'));
 }
 
+/** Dossier d'un chantier : `code/` (le clone sur lequel Claude Code travaille) et les fichiers du moteur à côté. */
+export function chantierDir(taskId: string): string {
+  return join(dataDir(), 'chantiers', taskId.replace(/[^a-zA-Z0-9_-]/g, '_'));
+}
+
 const file = () => join(dataDir(), 'moteur.json');
 
 export function defaultConfig(): EngineConfig {

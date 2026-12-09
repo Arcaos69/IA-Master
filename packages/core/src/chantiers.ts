@@ -1,0 +1,343 @@
+// Chantiers : les « tâches » (tasks) d'un projet, lancées et suivies automatiquement par le Master.
+// Un chantier = une branche Git, une session Claude Code de travail, une PR. Logique pure (sans réseau ni base) :
+// états, passages permis, correspondance avec tasks.status, file d'attente, noms de branche, rapport.
+// Les mêmes règles sont vérifiées côté base par la migration 20261209150000_master_chantiers.sql
+// (chantier_transition_allowed, chantier_status) : les tests des deux côtés attendent les mêmes tableaux.
+import type { Task } from './database.ts';
+import type { TaskStatus } from './domain.ts';
+
+export const RUN_STATES = [
+  'draft',
+  'queued',
+  'running',
+  'reported',
+  'merging',
+  'merged',
+  'failed',
+  'cancelled',
+  'closed',
+] as const;
+/**
+ * draft : en attente, pas lancé (les anciennes parties). queued : lancé, attend une place (2 chantiers en même temps
+ * au maximum). running : Claude Code travaille. reported : rapport reçu, le Master relit. merging : fusion demandée,
+ * en attente des tests. merged : PR fusionnée. failed : le travail a planté. cancelled : abandonné (fermé sans
+ * fusion). closed : terminé sans PR (anciennes parties finies).
+ */
+export type RunState = (typeof RUN_STATES)[number];
+
+export const RUN_STATE_LABELS: Record<RunState, string> = {
+  draft: 'En attente',
+  queued: 'En file',
+  running: 'En cours',
+  reported: 'Rapport reçu',
+  merging: 'Fusion en cours',
+  merged: 'Fusionné',
+  failed: 'En échec',
+  cancelled: 'Abandonné',
+  closed: 'Terminé',
+};
+
+export function isRunState(value: unknown): value is RunState {
+  return typeof value === 'string' && (RUN_STATES as readonly string[]).includes(value);
+}
+
+/** Chantiers qui travaillent en même temps sur un serveur ; les autres attendent en file. */
+export const MAX_PARALLEL_CHANTIERS = 2;
+/** Chantiers non terminés par projet : au-delà, le Master doit d'abord en finir (garde-fou contre un emballement). */
+export const MAX_OPEN_CHANTIERS = 12;
+
+// ---------------------------------------------------------------------------
+// Passages permis (machine d'états)
+// ---------------------------------------------------------------------------
+
+export const TRANSITIONS: Record<RunState, readonly RunState[]> = {
+  draft: ['queued', 'cancelled', 'closed'],
+  queued: ['running', 'cancelled'],
+  // running → queued : le serveur a redémarré, le chantier repart (même session Claude Code).
+  running: ['reported', 'failed', 'cancelled', 'queued'],
+  // reported → queued : le Master demande une correction ; reported → merged : fusionné à la main sur GitHub.
+  reported: ['queued', 'merging', 'merged', 'cancelled'],
+  merging: ['merged', 'reported', 'cancelled'],
+  merged: [],
+  failed: ['queued', 'cancelled'],
+  cancelled: ['queued'],
+  closed: [],
+};
+
+export function canTransition(from: RunState, to: RunState): boolean {
+  return from === to || TRANSITIONS[from].includes(to);
+}
+
+/** Terminé pour de bon : plus rien ne se passera sur ce chantier. */
+export function isFinished(state: RunState): boolean {
+  return state === 'merged' || state === 'closed' || state === 'cancelled';
+}
+
+/** Le chantier occupe une place ou attend son tour (il compte dans les 2 en même temps et dans le plafond). */
+export function isOpen(state: RunState): boolean {
+  return !isFinished(state);
+}
+
+/**
+ * Colonne tasks.status qui correspond à l'état d'un chantier (elle sert à l'accueil Atelier et aux notifications) :
+ * fini ou abandonné → « Fini » ; attend Antoine (attention) → « À relire » ; pas lancé → « À faire » ; sinon « En cours ».
+ */
+export function statusFor(state: RunState, attention: string): TaskStatus {
+  if (isFinished(state)) return 'done';
+  if (attention.trim() !== '') return 'review';
+  return state === 'draft' ? 'todo' : 'in_progress';
+}
+
+// ---------------------------------------------------------------------------
+// Affichage et actions d'Antoine (l'app et les notifications lisent les mêmes règles)
+// ---------------------------------------------------------------------------
+
+/**
+ * Couleur de la pastille d'un chantier : attention (Antoine doit agir), active (ça travaille), waiting (en file ou en
+ * attente), done (fusionné ou terminé), failed (échec), muted (abandonné).
+ */
+export type ChantierTone = 'attention' | 'active' | 'waiting' | 'done' | 'failed' | 'muted';
+
+export function chantierTone(c: Pick<Task, 'run_state' | 'attention'>): ChantierTone {
+  switch (c.run_state) {
+    case 'merged':
+    case 'closed':
+      return 'done';
+    case 'cancelled':
+      return 'muted';
+    case 'failed':
+      return 'failed';
+    default:
+      if (c.attention.trim() !== '') return 'attention';
+      if (c.run_state === 'draft' || c.run_state === 'queued') return 'waiting';
+      return 'active';
+  }
+}
+
+const TONE_ORDER: Record<ChantierTone, number> = { attention: 0, failed: 1, active: 2, waiting: 3, done: 4, muted: 5 };
+
+/** Ordre de la liste : ce qui attend Antoine, puis ce qui travaille, puis l'attente ; les finis en dernier, du plus récent au plus ancien. */
+export function sortChantiers<T extends Pick<Task, 'run_state' | 'attention' | 'created_at' | 'updated_at'>>(list: readonly T[]): T[] {
+  return [...list].sort((a, b) => {
+    const ta = TONE_ORDER[chantierTone(a)];
+    const tb = TONE_ORDER[chantierTone(b)];
+    if (ta !== tb) return ta - tb;
+    // Finis : le plus récent d'abord. Ouverts : le plus ancien d'abord (l'ordre de la file).
+    return ta >= TONE_ORDER.done ? b.updated_at.localeCompare(a.updated_at) : a.created_at.localeCompare(b.created_at);
+  });
+}
+
+/**
+ * Ce qu'Antoine peut faire à la main sur un chantier : fusionner la PR (même règles côté serveur que pour le Master,
+ * mais « Fusion automatique » coupée ne le bloque pas), l'abandonner, le relancer après un échec, ou clore une
+ * ancienne partie sans lancement.
+ */
+export type ChantierAction = 'merge' | 'abandon' | 'retry' | 'finish';
+
+export function chantierActions(c: Pick<Task, 'run_state' | 'pr_number'>): ChantierAction[] {
+  switch (c.run_state) {
+    case 'draft':
+      return ['finish', 'abandon'];
+    case 'queued':
+    case 'running':
+      return ['abandon'];
+    case 'reported':
+      return c.pr_number ? ['merge', 'abandon'] : ['abandon'];
+    case 'failed':
+      return ['retry', 'abandon'];
+    default:
+      // merging : la fusion se termine toute seule ; merged, cancelled, closed : terminés.
+      return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Noms : identifiant court, branche
+// ---------------------------------------------------------------------------
+
+/** Identifiant court (8 caractères) que le Master et Antoine voient et que les blocs acceptent. */
+export function shortId(id: string): string {
+  return id.replace(/-/g, '').slice(0, 8).toLowerCase();
+}
+
+/** Titre → morceau de nom de branche : minuscules, sans accents, tirets, 40 caractères au plus. */
+export function slugify(title: string, max = 40): string {
+  const slug = title
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, max)
+    .replace(/-+$/g, '');
+  return slug || 'chantier';
+}
+
+export const BRANCH_PREFIX = 'ia-master/';
+const BRANCH_RE = /^ia-master\/[0-9a-f]{8}-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** « ia-master/<id court>-<titre> » : jamais d'autre forme de branche pour un chantier. */
+export function chantierBranch(id: string, title: string): string {
+  return `${BRANCH_PREFIX}${shortId(id)}-${slugify(title)}`;
+}
+
+export function isChantierBranch(branch: unknown): branch is string {
+  return typeof branch === 'string' && branch.length <= 80 && BRANCH_RE.test(branch);
+}
+
+/**
+ * Chantier désigné par le Master : identifiant complet, ou début (6 caractères au moins) de l'identifiant.
+ * `null` si rien ne correspond, `'ambigu'` si plusieurs correspondent.
+ */
+export function findChantier<T extends { id: string }>(ref: string, chantiers: readonly T[]): T | null | 'ambigu' {
+  const wanted = ref.trim().toLowerCase();
+  if (!/^[0-9a-f-]{6,36}$/.test(wanted)) return null;
+  const exact = chantiers.find((c) => c.id.toLowerCase() === wanted);
+  if (exact) return exact;
+  const plain = wanted.replace(/-/g, '');
+  if (plain.length < 6) return null;
+  const hits = chantiers.filter((c) => c.id.replace(/-/g, '').toLowerCase().startsWith(plain));
+  return hits.length === 1 ? hits[0] : hits.length > 1 ? 'ambigu' : null;
+}
+
+// ---------------------------------------------------------------------------
+// File d'attente : 2 chantiers en même temps au maximum
+// ---------------------------------------------------------------------------
+
+/**
+ * Chantiers à démarrer maintenant : les plus anciens de la file, dans la limite des places libres.
+ * `running` = chantiers déjà en cours sur ce moteur.
+ */
+export function pickToStart<T extends Pick<Task, 'id' | 'queued_at' | 'created_at'>>(
+  queued: readonly T[],
+  running: number,
+  max = MAX_PARALLEL_CHANTIERS,
+): T[] {
+  const free = Math.max(0, max - Math.max(0, running));
+  return [...queued]
+    .sort((a, b) => (a.queued_at ?? a.created_at).localeCompare(b.queued_at ?? b.created_at) || a.id.localeCompare(b.id))
+    .slice(0, free);
+}
+
+/**
+ * Compte Claude pour un chantier : un compte prêt qui a déjà la session de ce chantier (pour la reprendre), sinon le
+ * moins occupé. Jamais Gemini. `busy` = chantiers en cours par compte.
+ */
+export function pickWorkerProfile<P extends { id: string; tool: string; ready: boolean }>(
+  profiles: readonly P[],
+  sessions: Record<string, string>,
+  busy: Readonly<Record<string, number>>,
+): P | null {
+  const claude = profiles.filter((p) => p.tool === 'claude' && p.ready);
+  const resumable = claude.find((p) => sessions[p.id]);
+  if (resumable) return resumable;
+  return [...claude].sort((a, b) => (busy[a.id] ?? 0) - (busy[b.id] ?? 0) || a.id.localeCompare(b.id))[0] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Rapport d'un chantier (message envoyé au Master)
+// ---------------------------------------------------------------------------
+
+/** Garde le début et la fin d'un texte trop long, en le disant. */
+export function truncateMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const keep = Math.max(0, max - 60);
+  const head = Math.ceil(keep * 0.7);
+  const tail = keep - head;
+  const cut = text.length - head - tail;
+  return `${text.slice(0, head)}\n[… ${cut} caractères retirés …]\n${tail > 0 ? text.slice(text.length - tail) : ''}`;
+}
+
+export const REPORT_SUMMARY_MAX = 6000;
+export const REPORT_DIFF_MAX = 14000;
+
+export type ChantierReportInput = {
+  title: string;
+  id: string;
+  attempt: number;
+  /** Dernier message de Claude Code. */
+  summary: string;
+  /** Sortie de « git diff --stat » par rapport à la branche par défaut ; vide : aucun changement. */
+  diffStat: string;
+  diff: string;
+  branch: string;
+  pr: { number: number; url: string } | null;
+  /** État des tests de la PR au moment du rapport, en une phrase, ou null si inconnu. */
+  tests: string | null;
+  /** Ce que le moteur n'a pas pu faire (poussée refusée, PR non créée…). */
+  problems: string[];
+};
+
+/** Texte du rapport posté dans la conversation du Master (marqué « rapport » : l'app l'affiche comme une carte). */
+export function buildChantierReport(r: ChantierReportInput): string {
+  const lines = [
+    `[Rapport automatique d’IA Master, ce n’est pas un message d’Antoine]`,
+    `Rapport du chantier « ${r.title} » [${shortId(r.id)}], tentative ${r.attempt}.`,
+    '',
+    r.pr ? `PR : #${r.pr.number} ${r.pr.url}` : 'PR : aucune (rien n’a été poussé).',
+    `Branche : ${r.branch}`,
+    `Tests : ${r.tests ?? 'état inconnu (la CI de GitHub n’a pas encore répondu).'}`,
+  ];
+  for (const p of r.problems) lines.push(`Problème : ${p}`);
+  lines.push('', 'Résumé de Claude Code :', truncateMiddle(r.summary.trim() || '(aucun résumé)', REPORT_SUMMARY_MAX));
+  lines.push('', 'Fichiers modifiés (git diff --stat) :', r.diffStat.trim() || '(aucun changement)');
+  if (r.diff.trim()) {
+    lines.push('', 'Diff (tronqué si trop long) :', '````diff', truncateMiddle(r.diff.trim(), REPORT_DIFF_MAX), '````');
+  }
+  return lines.join('\n');
+}
+
+/** Message automatique court pour le Master (échec, fusion refusée, fusion faite plus tard…). */
+export function buildChantierEvent(c: { id: string; title: string }, text: string): string {
+  return `[Événement automatique d’IA Master, ce n’est pas un message d’Antoine]\nChantier « ${c.title} » [${shortId(c.id)}] : ${text}`;
+}
+
+// ---------------------------------------------------------------------------
+// Lecture d'un message automatique (l'app l'affiche comme une carte, jamais comme du texte brut)
+// ---------------------------------------------------------------------------
+
+export type AutoMessage = {
+  /** Titre du chantier dont parle le message, ou null. */
+  title: string | null;
+  /** Identifiant court du chantier (« 3f9a1c2b »), ou null. */
+  id: string | null;
+  /** Numéro du passage de Claude Code (rapport), ou null. */
+  attempt: number | null;
+  pr: { number: number; url: string } | null;
+  /** État des tests de la PR tel que le rapport le dit, ou null. */
+  tests: string | null;
+  problems: string[];
+  /** Ce que dit l'événement (« la fusion est refusée… »), ou le message entier sans son en-tête. */
+  text: string;
+};
+
+const AUTO_HEADER = /^\[[^\]\n]*(?:automatique d’IA Master)[^\]\n]*\]\n?/;
+
+/** Le message sans sa première ligne d'en-tête « [Rapport automatique d’IA Master, ce n’est pas un message d’Antoine] ». */
+export function autoMessageBody(content: string): string {
+  return content.replace(AUTO_HEADER, '').trim();
+}
+
+/** Lit un rapport ou un événement posté par le moteur (voir buildChantierReport et buildChantierEvent). */
+export function parseAutoMessage(content: string): AutoMessage {
+  const body = autoMessageBody(content);
+  const out: AutoMessage = { title: null, id: null, attempt: null, pr: null, tests: null, problems: [], text: body };
+  const report = /^Rapport du chantier « (.+?) » \[([0-9a-f]{8})\], tentative (\d+)\./m.exec(body);
+  if (report) {
+    out.title = report[1];
+    out.id = report[2];
+    out.attempt = Number(report[3]);
+    const pr = /^PR : #(\d+) (https:\/\/\S+)/m.exec(body);
+    if (pr) out.pr = { number: Number(pr[1]), url: pr[2] };
+    out.tests = /^Tests : (.+)$/m.exec(body)?.[1]?.trim() ?? null;
+    out.problems = [...body.matchAll(/^Problème : (.+)$/gm)].map((m) => m[1].trim());
+    return out;
+  }
+  const event = /^Chantier « (.+?) » \[([0-9a-f]{8})\] : ([\s\S]*)$/.exec(body);
+  if (event) {
+    out.title = event[1];
+    out.id = event[2];
+    out.text = event[3].trim();
+  }
+  return out;
+}

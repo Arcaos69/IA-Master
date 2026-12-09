@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  buildChantierEvent,
+  buildChantierReport,
+  canTransition,
+  chantierActions,
+  autoMessageBody,
+  chantierBranch,
+  chantierTone,
+  findChantier,
+  isChantierBranch,
+  isFinished,
+  parseAutoMessage,
+  pickToStart,
+  pickWorkerProfile,
+  REPORT_DIFF_MAX,
+  RUN_STATES,
+  type RunState,
+  shortId,
+  slugify,
+  sortChantiers,
+  statusFor,
+  TRANSITIONS,
+  truncateMiddle,
+} from './chantiers.ts';
+import { fixtureTask } from './fixtures.ts';
+
+// Ce tableau est aussi dans supabase/tests/chantiers.test.sql : les deux côtés doivent dire la même chose.
+const ALLOWED: [RunState, RunState][] = [
+  ['draft', 'queued'],
+  ['draft', 'cancelled'],
+  ['draft', 'closed'],
+  ['queued', 'running'],
+  ['queued', 'cancelled'],
+  ['running', 'reported'],
+  ['running', 'failed'],
+  ['running', 'cancelled'],
+  ['running', 'queued'],
+  ['reported', 'queued'],
+  ['reported', 'merging'],
+  ['reported', 'merged'],
+  ['reported', 'cancelled'],
+  ['merging', 'merged'],
+  ['merging', 'reported'],
+  ['merging', 'cancelled'],
+  ['failed', 'queued'],
+  ['failed', 'cancelled'],
+  ['cancelled', 'queued'],
+];
+
+test('machine d’états : seuls les passages prévus sont permis', () => {
+  for (const from of RUN_STATES) {
+    for (const to of RUN_STATES) {
+      const expected = from === to || ALLOWED.some(([a, b]) => a === from && b === to);
+      assert.equal(canTransition(from, to), expected, `${from} → ${to}`);
+    }
+  }
+  assert.equal(ALLOWED.length, Object.values(TRANSITIONS).reduce((n, l) => n + l.length, 0));
+});
+
+test('machine d’états : fusionné et terminé sont définitifs, un échec se relance', () => {
+  assert.deepEqual(TRANSITIONS.merged, []);
+  assert.deepEqual(TRANSITIONS.closed, []);
+  assert.ok(canTransition('failed', 'queued'));
+  assert.ok(!canTransition('merged', 'queued'));
+  assert.ok(!canTransition('queued', 'merged'), 'on ne fusionne pas un chantier jamais travaillé');
+  assert.ok(!canTransition('running', 'merged'), 'ni sans rapport');
+  assert.ok(!canTransition('draft', 'running'), 'il passe d’abord par la file');
+});
+
+test('correspondance avec tasks.status (même tableau que le test SQL)', () => {
+  const expected: Record<RunState, [string, string]> = {
+    // [sans attention, avec attention]
+    draft: ['todo', 'review'],
+    queued: ['in_progress', 'review'],
+    running: ['in_progress', 'review'],
+    reported: ['in_progress', 'review'],
+    merging: ['in_progress', 'review'],
+    merged: ['done', 'done'],
+    failed: ['in_progress', 'review'],
+    cancelled: ['done', 'done'],
+    closed: ['done', 'done'],
+  };
+  for (const state of RUN_STATES) {
+    assert.equal(statusFor(state, ''), expected[state][0], `${state} sans attention`);
+    assert.equal(statusFor(state, 'à toi'), expected[state][1], `${state} avec attention`);
+    assert.equal(statusFor(state, '   '), expected[state][0], `${state} : un motif blanc ne compte pas`);
+  }
+  assert.ok(isFinished('merged') && isFinished('cancelled') && isFinished('closed') && !isFinished('failed'));
+});
+
+test('identifiants et noms de branche', () => {
+  const id = '3f9a1c2b-1111-4222-8333-444455556666';
+  assert.equal(shortId(id), '3f9a1c2b');
+  assert.equal(slugify('Écran de connexion (v2) !'), 'ecran-de-connexion-v2');
+  assert.equal(slugify('   ///   '), 'chantier');
+  assert.equal(slugify('a'.repeat(100)).length, 40);
+  assert.equal(chantierBranch(id, 'Écran de connexion'), 'ia-master/3f9a1c2b-ecran-de-connexion');
+  assert.ok(isChantierBranch(chantierBranch(id, 'Écran de connexion')));
+  for (const bad of ['main', 'ia-master/xyz-x', 'ia-master/3f9a1c2b-', 'ia-master/3f9a1c2b-A', '../etc', 'ia-master/3f9a1c2b-a b', 42, null]) {
+    assert.equal(isChantierBranch(bad), false, String(bad));
+  }
+});
+
+test('le Master désigne un chantier par son identifiant, complet ou court', () => {
+  const a = { id: '3f9a1c2b-1111-4222-8333-444455556666' };
+  const b = { id: '3f9a1c2c-1111-4222-8333-444455556666' };
+  assert.equal(findChantier('3f9a1c2b', [a, b]), a);
+  assert.equal(findChantier(' 3F9A1C2B ', [a, b]), a);
+  assert.equal(findChantier(a.id, [a, b]), a);
+  assert.equal(findChantier('3f9a1c', [a, b]), 'ambigu');
+  assert.equal(findChantier('aaaaaaaa', [a, b]), null);
+  assert.equal(findChantier('3f9a', [a, b]), null, 'trop court');
+  assert.equal(findChantier('pas un id', [a, b]), null);
+});
+
+test('file d’attente : 2 chantiers en même temps, les plus anciens d’abord', () => {
+  const q = (id: string, at: string | null) => fixtureTask({ id, run_state: 'queued', queued_at: at, created_at: '2026-12-09T09:00:00Z' });
+  const queue = [q('c', '2026-12-09T10:03:00Z'), q('a', '2026-12-09T10:01:00Z'), q('b', '2026-12-09T10:02:00Z')];
+  assert.deepEqual(pickToStart(queue, 0).map((t) => t.id), ['a', 'b']);
+  assert.deepEqual(pickToStart(queue, 1).map((t) => t.id), ['a']);
+  assert.deepEqual(pickToStart(queue, 2), []);
+  assert.deepEqual(pickToStart(queue, 5), []);
+  assert.deepEqual(pickToStart(queue, 0, 1).map((t) => t.id), ['a']);
+  assert.deepEqual(pickToStart([], 0), []);
+  // Sans date d'entrée en file, c'est la date de création qui compte.
+  assert.deepEqual(
+    pickToStart([q('z', null), { ...q('y', null), created_at: '2026-12-09T08:00:00Z' }], 1).map((t) => t.id),
+    ['y'],
+  );
+});
+
+test('compte Claude d’un chantier : celui qui a la session, sinon le moins occupé, jamais Gemini', () => {
+  const p = (id: string, tool = 'claude', ready = true) => ({ id, tool, ready });
+  const profiles = [p('claude-1'), p('claude-2'), p('antigravity', 'antigravity')];
+  assert.equal(pickWorkerProfile(profiles, {}, {})?.id, 'claude-1');
+  assert.equal(pickWorkerProfile(profiles, {}, { 'claude-1': 1 })?.id, 'claude-2');
+  assert.equal(pickWorkerProfile(profiles, { 'claude-2': 's' }, { 'claude-2': 3 })?.id, 'claude-2');
+  assert.equal(pickWorkerProfile([p('claude-1', 'claude', false), p('claude-2')], { 'claude-1': 's' }, {})?.id, 'claude-2');
+  assert.equal(pickWorkerProfile([p('antigravity', 'antigravity')], {}, {}), null);
+  assert.equal(pickWorkerProfile([], {}, {}), null);
+});
+
+test('texte trop long : début et fin gardés, la coupe est dite', () => {
+  assert.equal(truncateMiddle('court', 100), 'court');
+  const cut = truncateMiddle('a'.repeat(200) + 'b'.repeat(200), 200);
+  assert.ok(cut.length <= 260);
+  assert.match(cut, /caractères retirés/);
+  assert.ok(cut.startsWith('aaa') && cut.endsWith('bbb'));
+});
+
+test('rapport d’un chantier : PR, tests, résumé, fichiers et diff tronqué', () => {
+  const report = buildChantierReport({
+    title: 'Écran de connexion',
+    id: '3f9a1c2b-1111-4222-8333-444455556666',
+    attempt: 2,
+    summary: 'Ce qui a changé : login.tsx.',
+    diffStat: ' login.tsx | 12 ++++\n 1 file changed',
+    diff: 'x'.repeat(REPORT_DIFF_MAX * 2),
+    branch: 'ia-master/3f9a1c2b-ecran',
+    pr: { number: 12, url: 'https://github.com/a/b/pull/12' },
+    tests: 'en cours (2 jobs)',
+    problems: [],
+  });
+  assert.match(report, /^\[Rapport automatique d’IA Master/);
+  assert.match(report, /Rapport du chantier « Écran de connexion » \[3f9a1c2b\], tentative 2\./);
+  assert.match(report, /PR : #12 https:\/\/github\.com\/a\/b\/pull\/12/);
+  assert.match(report, /Tests : en cours \(2 jobs\)/);
+  assert.match(report, /Ce qui a changé : login\.tsx\./);
+  assert.match(report, /login\.tsx \| 12/);
+  assert.match(report, /caractères retirés/);
+  assert.ok(report.length < REPORT_DIFF_MAX + 3000);
+
+  const empty = buildChantierReport({
+    title: 'T',
+    id: '3f9a1c2b-1111-4222-8333-444455556666',
+    attempt: 1,
+    summary: '',
+    diffStat: '',
+    diff: '',
+    branch: 'ia-master/3f9a1c2b-t',
+    pr: null,
+    tests: null,
+    problems: ['la poussée a été refusée'],
+  });
+  assert.match(empty, /PR : aucune/);
+  assert.match(empty, /état inconnu/);
+  assert.match(empty, /\(aucun changement\)/);
+  assert.match(empty, /\(aucun résumé\)/);
+  assert.match(empty, /Problème : la poussée a été refusée/);
+  assert.doesNotMatch(empty, /````diff/);
+});
+
+test('événement automatique pour le Master', () => {
+  const text = buildChantierEvent({ id: '3f9a1c2b-1111-4222-8333-444455556666', title: 'Connexion' }, 'fusion refusée.');
+  assert.match(text, /^\[Événement automatique d’IA Master/);
+  assert.match(text, /Chantier « Connexion » \[3f9a1c2b\] : fusion refusée\./);
+});
+
+test('pastille : attention d’abord, puis échec, travail, attente, fini', () => {
+  const tone = (run_state: RunState, attention = '') => chantierTone({ run_state, attention });
+  assert.equal(tone('reported', 'La fusion est refusée'), 'attention');
+  assert.equal(tone('reported'), 'active');
+  assert.equal(tone('running'), 'active');
+  assert.equal(tone('merging'), 'active');
+  assert.equal(tone('queued'), 'waiting');
+  assert.equal(tone('draft'), 'waiting');
+  assert.equal(tone('failed'), 'failed');
+  assert.equal(tone('failed', 'Claude Code a planté'), 'failed');
+  assert.equal(tone('merged'), 'done');
+  assert.equal(tone('closed'), 'done');
+  assert.equal(tone('cancelled'), 'muted');
+  // Une attention faite d'espaces ne compte pas (comme chantier_status côté base).
+  assert.equal(tone('running', '   '), 'active');
+});
+
+test('liste : ce qui attend Antoine en tête, les finis en dernier du plus récent au plus ancien', () => {
+  const at = (n: number) => `2026-12-0${n}T10:00:00Z`;
+  const mk = (id: string, run_state: RunState, day: number, attention = '') =>
+    fixtureTask({ id, run_state, attention, created_at: at(day), updated_at: at(day) });
+  const sorted = sortChantiers([
+    mk('fini-vieux', 'merged', 1),
+    mk('attente', 'queued', 2),
+    mk('travail-b', 'running', 4),
+    mk('abandon', 'cancelled', 9),
+    mk('fini-recent', 'closed', 8),
+    mk('attention', 'reported', 5, 'Fusion refusée'),
+    mk('travail-a', 'running', 3),
+    mk('echec', 'failed', 6),
+  ]);
+  assert.deepEqual(
+    sorted.map((c) => c.id),
+    ['attention', 'echec', 'travail-a', 'travail-b', 'attente', 'fini-recent', 'fini-vieux', 'abandon'],
+  );
+  // La liste d'origine n'est pas modifiée.
+  const input = [mk('b', 'running', 2), mk('a', 'running', 1)];
+  sortChantiers(input);
+  assert.deepEqual(input.map((c) => c.id), ['b', 'a']);
+});
+
+test('actions d’Antoine selon l’état du chantier', () => {
+  const act = (run_state: RunState, pr_number: number | null = null) => chantierActions({ run_state, pr_number });
+  assert.deepEqual(act('reported', 12), ['merge', 'abandon']);
+  assert.deepEqual(act('reported'), ['abandon'], 'pas de PR : rien à fusionner');
+  assert.deepEqual(act('failed'), ['retry', 'abandon']);
+  assert.deepEqual(act('draft'), ['finish', 'abandon']);
+  assert.deepEqual(act('queued'), ['abandon']);
+  assert.deepEqual(act('running'), ['abandon']);
+  for (const s of ['merging', 'merged', 'cancelled', 'closed'] as const) assert.deepEqual(act(s, 3), [], s);
+  // Chaque action proposée correspond à un passage permis par la machine d'états.
+  const target = { merge: 'merging', abandon: 'cancelled', retry: 'queued', finish: 'closed' } as const;
+  for (const state of RUN_STATES) {
+    for (const a of act(state, 5)) assert.ok(canTransition(state, target[a]), `${state} → ${target[a]} (${a})`);
+  }
+});
+
+test('rapport et événement automatiques : l’app en lit le titre, la PR, les tests et les problèmes', () => {
+  const report = buildChantierReport({
+    title: 'Écran de connexion',
+    id: '3f9a1c2b-1111-4222-8333-444455556666',
+    attempt: 2,
+    summary: 'Ce qui a changé : login.tsx.',
+    diffStat: ' login.tsx | 12 ++++',
+    diff: '',
+    branch: 'ia-master/3f9a1c2b-ecran',
+    pr: { number: 12, url: 'https://github.com/a/b/pull/12' },
+    tests: 'en cours (2 jobs)',
+    problems: ['la poussée a été refusée', 'autre souci'],
+  });
+  const info = parseAutoMessage(report);
+  assert.equal(info.title, 'Écran de connexion');
+  assert.equal(info.id, '3f9a1c2b');
+  assert.equal(info.attempt, 2);
+  assert.deepEqual(info.pr, { number: 12, url: 'https://github.com/a/b/pull/12' });
+  assert.equal(info.tests, 'en cours (2 jobs)');
+  assert.deepEqual(info.problems, ['la poussée a été refusée', 'autre souci']);
+  assert.ok(!autoMessageBody(report).startsWith('['), 'l’en-tête « automatique » est retiré');
+
+  const noPr = parseAutoMessage(buildChantierReport({ title: 'T', id: '3f9a1c2b-1111-4222-8333-444455556666', attempt: 1, summary: '', diffStat: '', diff: '', branch: 'ia-master/3f9a1c2b-t', pr: null, tests: null, problems: [] }));
+  assert.equal(noPr.pr, null);
+  assert.match(noPr.tests ?? '', /état inconnu/);
+
+  const event = parseAutoMessage(buildChantierEvent({ id: '3f9a1c2b-1111-4222-8333-444455556666', title: 'Connexion' }, 'fusion refusée.\nTests en échec.'));
+  assert.equal(event.title, 'Connexion');
+  assert.equal(event.id, '3f9a1c2b');
+  assert.equal(event.text, 'fusion refusée.\nTests en échec.');
+
+  // Un message qui n'est ni l'un ni l'autre (résultat d'actions) : le texte seul, sans en-tête.
+  const other = parseAutoMessage('[Résultat automatique d’IA Master, ce n’est pas un message d’Antoine]\n2 de tes actions n’ont pas été exécutées :');
+  assert.equal(other.title, null);
+  assert.equal(other.text, '2 de tes actions n’ont pas été exécutées :');
+  assert.equal(parseAutoMessage('texte libre').text, 'texte libre');
+});

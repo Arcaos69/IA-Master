@@ -1,4 +1,4 @@
-import { activityStreak, shortProfileLabel, viewQuota, type ActivityDay, type QuotaReading } from '@ia-master/core';
+import { activityStreak, RUN_STATE_LABELS, shortProfileLabel, viewQuota, type ActivityDay, type QuotaReading } from '@ia-master/core';
 import { Link } from 'expo-router';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -117,7 +117,7 @@ export function WeekStrip({ days }: { days: ActivityDay[] }) {
   const streak = activityStreak(days);
   const summary =
     total === 0
-      ? 'Rien cette semaine. Une partie à lancer ?'
+      ? 'Rien cette semaine. Un chantier à lancer ?'
       : `${total} message${total > 1 ? 's' : ''} sur 7 jours${streak > 1 ? ` · ${streak} jours d’affilée` : ''}`;
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
@@ -136,31 +136,39 @@ export function WeekStrip({ days }: { days: ActivityDay[] }) {
   );
 }
 
-/** Les parties qui attendent ta relecture, avec la couleur de leur projet. */
-export function ReviewList({ tasks }: { tasks: ReviewTask[] }) {
+/**
+ * Les chantiers de tous les projets, avec la couleur de leur projet. « attention » : ce qui attend Antoine (la raison est
+ * écrite) ; « state » : ce qui avance tout seul (l'état est écrit).
+ */
+export function ChantierList({ tasks, mode }: { tasks: ReviewTask[]; mode: 'attention' | 'state' }) {
   const theme = useTheme();
   return (
     <View>
-      {tasks.map((task) => (
-        <Link key={task.id} href={`/projets/tache/${task.id}`} asChild>
-          <Pressable style={({ pressed }) => pressed && styles.pressed}>
-            <View style={[styles.reviewRow, { borderColor: theme.border }]}>
-              <View style={[styles.swatch, { backgroundColor: projectColor(task.projectColor) }]} />
-              <View style={styles.flex}>
-                <ThemedText type="small" numberOfLines={1}>
-                  {task.title}
-                </ThemedText>
-                <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
-                  {task.projectName}
+      {tasks.map((task) => {
+        const why = task.attention.trim();
+        const detail = mode === 'attention' ? why || 'Prêt à être relu' : RUN_STATE_LABELS[task.run_state];
+        return (
+          <Link key={task.id} href={`/projets/tache/${task.id}`} asChild>
+            <Pressable aria-label={`${task.title} : ${detail}`} style={({ pressed }) => pressed && styles.pressed}>
+              <View style={[styles.reviewRow, { borderColor: theme.border }]}>
+                <View style={[styles.swatch, { backgroundColor: projectColor(task.projectColor) }]} />
+                <View style={styles.flex}>
+                  <ThemedText type="small" numberOfLines={1}>
+                    {task.title}
+                  </ThemedText>
+                  <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
+                    {task.projectName}
+                    {mode === 'attention' && why ? ` · ${why}` : ''}
+                  </ThemedText>
+                </View>
+                <ThemedText type="label" style={mode === 'attention' ? { color: theme.accentText } : undefined} themeColor={mode === 'state' ? 'textSecondary' : undefined}>
+                  {mode === 'attention' ? 'Voir' : RUN_STATE_LABELS[task.run_state]}
                 </ThemedText>
               </View>
-              <ThemedText type="label" style={{ color: theme.accentText }}>
-                Relire
-              </ThemedText>
-            </View>
-          </Pressable>
-        </Link>
-      ))}
+            </Pressable>
+          </Link>
+        );
+      })}
     </View>
   );
 }

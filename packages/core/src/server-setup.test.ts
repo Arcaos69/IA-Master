@@ -25,8 +25,8 @@ test('cloud-init : service permanent, code d’appairage, binaire adapté au pro
   assert.match(y, /permissions: '0600'/);
   assert.match(y, /enable, --now, ia-master.service/);
   // Ubuntu comme Oracle Linux, mémoire d'appoint sur les petites machines.
-  assert.match(y, /apt-get \$lock install/);
-  assert.match(y, /dnf install/);
+  assert.match(y, /apt-get \$lock install -y git /);
+  assert.match(y, /dnf install -y --skip-broken git /);
   assert.match(y, /mkswap \/swapfile/);
   // Préparation relancée à chaque démarrage jusqu'à réussite (IP publique ajoutée après coup).
   assert.match(y, /ExecStartPre=\+\/usr\/local\/bin\/ia-master-preparer/);

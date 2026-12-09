@@ -121,10 +121,10 @@ if command -v apt-get > /dev/null; then
   dpkg --configure -a > /dev/null 2>&1 || true
   lock="-o DPkg::Lock::Timeout=900"
   out=$(apt-get $lock update -y 2>&1) || { signaler "Échec de la mise à jour des paquets : $(echo "$out" | tail -6)"; exit 1; }
-  out=$(apt-get $lock install -y curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux 2>&1) \
+  out=$(apt-get $lock install -y git curl ca-certificates xz-utils dbus dbus-user-session gnome-keyring libsecret-1-0 util-linux 2>&1) \
     || { signaler "Échec de l'installation des paquets : $(echo "$out" | tail -8)"; exit 1; }
 elif command -v dnf > /dev/null; then
-  out=$(dnf install -y --skip-broken curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux 2>&1) \
+  out=$(dnf install -y --skip-broken git curl ca-certificates xz dbus dbus-daemon dbus-tools gnome-keyring libsecret util-linux 2>&1) \
     || { signaler "Échec de l'installation des paquets : $(echo "$out" | tail -8)"; exit 1; }
 fi
 if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ] && [ ! -f /swapfile ]; then

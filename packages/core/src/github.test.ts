@@ -7,6 +7,8 @@ import {
   type CheckRun,
   checkRunFromApi,
   commitFromApi,
+  decideMerge,
+  type MergeFacts,
   formatActivityText,
   GITHUB_CLIENT_ID,
   githubUrl,
@@ -369,4 +371,85 @@ test('note du pilote : pas de connexion, GitHub en panne, code non récupéré',
   const stale = buildPilotCodeNote('a/b', { kind: 'no_code', activity: null, reason: 'réseau', staleCopy: true }, NOW);
   assert.match(stale, /ancienne copie, peut-être périmée/);
   assert.doesNotMatch(stale, /travaille sans lui/);
+});
+
+// ---------------------------------------------------------------------------
+// Règles de fusion (la fonction « github » les applique côté serveur)
+// ---------------------------------------------------------------------------
+
+const BRANCH = 'ia-master/3f9a1c2b-connexion';
+const facts = (over: Partial<MergeFacts> = {}, pull: Partial<MergeFacts['pull']> = {}): MergeFacts => ({
+  by: 'master',
+  autoMerge: true,
+  expectedBranch: BRANCH,
+  pull: { state: 'open', merged: false, draft: false, mergeable: true, mergeableState: 'clean', headRef: BRANCH, ...pull },
+  checks: [run('tests', 'completed', 'success'), run('lint', 'completed', 'success')],
+  ...over,
+});
+const refusal = (f: MergeFacts) => {
+  const d = decideMerge(f);
+  return d.ok ? 'ok' : d.code;
+};
+
+test('fusion : tout est bon, la PR peut être fusionnée', () => {
+  const d = decideMerge(facts());
+  assert.equal(d.ok, true);
+  assert.match(d.ok ? d.note : '', /2 tests réussis/);
+});
+
+test('fusion : aucun check configuré, c’est permis et c’est dit', () => {
+  const d = decideMerge(facts({ checks: [] }));
+  assert.equal(d.ok, true);
+  assert.match(d.ok ? d.note : '', /Aucun test automatique/);
+  // « neutral » et « skipped » ne sont pas des échecs.
+  assert.equal(refusal(facts({ checks: [run('a', 'completed', 'skipped'), run('b', 'completed', 'neutral')] })), 'ok');
+});
+
+test('fusion : refus de chaque motif', () => {
+  assert.equal(refusal(facts({}, { headRef: 'main' })), 'wrong_branch');
+  assert.equal(refusal(facts({}, { headRef: 'feature/autre' })), 'wrong_branch');
+  assert.equal(refusal(facts({}, { merged: true, state: 'closed' })), 'already_merged');
+  assert.equal(refusal(facts({}, { state: 'closed' })), 'not_open');
+  assert.equal(refusal(facts({}, { draft: true })), 'draft');
+  assert.equal(refusal(facts({ autoMerge: false })), 'auto_merge_off');
+  assert.equal(refusal(facts({}, { mergeable: false, mergeableState: 'dirty' })), 'conflict');
+  assert.equal(refusal(facts({}, { mergeableState: 'dirty' })), 'conflict');
+  assert.equal(refusal(facts({ checks: [run('tests', 'completed', 'failure')] })), 'checks_failed');
+  assert.equal(refusal(facts({ checks: [run('tests', 'completed', 'cancelled')] })), 'checks_failed');
+  assert.equal(refusal(facts({ checks: [run('tests', 'in_progress')] })), 'checks_pending');
+  assert.equal(refusal(facts({ checks: [run('tests', 'queued')] })), 'checks_pending');
+  assert.equal(refusal(facts({}, { mergeable: null, mergeableState: 'unknown' })), 'mergeable_unknown');
+  assert.equal(refusal(facts({}, { mergeableState: 'blocked' })), 'not_mergeable');
+});
+
+test('fusion : seuls « tests en cours » et « calcul en cours » valent la peine de réessayer', () => {
+  const retry = (f: MergeFacts) => {
+    const d = decideMerge(f);
+    return !d.ok && d.retry;
+  };
+  assert.equal(retry(facts({ checks: [run('tests', 'in_progress')] })), true);
+  assert.equal(retry(facts({}, { mergeable: null, mergeableState: 'unknown' })), true);
+  assert.equal(retry(facts({ checks: [run('tests', 'completed', 'failure')] })), false);
+  assert.equal(retry(facts({}, { mergeable: false })), false);
+  assert.equal(retry(facts({ autoMerge: false })), false);
+});
+
+test('fusion : un test en échec passe avant un test encore en cours', () => {
+  assert.equal(refusal(facts({ checks: [run('a', 'in_progress'), run('b', 'completed', 'failure')] })), 'checks_failed');
+});
+
+test('fusion : la branche est vérifiée avant tout, même si la PR est fusionnable', () => {
+  assert.equal(refusal(facts({ autoMerge: false }, { headRef: 'main' })), 'wrong_branch');
+});
+
+test('fusion : quand Antoine appuie lui-même, l’interrupteur « Fusion automatique » ne compte pas, le reste oui', () => {
+  assert.equal(refusal(facts({ by: 'user', autoMerge: false })), 'ok');
+  assert.equal(refusal(facts({ by: 'user', autoMerge: false, checks: [run('tests', 'completed', 'failure')] })), 'checks_failed');
+  assert.equal(refusal(facts({ by: 'user', autoMerge: false }, { headRef: 'main' })), 'wrong_branch');
+});
+
+test('la note du Master dit que les changements passent par des chantiers', () => {
+  const note = buildPilotCodeNote('a/b', { kind: 'ready', activity: null, syncedAt: '2026-12-09T11:57:00Z' }, NOW, 'Les changements passent par tes chantiers.');
+  assert.match(note, /Les changements passent par tes chantiers\./);
+  assert.doesNotMatch(note, /prompts que tu écris/);
 });

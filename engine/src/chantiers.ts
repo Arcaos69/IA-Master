@@ -1,0 +1,344 @@
+// Les chantiers vus du moteur : la file d'attente (2 en même temps au maximum), le lancement de chaque session de
+// travail, les rapports envoyés au Master, la fusion (avec attente des tests) et la reprise après un redémarrage.
+//
+// Rien n'est mémorisé uniquement en mémoire : l'état de chaque chantier est dans la base (tasks.run_state), les passages
+// se font par « compare-and-set » (store.moveTask) et la base refuse les passages interdits. Un redémarrage du serveur
+// remet les chantiers en cours dans la file (même session Claude Code, même dossier) et reprend les fusions en attente.
+import {
+  buildChantierEvent,
+  type EngineProfile,
+  MASTER_MODEL,
+  MAX_PARALLEL_CHANTIERS,
+  pickToStart,
+  type Task,
+} from '@ia-master/core';
+
+import type { ChantierStore, MasterChat } from './chantier-store.ts';
+import { safeError } from './redact.ts';
+import { runChantier, type WorkerDeps, type WorkerOutcome } from './worker.ts';
+
+export type ManagerDeps = Omit<WorkerDeps, 'busyProfiles' | 'onProfile'> & {
+  engineKind: 'pc' | 'server';
+  /** Chantiers en même temps sur ce moteur (2 par défaut ; 1 sur les petites machines). */
+  maxParallel?: number;
+  /** Délai entre deux essais de fusion quand les tests tournent encore. */
+  mergeRetryMs?: number;
+  /** Au bout de ce délai sans tests terminés, la fusion est abandonnée (le Master est prévenu). */
+  mergeGiveUpMs?: number;
+  pollMs?: number;
+  now?: () => number;
+};
+
+/** Résultat d'une demande de fusion. */
+export type MergeAttempt =
+  | { status: 'merged'; message: string }
+  /** Tests en cours (ou calcul de GitHub) : la fusion sera refaite toute seule. */
+  | { status: 'waiting'; message: string }
+  | { status: 'refused'; code: string; message: string }
+  | { status: 'error'; message: string };
+
+export type ChantierManager = {
+  /** Cherche tout de suite des chantiers à lancer (après un lancement ou une correction). */
+  kick(): void;
+  start(): void;
+  stop(): Promise<void>;
+  /** Remet en file les chantiers interrompus par un redémarrage, reprend les fusions en attente. */
+  recover(): Promise<void>;
+  /** Un passage de la file (aussi lancé toutes les `pollMs`). */
+  tick(): Promise<void>;
+  /** Fusion demandée par le Master pour un chantier « rapporté » : une première tentative, puis l'attente des tests. */
+  startMerge(task: Task): Promise<MergeAttempt>;
+  /** Arrête la session d'un chantier en cours (abandon). */
+  abort(taskId: string): void;
+  /** Supprime le dossier de travail d'un chantier terminé. */
+  cleanup(taskId: string): Promise<void>;
+  /** Poste un message automatique dans la conversation du Master puis lui demande de répondre. */
+  announce(task: Pick<Task, 'id' | 'title' | 'project_id'>, text: string, kind: 'report' | 'event'): Promise<void>;
+  /** Demande au Master de répondre s'il reste un message sans réponse (rapport arrivé pendant qu'il répondait). */
+  requestReply(projectId: string): Promise<string | null>;
+  runningIds(): string[];
+  /** Attend la fin des chantiers en cours (tests). */
+  idle(): Promise<void>;
+};
+
+/** Compte Claude du Master : celui de sa dernière réponse s'il est prêt, sinon un autre compte Claude prêt (jamais Gemini). */
+export function pickMasterProfile(profiles: readonly EngineProfile[], preferred: string | null): EngineProfile | null {
+  const ready = profiles.filter((p) => p.tool === 'claude' && p.ready);
+  return ready.find((p) => p.id === preferred) ?? ready[0] ?? null;
+}
+
+const RETRY_MS = 60_000;
+const GIVE_UP_MS = 45 * 60_000;
+const POLL_MS = 10_000;
+const MAX_ATTEMPTS = 50;
+
+export function createChantierManager(deps: ManagerDeps): ChantierManager {
+  const { store, log } = deps;
+  const now = deps.now ?? Date.now;
+  const max = Math.max(1, deps.maxParallel ?? MAX_PARALLEL_CHANTIERS);
+  const running = new Map<string, AbortController>();
+  const profileOf = new Map<string, string>();
+  const runs = new Set<Promise<void>>();
+  const watches = new Map<string, { since: number; next: number }>();
+  let timers: ReturnType<typeof setInterval>[] = [];
+  let kickTimer: ReturnType<typeof setTimeout> | undefined;
+  let ticking = false;
+  let stopped = false;
+
+  const worker: WorkerDeps = {
+    ...deps,
+    busyProfiles: () => {
+      const busy: Record<string, number> = {};
+      for (const profile of profileOf.values()) busy[profile] = (busy[profile] ?? 0) + 1;
+      return busy;
+    },
+    onProfile: (taskId, profileId) => void profileOf.set(taskId, profileId),
+  };
+
+  // -------------------------------------------------------------------------
+  // Le Master reçoit les rapports et les événements
+  // -------------------------------------------------------------------------
+
+  async function requestReply(projectId: string, known?: MasterChat | null): Promise<string | null> {
+    const master = known ?? (await store.masterChat(projectId));
+    if (!master) return null;
+    const profile = pickMasterProfile(deps.profiles(), master.profile_id);
+    if (!profile) {
+      log('↳ Le Master ne peut pas répondre : aucun compte Claude prêt sur ce moteur.');
+      return null;
+    }
+    return await store.requestMasterReply(master.id, deps.engineId, profile.id, MASTER_MODEL);
+  }
+
+  async function announce(task: Pick<Task, 'id' | 'title' | 'project_id'>, text: string, kind: 'report' | 'event') {
+    const master = await store.masterChat(task.project_id);
+    if (!master) {
+      log(`↳ Pas de conversation Master pour ce projet : ${kind === 'report' ? 'rapport' : 'événement'} non transmis.`);
+      return;
+    }
+    await store.addMessage(master.id, {
+      role: 'user',
+      content: kind === 'event' ? buildChantierEvent(task, text) : text,
+      kind,
+      chantier_id: task.id,
+    });
+    await requestReply(task.project_id, master);
+  }
+
+  // -------------------------------------------------------------------------
+  // Fin d'un passage de Claude Code
+  // -------------------------------------------------------------------------
+
+  async function cleanup(taskId: string): Promise<void> {
+    await Deno.remove(deps.chantierDir(taskId), { recursive: true }).catch(() => {});
+  }
+
+  async function finish(task: Task, outcome: WorkerOutcome): Promise<void> {
+    if (outcome.kind === 'cancelled') {
+      // Abandonné par Antoine ou le Master : le dossier ne sert plus. Arrêt du moteur : rien à faire, le chantier repartira.
+      const current = await store.task(task.id);
+      if (current?.run_state === 'cancelled') await cleanup(task.id);
+      return;
+    }
+    if (outcome.kind === 'failed') {
+      log(`✗ Chantier « ${task.title} » en échec : ${outcome.message}`);
+      const row = await store.moveTask(task.id, ['running'], { run_state: 'failed', attention: outcome.message.slice(0, 1000) });
+      if (row) await announce(row, `le travail a échoué. ${outcome.message}`, 'event');
+      return;
+    }
+    log(`✓ Chantier « ${task.title} » : rapport prêt.`);
+    const row = await store.moveTask(task.id, ['running'], {
+      run_state: 'reported',
+      last_report: outcome.report.slice(0, 100_000),
+      attention: '',
+    });
+    if (row) await announce(row, outcome.report, 'report');
+  }
+
+  function launch(task: Task): void {
+    const ctrl = new AbortController();
+    running.set(task.id, ctrl);
+    log(`→ Chantier « ${task.title} » lancé (tentative ${task.attempt}).`);
+    const run = (async () => {
+      let outcome: WorkerOutcome;
+      try {
+        outcome = await runChantier(worker, task, ctrl.signal);
+      } catch (e) {
+        outcome = { kind: 'failed', message: `Erreur inattendue : ${safeError(e)}` };
+      }
+      try {
+        await finish(task, outcome);
+      } catch (e) {
+        log(`✗ Chantier « ${task.title} » : fin de passage impossible : ${safeError(e)}`);
+      }
+    })().finally(() => {
+      running.delete(task.id);
+      profileOf.delete(task.id);
+      runs.delete(run);
+      if (!stopped) kick();
+    });
+    runs.add(run);
+  }
+
+  // -------------------------------------------------------------------------
+  // La file
+  // -------------------------------------------------------------------------
+
+  /** Un chantier annulé (ou supprimé) pendant qu'il tourne : sa session est arrêtée. */
+  async function stopCancelled(): Promise<void> {
+    const ids = [...running.keys()];
+    if (ids.length === 0) return;
+    const states = await store.taskStates(ids);
+    for (const id of ids) if (states[id] !== 'running') running.get(id)?.abort();
+  }
+
+  async function tick(): Promise<void> {
+    if (stopped || ticking) return;
+    ticking = true;
+    try {
+      await stopCancelled();
+      await mergeTick();
+      if (running.size >= max) return;
+      // Un serveur toujours allumé prend les chantiers ; un PC ne les prend que si aucun serveur n'est en ligne.
+      if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
+      const queued = await store.queuedTasks();
+      for (const next of pickToStart(queued, running.size, max)) {
+        if (next.attempt >= MAX_ATTEMPTS) {
+          await store.moveTask(next.id, ['queued'], {
+            run_state: 'failed',
+            attention: `Ce chantier a déjà eu ${MAX_ATTEMPTS} passages : il faut le refaire autrement.`,
+          });
+          continue;
+        }
+        const row = await store.moveTask(next.id, ['queued'], {
+          run_state: 'running',
+          engine_id: deps.engineId,
+          attempt: next.attempt + 1,
+          attention: '',
+        });
+        if (row) launch(row);
+      }
+    } catch (e) {
+      log(`Erreur dans la file des chantiers : ${safeError(e)}`);
+    } finally {
+      ticking = false;
+    }
+  }
+
+  function kick(): void {
+    if (stopped) return;
+    clearTimeout(kickTimer);
+    kickTimer = setTimeout(() => void tick(), 200);
+  }
+
+  // -------------------------------------------------------------------------
+  // Fusion
+  // -------------------------------------------------------------------------
+
+  async function attemptMerge(taskId: string): Promise<MergeAttempt> {
+    const reply = await deps.github({ action: 'merge', task_id: taskId, by: 'master' });
+    if (!reply.ok) return { status: 'error', message: reply.message };
+    const data = reply.data;
+    const message = String(data.message ?? '');
+    if (data.merged === true) return { status: 'merged', message: message || 'PR fusionnée.' };
+    if (data.retry === true) return { status: 'waiting', message };
+    return { status: 'refused', code: String(data.code ?? 'refused'), message: message || 'Fusion refusée.' };
+  }
+
+  async function startMerge(task: Task): Promise<MergeAttempt> {
+    const claimed = await store.moveTask(task.id, ['reported'], { run_state: 'merging' });
+    if (!claimed) return { status: 'refused', code: 'busy', message: 'Ce chantier n’est plus en attente de fusion.' };
+    const result = await attemptMerge(claimed.id);
+    if (result.status === 'waiting') {
+      watches.set(claimed.id, { since: now(), next: now() + (deps.mergeRetryMs ?? RETRY_MS) });
+    } else if (result.status === 'merged') {
+      // La fonction « github » a déjà noté la fusion ; on s'en assure (sans effet si c'est fait).
+      await store.moveTask(claimed.id, ['merging', 'reported'], { run_state: 'merged', attention: '' });
+      await cleanup(claimed.id);
+    } else {
+      // Refus ou panne : le chantier redevient « rapporté » (la fonction l'a déjà fait pour un refus).
+      await store.moveTask(claimed.id, ['merging'], { run_state: 'reported' });
+    }
+    return result;
+  }
+
+  /** Reprend les fusions qui attendent les tests. */
+  async function mergeTick(): Promise<void> {
+    for (const [id, watch] of [...watches]) {
+      if (now() < watch.next) continue;
+      watch.next = now() + (deps.mergeRetryMs ?? RETRY_MS);
+      const task = await store.task(id);
+      if (!task || task.run_state !== 'merging') {
+        watches.delete(id);
+        if (task?.run_state === 'merged') await cleanup(id);
+        continue;
+      }
+      const result = await attemptMerge(id);
+      if (result.status === 'merged') {
+        watches.delete(id);
+        await store.moveTask(id, ['merging', 'reported'], { run_state: 'merged', attention: '' });
+        await cleanup(id);
+        await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event');
+      } else if (result.status === 'refused') {
+        watches.delete(id);
+        await store.moveTask(id, ['merging'], { run_state: 'reported' });
+        await announce(task, `fusion refusée. ${result.message}`, 'event');
+      } else if (now() - watch.since > (deps.mergeGiveUpMs ?? GIVE_UP_MS)) {
+        watches.delete(id);
+        await store.moveTask(id, ['merging'], { run_state: 'reported' });
+        await announce(
+          task,
+          `la fusion est abandonnée : les tests ne se sont pas terminés après ${Math.round((deps.mergeGiveUpMs ?? GIVE_UP_MS) / 60_000)} minutes. ${result.message}`,
+          'event',
+        );
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Démarrage, arrêt, reprise
+  // -------------------------------------------------------------------------
+
+  async function recover(): Promise<void> {
+    for (const task of await store.myTasks(['running'])) {
+      if (running.has(task.id)) continue;
+      if (task.worker_chat_id) await store.abandonRunning(task.worker_chat_id);
+      await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '' });
+      log(`↻ Chantier « ${task.title} » remis en file après un redémarrage.`);
+    }
+    for (const task of await store.myTasks(['merging'])) {
+      if (!watches.has(task.id)) watches.set(task.id, { since: now(), next: now() });
+    }
+  }
+
+  return {
+    kick,
+    tick,
+    recover,
+    startMerge,
+    cleanup,
+    announce,
+    requestReply: (projectId) => requestReply(projectId),
+    start() {
+      stopped = false;
+      void recover().then(() => tick()).catch((e) => log(`Reprise des chantiers impossible : ${safeError(e)}`));
+      timers = [setInterval(() => void tick(), deps.pollMs ?? POLL_MS)];
+    },
+    async stop() {
+      stopped = true;
+      timers.forEach(clearInterval);
+      timers = [];
+      clearTimeout(kickTimer);
+      // Arrêt propre : les sessions s'interrompent, les chantiers restent « en cours » et repartiront au prochain démarrage.
+      for (const ctrl of running.values()) ctrl.abort();
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.allSettled([...runs]), new Promise((r) => (giveUp = setTimeout(r, 5000)))]);
+      clearTimeout(giveUp);
+    },
+    abort: (taskId) => running.get(taskId)?.abort(),
+    runningIds: () => [...running.keys()],
+    idle: async () => {
+      while (runs.size > 0) await Promise.allSettled([...runs]);
+    },
+  };
+}

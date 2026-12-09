@@ -1,5 +1,6 @@
 import {
   TASK_STATUSES,
+  sortChantiers,
   type AiProvider,
   type Note,
   type Project,
@@ -20,7 +21,7 @@ function client() {
 export type ProjectWithCounts = Project & {
   openTasks: number;
   totalTasks: number;
-  /** Nombre de parties dans chaque colonne. */
+  /** Nombre de chantiers par statut : à faire (en attente), en cours, à relire (attend Antoine), fini. */
   byStatus: Record<TaskStatus, number>;
 };
 
@@ -59,12 +60,15 @@ export async function getProject(id: string): Promise<Project> {
 
 export async function updateProject(
   id: string,
-  patch: Partial<Pick<Project, 'name' | 'goal' | 'context_summary' | 'status' | 'color' | 'repo_url' | 'claude_kit'>>,
+  patch: Partial<
+    Pick<Project, 'name' | 'goal' | 'context_summary' | 'status' | 'color' | 'repo_url' | 'claude_kit' | 'auto_merge'>
+  >,
 ): Promise<void> {
   const { error } = await client().from('projects').update(patch).eq('id', id);
   if (error) throw error;
 }
 
+/** Chantiers d'un projet (la table s'appelle toujours « tasks »), dans l'ordre d'affichage : ce qui attend Antoine d'abord. */
 export async function listTasks(projectId: string): Promise<Task[]> {
   const { data, error } = await client()
     .from('tasks')
@@ -73,43 +77,12 @@ export async function listTasks(projectId: string): Promise<Task[]> {
     .order('position')
     .order('created_at');
   if (error) throw error;
-  return data;
-}
-
-export async function createTask(input: {
-  projectId: string;
-  title: string;
-  kind: TaskKind;
-  recommendedModelId?: string | null;
-}): Promise<Task> {
-  const { data, error } = await client()
-    .from('tasks')
-    .insert({
-      project_id: input.projectId,
-      title: input.title,
-      kind: input.kind,
-      recommended_model_id: input.recommendedModelId ?? null,
-    })
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
-}
-
-export async function updateTaskStatus(id: string, status: TaskStatus): Promise<void> {
-  const { error } = await client().from('tasks').update({ status }).eq('id', id);
-  if (error) throw error;
+  return sortChantiers(data);
 }
 
 export async function deleteTask(id: string): Promise<void> {
   const { error } = await client().from('tasks').delete().eq('id', id);
   if (error) throw error;
-}
-
-/** Statut suivant quand on touche la pastille d'une tâche (revient à « À faire » après « Fini »). */
-export function nextStatus(status: TaskStatus): TaskStatus {
-  const index = TASK_STATUSES.indexOf(status);
-  return TASK_STATUSES[(index + 1) % TASK_STATUSES.length];
 }
 
 export async function getTask(id: string): Promise<Task> {
@@ -139,7 +112,7 @@ export async function listRuns(taskId: string): Promise<Run[]> {
   return data;
 }
 
-/** Canal C : enregistre une réponse collée depuis une app officielle et passe la tâche « À relire ». */
+/** Canal C (anciennes parties) : enregistre une réponse collée depuis une app officielle. */
 export async function saveManualRun(input: {
   task: Task;
   provider: AiProvider;
@@ -157,9 +130,10 @@ export async function saveManualRun(input: {
     output: input.output,
   });
   if (run.error) throw run.error;
+  // Le statut du chantier suit son état (colonne run_state) : on ne l'écrit pas à la main.
   const task = await db
     .from('tasks')
-    .update({ status: 'review', chosen_model_id: input.modelId, channel: 'manual' })
+    .update({ chosen_model_id: input.modelId, channel: 'manual' })
     .eq('id', input.task.id);
   if (task.error) throw task.error;
 }
@@ -248,12 +222,6 @@ export async function runTaskViaApi(taskId: string, modelId: string): Promise<{ 
   return data!;
 }
 
-/** Statut précédent (pour ramener une partie d'une colonne en arrière). */
-export function previousStatus(status: TaskStatus): TaskStatus | null {
-  const index = TASK_STATUSES.indexOf(status);
-  return index > 0 ? TASK_STATUSES[index - 1] : null;
-}
-
 /** Note « prochaine étape » d'un projet (le texte seul ; le titre reste vide). */
 export async function createNote(projectId: string, body: string): Promise<void> {
   const { error } = await client().from('notes').insert({ project_id: projectId, body });
@@ -265,23 +233,46 @@ export async function deleteNote(id: string): Promise<void> {
   if (error) throw error;
 }
 
-export type ReviewTask = Pick<Task, 'id' | 'title' | 'updated_at'> & { projectName: string; projectColor: string };
+export type ReviewTask = Pick<Task, 'id' | 'title' | 'updated_at' | 'run_state' | 'attention'> & {
+  projectName: string;
+  projectColor: string;
+};
 
-/** Parties « À relire » de tous les projets, les plus récentes d'abord. */
-export async function listReviewTasks(): Promise<ReviewTask[]> {
-  const { data, error } = await client()
-    .from('tasks')
-    .select('id, title, updated_at, projects(name, color)')
-    .eq('status', 'review')
-    .order('updated_at', { ascending: false })
-    .limit(5);
-  if (error) throw error;
-  type Row = Pick<Task, 'id' | 'title' | 'updated_at'> & { projects: { name: string; color: string } | null };
-  return (data as unknown as Row[]).map(({ projects, ...t }) => ({
+type ChantierRow = Pick<Task, 'id' | 'title' | 'updated_at' | 'run_state' | 'attention'> & {
+  projects: { name: string; color: string } | null;
+};
+
+function withProject(rows: unknown): ReviewTask[] {
+  return (rows as ChantierRow[]).map(({ projects, ...t }) => ({
     ...t,
     projectName: projects?.name ?? '',
     projectColor: projects?.color ?? 'ocre',
   }));
+}
+
+/** Chantiers qui attendent Antoine (fusion refusée, échec…), tous projets, les plus récents d'abord. */
+export async function listReviewTasks(): Promise<ReviewTask[]> {
+  const { data, error } = await client()
+    .from('tasks')
+    .select('id, title, updated_at, run_state, attention, projects(name, color)')
+    .eq('status', 'review')
+    .order('updated_at', { ascending: false })
+    .limit(5);
+  if (error) throw error;
+  return withProject(data);
+}
+
+/** Chantiers qui avancent tout seuls (en file, en cours, rapport à relire par le Master, fusion), tous projets. */
+export async function listActiveChantiers(): Promise<ReviewTask[]> {
+  const { data, error } = await client()
+    .from('tasks')
+    .select('id, title, updated_at, run_state, attention, projects(name, color)')
+    .in('run_state', ['queued', 'running', 'reported', 'merging'])
+    .eq('status', 'in_progress')
+    .order('updated_at', { ascending: false })
+    .limit(5);
+  if (error) throw error;
+  return withProject(data);
 }
 
 /** Horodatage des messages que tu as envoyés ces 7 derniers jours (pour la bande d'activité). */

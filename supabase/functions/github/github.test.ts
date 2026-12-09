@@ -13,7 +13,13 @@ const NEW_TOKEN = 'gho_NOUVEAUJETONSECRET0123456789';
 const DEVICE_CODE = 'devcode-3584d83530557fdd1f46af8289938c8ef79f9dc5';
 const NOW = Date.parse('2026-12-09T10:00:00Z');
 
-type Call = { url: string; method: string; headers: Record<string, string>; form: Record<string, string> | null };
+type Call = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  form: Record<string, string> | null;
+  json: unknown;
+};
 type Handler = (call: Call) => Response | undefined;
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -95,6 +101,7 @@ function setup(
       method: init?.method ?? 'GET',
       headers,
       form: init?.body instanceof URLSearchParams ? Object.fromEntries(init.body) : null,
+      json: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
     };
     calls.push(call);
     for (const h of handlers) {
@@ -817,6 +824,419 @@ Deno.test('archive : branche avec « / », adresse suspecte, dépôt trop gros o
 
   const inaccessible = setup({ handlers: [] });
   assertEquals((await inaccessible.call({ action: 'archive', repo: 'a/b' })).status, 404);
+});
+
+// --- Chantiers : push_token, pr, merge -----------------------------------------------------------------------------
+
+const TASK = '00000000-0000-4000-8000-0000000000b1';
+const PROJECT = '00000000-0000-4000-8000-0000000000c1';
+const BRANCH = 'ia-master/3f9a1c2b-connexion';
+const HEAD_SHA = '9f8e7d6c5b4a39281716059483726150abcdef01';
+const REPO = 'https://api.github.com/repos/a/b';
+
+function chantierTables(task: Row = {}, project: Row = {}): Record<string, Row[]> {
+  return {
+    tasks: [{
+      id: TASK,
+      owner_id: ME,
+      project_id: PROJECT,
+      title: 'Connexion',
+      run_state: 'running',
+      branch: BRANCH,
+      pr_number: null,
+      pr_url: '',
+      attention: '',
+      ...task,
+    }],
+    projects: [{ id: PROJECT, owner_id: ME, repo_url: 'https://github.com/a/b', auto_merge: true, ...project }],
+  };
+}
+
+const on = (method: string, test: string | RegExp, make: (c: Call) => Response): Handler => (c) =>
+  c.method === method && (typeof test === 'string' ? c.url === test : test.test(c.url)) ? make(c) : undefined;
+
+const pullJson = (o: Row = {}) => ({
+  number: 12,
+  state: 'open',
+  merged: false,
+  merged_at: null,
+  draft: false,
+  mergeable: true,
+  mergeable_state: 'clean',
+  html_url: 'https://github.com/a/b/pull/12',
+  head: { ref: BRANCH, sha: HEAD_SHA, repo: { full_name: 'a/b' } },
+  ...o,
+});
+
+const task = (t: ReturnType<typeof setup>) => t.tables.tasks[0];
+const writes = (t: ReturnType<typeof setup>) => t.calls.filter((c) => ['POST', 'PUT', 'DELETE'].includes(c.method));
+
+Deno.test('push_token : le jeton part seulement pour un chantier en cours, avec sa branche', async () => {
+  const t = setup({ tables: chantierTables(), handlers: [repoApi({ permissions: { push: true } })] });
+  const res = await t.call({ action: 'push_token', task_id: TASK });
+  assertEquals(res.status, 200);
+  assertEquals(res.body, { token: TOKEN, repo: 'a/b', default_branch: 'main', branch: BRANCH });
+  assertEquals(t.github('/repos/a/b')[0].headers.authorization, `Bearer ${TOKEN}`);
+  assertEquals(t.cache.size, 0, 'le jeton n’entre dans aucun cache');
+  assertEquals(writes(t).length, 0, 'aucune écriture sur GitHub');
+
+  for (const state of ['draft', 'queued', 'reported', 'merging', 'merged', 'failed', 'cancelled', 'closed']) {
+    const other = setup({ tables: chantierTables({ run_state: state }), handlers: [repoApi()] });
+    const refused = await other.call({ action: 'push_token', task_id: TASK });
+    assertEquals([state, refused.status, refused.body.code], [state, 409, 'not_running']);
+    assertFalse(JSON.stringify(refused.body).includes(TOKEN));
+    assertEquals(other.calls.length, 0, 'GitHub n’est même pas appelé');
+  }
+});
+
+Deno.test('push_token : chantier d’un autre, identifiant bizarre, projet sans dépôt, sans branche, droits manquants', async () => {
+  const tables = () => chantierTables();
+  const mine = setup({ tables: tables(), handlers: [repoApi()] });
+  assertEquals((await mine.call({ action: 'push_token', task_id: TASK }, OTHER)).status, 404, 'le chantier d’un autre');
+  for (const id of [undefined, '', 'abc', `${TASK}; drop`, 42, null]) {
+    const res = await mine.call({ action: 'push_token', task_id: id });
+    assertEquals([id, res.status, res.body.code], [id, 400, 'invalid_chantier']);
+  }
+  assertEquals(mine.calls.length, 0);
+
+  const noRepo = setup({ tables: chantierTables({}, { repo_url: '' }), handlers: [repoApi()] });
+  assertEquals((await noRepo.call({ action: 'push_token', task_id: TASK })).body.code, 'no_repo');
+  const evilRepo = setup({ tables: chantierTables({}, { repo_url: 'https://evil.example/a/b' }), handlers: [repoApi()] });
+  assertEquals((await evilRepo.call({ action: 'push_token', task_id: TASK })).body.code, 'no_repo');
+  for (const branch of ['', 'main', 'ia-master/', 'feature/x', 'ia-master/zzzzzzzz-x']) {
+    const noBranch = setup({ tables: chantierTables({ branch }), handlers: [repoApi()] });
+    const res = await noBranch.call({ action: 'push_token', task_id: TASK });
+    assertEquals([branch, res.body.code], [branch, 'no_branch']);
+    assertEquals(noBranch.calls.length, 0);
+  }
+
+  const noScope = setup({ tables: chantierTables(), handlers: [repoApi()] });
+  noScope.tables.github_connections[0].scopes = ['read:user'];
+  const scope = await noScope.call({ action: 'push_token', task_id: TASK });
+  assertEquals([scope.status, scope.body.code], [403, 'no_repo_scope']);
+  assertEquals(noScope.calls.length, 0);
+
+  const readOnly = setup({ tables: chantierTables(), handlers: [repoApi({ permissions: { push: false } })] });
+  assertEquals((await readOnly.call({ action: 'push_token', task_id: TASK })).body.code, 'no_push_right');
+
+  const disconnected = setup({ connected: false, tables: chantierTables() });
+  assertEquals((await disconnected.call({ action: 'push_token', task_id: TASK })).body.code, 'not_connected');
+
+  const empty = setup({ tables: chantierTables(), handlers: [repoApi({ default_branch: '' })] });
+  assertEquals((await empty.call({ action: 'push_token', task_id: TASK })).body.code, 'empty_repo');
+});
+
+Deno.test('pr : ouvre la PR de la branche du chantier, une seule fois', async () => {
+  const t = setup({
+    tables: chantierTables(),
+    handlers: [
+      on('GET', /\/repos\/a\/b\/pulls\?state=open&head=/, () => json([])),
+      repoApi(),
+      on('POST', `${REPO}/pulls`, () => json(pullJson({ number: 12 }), 201)),
+    ],
+  });
+  const res = await t.call({ action: 'pr', task_id: TASK, title: '  Ajoute   la connexion ', body: 'Détail\n\nTests ok.' });
+  assertEquals(res.status, 200);
+  assertEquals(res.body, { pr_number: 12, pr_url: 'https://github.com/a/b/pull/12', created: true });
+  const [lookup] = t.github('/repos/a/b/pulls?state=open');
+  assertEquals(new URL(lookup.url).searchParams.get('head'), `a:${BRANCH}`);
+  const post = t.calls.find((c) => c.method === 'POST')!;
+  assertEquals(post.json, { title: 'Ajoute la connexion', head: BRANCH, base: 'main', body: 'Détail\n\nTests ok.' });
+  assertEquals(task(t).pr_number, 12);
+  assertEquals(task(t).pr_url, 'https://github.com/a/b/pull/12');
+  assertNoSecret(res.body);
+
+  // Une correction repousse sur la même branche : la PR ouverte est retrouvée, pas dupliquée.
+  const again = setup({
+    tables: chantierTables({ pr_number: 12 }),
+    handlers: [on('GET', /\/pulls\?state=open&head=/, () => json([pullJson()]))],
+  });
+  const reuse = await again.call({ action: 'pr', task_id: TASK, title: 'Titre', body: '' });
+  assertEquals(reuse.body, { pr_number: 12, pr_url: 'https://github.com/a/b/pull/12', created: false });
+  assertEquals(writes(again).length, 0);
+});
+
+Deno.test('pr : refus clairs (rien à proposer, branche absente, fork, titre vide, mauvais état)', async () => {
+  const noCommits = setup({
+    tables: chantierTables(),
+    handlers: [
+      on('GET', /\/pulls\?state=open&head=/, () => json([])),
+      repoApi(),
+      on('POST', `${REPO}/pulls`, () =>
+        json({ message: 'Validation Failed', errors: [{ message: 'No commits between main and ia-master/x' }] }, 422)),
+    ],
+  });
+  const none = await noCommits.call({ action: 'pr', task_id: TASK, title: 'T', body: '' });
+  assertEquals([none.status, none.body.code], [409, 'no_changes']);
+  assertEquals(task(noCommits).pr_number, null);
+
+  const missing = setup({
+    tables: chantierTables(),
+    handlers: [
+      on('GET', /\/pulls\?state=open&head=/, () => json([])),
+      repoApi(),
+      on('POST', `${REPO}/pulls`, () => json({ message: 'Validation Failed', errors: [{ field: 'head' }] }, 422)),
+    ],
+  });
+  assertEquals((await missing.call({ action: 'pr', task_id: TASK, title: 'T', body: '' })).body.code, 'no_branch');
+
+  // Une PR venue d'un fork, ou d'une autre branche, n'est jamais prise pour celle du chantier.
+  const fork = setup({
+    tables: chantierTables(),
+    handlers: [
+      on('GET', /\/pulls\?state=open&head=/, () =>
+        json([pullJson({ head: { ref: BRANCH, sha: HEAD_SHA, repo: { full_name: 'evil/b' } } }), pullJson({ number: 13, head: { ref: 'main', sha: HEAD_SHA, repo: { full_name: 'a/b' } } })])),
+      repoApi(),
+      on('POST', `${REPO}/pulls`, () => json(pullJson({ number: 14 }), 201)),
+    ],
+  });
+  assertEquals((await fork.call({ action: 'pr', task_id: TASK, title: 'T', body: '' })).body.pr_number, 14);
+
+  const empty = setup({ tables: chantierTables(), handlers: [] });
+  for (const title of ['', '   ', undefined, 12]) {
+    assertEquals((await empty.call({ action: 'pr', task_id: TASK, title, body: '' })).body.code, 'invalid_pr');
+  }
+  assertEquals(empty.calls.length, 0);
+  for (const state of ['draft', 'queued', 'reported', 'merged']) {
+    const other = setup({ tables: chantierTables({ run_state: state }) });
+    assertEquals((await other.call({ action: 'pr', task_id: TASK, title: 'T', body: '' })).body.code, 'not_running');
+  }
+
+  const forbidden = setup({
+    tables: chantierTables(),
+    handlers: [
+      on('GET', /\/pulls\?state=open&head=/, () => json([])),
+      repoApi(),
+      on('POST', `${REPO}/pulls`, () => json({ message: 'Forbidden' }, 403)),
+    ],
+  });
+  assertEquals((await forbidden.call({ action: 'pr', task_id: TASK, title: 'T', body: '' })).status, 403);
+});
+
+type MergeOptions = {
+  task?: Row;
+  project?: Row;
+  pull?: Row;
+  checks?: unknown[];
+  checksReply?: () => Response;
+  put?: () => Response;
+  onPull?: (t: ReturnType<typeof setup>) => void;
+};
+
+function mergeSetup(o: MergeOptions = {}) {
+  const ok = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  const t: ReturnType<typeof setup> = setup({
+    tables: chantierTables({ run_state: 'merging', pr_number: 12, ...o.task }, o.project),
+    handlers: [
+      on('GET', `${REPO}/pulls/12`, () => {
+        o.onPull?.(t);
+        return json(pullJson(o.pull));
+      }),
+      on('GET', `${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100`, () =>
+        o.checksReply?.() ??
+          json({ total_count: (o.checks ?? ok).length, check_runs: o.checks ?? ok })),
+      on('PUT', `${REPO}/pulls/12/merge`, () => o.put?.() ?? json({ merged: true, sha: 'abc123' })),
+      on('DELETE', new RegExp(`^${REPO}/git/refs/heads/`), () => new Response(null, { status: 204 })),
+    ],
+  });
+  return t;
+}
+
+Deno.test('merge : tout est réuni, la PR est fusionnée en « squash » sur le dernier commit lu', async () => {
+  for (const state of ['merging', 'reported']) {
+    const t = mergeSetup({ task: { run_state: state } });
+    const res = await t.call({ action: 'merge', task_id: TASK, by: 'master' });
+    assertEquals(res.status, 200);
+    assertEquals(res.body.merged, true, state);
+    assertMatch(String(res.body.message), /squash/);
+    assertMatch(String(res.body.message), /1 test réussi/);
+    const put = t.calls.find((c) => c.method === 'PUT')!;
+    assertEquals(put.json, { merge_method: 'squash', sha: HEAD_SHA });
+    assertEquals(task(t).run_state, 'merged');
+    assertEquals(task(t).attention, '');
+    // La branche du chantier est supprimée (et seulement elle).
+    const del = t.calls.find((c) => c.method === 'DELETE')!;
+    assertEquals(del.url, `${REPO}/git/refs/heads/ia-master/3f9a1c2b-connexion`);
+    assertNoSecret(res.body);
+  }
+
+  // Aucun check : on fusionne mais on le dit.
+  const none = mergeSetup({ checks: [] });
+  const res = await none.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals(res.body.merged, true);
+  assertMatch(String(res.body.message), /Aucun test automatique/);
+});
+
+Deno.test('merge : chaque règle refuse sans jamais appeler la fusion', async () => {
+  const failing = [{ name: 'lint', status: 'completed', conclusion: 'failure' }];
+  const pending = [{ name: 'test', status: 'in_progress', conclusion: null }];
+  const cases: { name: string; o: MergeOptions; code: string; retry: boolean; attention: boolean; state: string }[] = [
+    { name: 'tests en échec', o: { checks: failing }, code: 'checks_failed', retry: false, attention: false, state: 'reported' },
+    { name: 'tests en cours', o: { checks: pending }, code: 'checks_pending', retry: true, attention: false, state: 'merging' },
+    { name: 'mergeable inconnu', o: { pull: { mergeable: null, mergeable_state: 'unknown' } }, code: 'mergeable_unknown', retry: true, attention: false, state: 'merging' },
+    { name: 'conflit', o: { pull: { mergeable: false, mergeable_state: 'dirty' } }, code: 'conflict', retry: false, attention: false, state: 'reported' },
+    { name: 'brouillon', o: { pull: { draft: true } }, code: 'draft', retry: false, attention: true, state: 'reported' },
+    { name: 'PR fermée', o: { pull: { state: 'closed' } }, code: 'not_open', retry: false, attention: true, state: 'reported' },
+    { name: 'règles de la branche', o: { pull: { mergeable_state: 'blocked' } }, code: 'not_mergeable', retry: false, attention: true, state: 'reported' },
+    { name: 'autre branche', o: { pull: { head: { ref: 'main', sha: HEAD_SHA, repo: { full_name: 'a/b' } } } }, code: 'wrong_branch', retry: false, attention: true, state: 'reported' },
+    { name: 'fork', o: { pull: { head: { ref: BRANCH, sha: HEAD_SHA, repo: { full_name: 'evil/b' } } } }, code: 'wrong_branch', retry: false, attention: true, state: 'reported' },
+    { name: 'fusion automatique coupée', o: { project: { auto_merge: false } }, code: 'auto_merge_off', retry: false, attention: true, state: 'reported' },
+  ];
+  for (const c of cases) {
+    const t = mergeSetup(c.o);
+    const res = await t.call({ action: 'merge', task_id: TASK, by: 'master' });
+    assertEquals(res.status, 200, c.name);
+    assertEquals([c.name, res.body.merged, res.body.code, res.body.retry === true], [c.name, false, c.code, c.retry]);
+    assert(String(res.body.message).length > 10, c.name);
+    assertEquals(writes(t).length, 0, `${c.name} : ni fusion ni suppression de branche`);
+    assertEquals(task(t).run_state, c.state, c.name);
+    assertEquals(String(task(t).attention) !== '', c.attention, `${c.name} : motif pour Antoine`);
+  }
+});
+
+Deno.test('merge : Antoine peut fusionner à la main même si « Fusion automatique » est coupée', async () => {
+  const t = mergeSetup({ project: { auto_merge: false }, task: { run_state: 'reported' } });
+  const res = await t.call({ action: 'merge', task_id: TASK, by: 'user' });
+  assertEquals(res.body.merged, true);
+  assertEquals(task(t).run_state, 'merged');
+  // Mais jamais en passant par-dessus un test en échec ou un conflit.
+  const failing = mergeSetup({ project: { auto_merge: false }, checks: [{ name: 'lint', status: 'completed', conclusion: 'failure' }] });
+  assertEquals((await failing.call({ action: 'merge', task_id: TASK, by: 'user' })).body.code, 'checks_failed');
+  assertEquals(writes(failing).length, 0);
+});
+
+Deno.test('merge : PR déjà fusionnée sur GitHub, GitHub qui refuse, commit arrivé entre-temps, panne', async () => {
+  const merged = mergeSetup({ pull: { state: 'closed', merged: true, merged_at: '2026-12-09T09:00:00Z' } });
+  const done = await merged.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([done.body.merged, done.body.already], [true, true]);
+  assertEquals(task(merged).run_state, 'merged');
+  assertEquals(writes(merged).length, 0);
+
+  const changed = mergeSetup({ task: { run_state: 'reported' }, put: () => json({ message: 'Head branch was modified' }, 409) });
+  const head = await changed.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([head.body.merged, head.body.code, head.body.retry], [false, 'head_changed', true]);
+  assertEquals(task(changed).run_state, 'reported', 'la main est rendue');
+
+  const refused = mergeSetup({ put: () => json({ message: 'Pull Request is not mergeable' }, 405) });
+  const no = await refused.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([no.body.merged, no.body.code, no.body.retry], [false, 'not_mergeable', false]);
+  assertEquals(task(refused).run_state, 'reported');
+  assertNotEquals(task(refused).attention, '');
+  assertEquals(refused.calls.filter((c) => c.method === 'DELETE').length, 0);
+
+  const down = mergeSetup({ task: { run_state: 'reported' }, put: () => json({ message: 'Server Error' }, 500) });
+  const outage = await down.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([outage.status, outage.body.code], [502, 'github_error']);
+  assertEquals(task(down).run_state, 'reported', 'panne : le chantier n’est pas laissé « en fusion »');
+
+  const network = setup({
+    tables: chantierTables({ run_state: 'reported', pr_number: 12 }),
+    fetch: ((url: string, init?: RequestInit) =>
+      init?.method === 'PUT'
+        ? Promise.reject(new Error(`réseau coupé ${url} Bearer ${TOKEN}`))
+        : Promise.resolve(
+          String(url).includes('/check-runs')
+            ? json({ total_count: 1, check_runs: [{ name: 'test', status: 'completed', conclusion: 'success' }] })
+            : json(pullJson()),
+        )) as typeof fetch,
+  });
+  const cut = await network.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([cut.status, cut.body.code], [502, 'github_down']);
+  assertFalse(JSON.stringify(cut.body).includes(TOKEN));
+  assertEquals(task(network).run_state, 'reported');
+});
+
+Deno.test('merge : checks illisibles ou trop nombreux, pas de PR, mauvais état, deux fusionneurs', async () => {
+  const unreadable = mergeSetup({ checksReply: () => json({ message: 'Server Error' }, 500) });
+  const res = await unreadable.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals(res.status, 502);
+  assertEquals(writes(unreadable).length, 0, 'sans les tests, jamais de fusion');
+
+  const hidden = mergeSetup({ checksReply: () => json({ message: 'Not Found' }, 404) });
+  assertEquals((await hidden.call({ action: 'merge', task_id: TASK, by: 'master' })).status, 404);
+  assertEquals(writes(hidden).length, 0, 'tests introuvables : jamais « aucun test »');
+
+  const many = mergeSetup({ checksReply: () => json({ total_count: 150, check_runs: Array(100).fill({ name: 'x', status: 'completed', conclusion: 'success' }) }) });
+  const big = await many.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([big.status, big.body.code], [409, 'too_many_checks']);
+  assertEquals(writes(many).length, 0);
+
+  const noPr = mergeSetup({ task: { pr_number: null } });
+  assertEquals((await noPr.call({ action: 'merge', task_id: TASK, by: 'master' })).body.code, 'no_pr');
+  for (const state of ['draft', 'queued', 'running', 'merged', 'failed', 'cancelled', 'closed']) {
+    const t = mergeSetup({ task: { run_state: state } });
+    const refused = await t.call({ action: 'merge', task_id: TASK, by: 'master' });
+    assertEquals([state, refused.status, refused.body.code], [state, 409, 'not_reported']);
+    assertEquals(t.calls.length, 0);
+  }
+  for (const by of [undefined, '', 'moi', 'Master', 1]) {
+    const t = mergeSetup();
+    assertEquals((await t.call({ action: 'merge', task_id: TASK, by })).body.code, 'invalid_by');
+    assertEquals(t.calls.length, 0);
+  }
+  assertEquals((await mergeSetup().call({ action: 'merge', task_id: TASK, by: 'master' }, OTHER)).status, 404);
+
+  // Un autre fusionneur prend la main entre la lecture de GitHub et la prise de verrou : on s'efface.
+  const race = mergeSetup({
+    task: { run_state: 'reported' },
+    onPull: (t) => (task(t).run_state = 'merging'),
+  });
+  const busy = await race.call({ action: 'merge', task_id: TASK, by: 'user' });
+  assertEquals([busy.status, busy.body.code], [409, 'busy']);
+  assertEquals(writes(race).length, 0);
+});
+
+Deno.test('close_pr : ferme la PR du chantier et supprime sa branche, jamais une PR fusionnée ou étrangère', async () => {
+  const closeSetup = (o: { task?: Row; pull?: Row; patch?: () => Response } = {}) =>
+    setup({
+      tables: chantierTables({ run_state: 'reported', pr_number: 12, ...o.task }),
+      handlers: [
+        on('GET', `${REPO}/pulls/12`, () => json(pullJson(o.pull))),
+        on('PATCH', `${REPO}/pulls/12`, () => o.patch?.() ?? json(pullJson({ state: 'closed' }))),
+        on('DELETE', new RegExp(`^${REPO}/git/refs/heads/`), () => new Response(null, { status: 204 })),
+      ],
+    });
+  const t = closeSetup();
+  const res = await t.call({ action: 'close_pr', task_id: TASK });
+  assertEquals(res.body, { closed: true, branch_deleted: true });
+  assertEquals(t.calls.find((c) => c.method === 'PATCH')!.json, { state: 'closed' });
+  assertEquals(t.calls.find((c) => c.method === 'DELETE')!.url, `${REPO}/git/refs/heads/ia-master/3f9a1c2b-connexion`);
+
+  // Déjà fermée : seule la branche est nettoyée.
+  const already = closeSetup({ pull: { state: 'closed' } });
+  assertEquals((await already.call({ action: 'close_pr', task_id: TASK })).body, { closed: false, branch_deleted: true });
+  assertEquals(already.calls.filter((c) => c.method === 'PATCH').length, 0);
+
+  // Sans PR (la poussée a échoué avant) : la branche seulement.
+  const noPr = closeSetup({ task: { pr_number: null } });
+  assertEquals((await noPr.call({ action: 'close_pr', task_id: TASK })).body, { closed: false, branch_deleted: true });
+
+  // Fusionnée, ou venue d'une autre branche : on n'y touche pas.
+  const merged = closeSetup({ pull: { state: 'closed', merged: true } });
+  assertEquals((await merged.call({ action: 'close_pr', task_id: TASK })).body.code, 'already_merged');
+  const other = closeSetup({ pull: { head: { ref: 'main', sha: HEAD_SHA, repo: { full_name: 'a/b' } } } });
+  assertEquals((await other.call({ action: 'close_pr', task_id: TASK })).body.code, 'wrong_branch');
+  for (const t2 of [merged, other]) assertEquals(writes(t2).length, 0);
+  for (const state of ['merged', 'merging', 'closed']) {
+    const done = closeSetup({ task: { run_state: state } });
+    assertEquals((await done.call({ action: 'close_pr', task_id: TASK })).body.code, 'not_closable');
+    assertEquals(done.calls.length, 0);
+  }
+  assertEquals((await closeSetup().call({ action: 'close_pr', task_id: TASK }, OTHER)).status, 404);
+  const refused = closeSetup({ patch: () => json({ message: 'Forbidden' }, 403) });
+  assertEquals((await refused.call({ action: 'close_pr', task_id: TASK })).status, 502);
+});
+
+Deno.test('chantiers : le jeton n’apparaît dans aucune réponse sauf push_token, ni dans les erreurs', async () => {
+  const t = mergeSetup({ put: () => json({ message: `bad ${TOKEN}` }, 422) });
+  for (const body of [
+    { action: 'merge', task_id: TASK, by: 'master' },
+    { action: 'pr', task_id: TASK, title: 'T', body: '' },
+    { action: 'push_token', task_id: TASK },
+  ]) {
+    const res = await t.call(body);
+    if (body.action !== 'push_token') assertNoSecret(res.body);
+  }
 });
 
 Deno.test('action inconnue ou absente : refusée', async () => {

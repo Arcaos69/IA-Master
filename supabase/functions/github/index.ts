@@ -7,6 +7,10 @@
 //   { action: 'activity', repo }        → { activity }
 //   { action: 'ci', repos: [owner/name] } → { ci }
 //   { action: 'archive', repo }         → { url, branch, expires_in }   (adresse temporaire, pour le moteur)
+//   { action: 'push_token', task_id }   → { token, repo, default_branch, branch }   (pour un `git push`, moteur seulement)
+//   { action: 'pr', task_id, title, body } → { pr_number, pr_url, created }
+//   { action: 'merge', task_id, by }    → { merged, code?, message, retry?, already? }   (by : 'master' | 'user')
+//   { action: 'close_pr', task_id }     → { closed, branch_deleted }   (chantier abandonné)
 // Aucun secret à configurer : l'identifiant de l'OAuth App est public (packages/core/src/github.ts).
 import type { Database } from '@ia-master/core';
 import { withSupabase } from '@supabase/server';
@@ -27,6 +31,7 @@ export default {
       console.error('github', e instanceof Error ? e.message : 'erreur');
       return { status: 500, body: { error: 'GitHub est indisponible pour le moment.', code: 'internal' } };
     });
-    return Response.json(result.body, { status: result.status });
+    // Une réponse peut contenir un jeton (push_token) : jamais de cache, ni dans le navigateur ni en chemin.
+    return Response.json(result.body, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
   }),
 };

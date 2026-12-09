@@ -10,9 +10,14 @@ export function isEngineOnline(engine: Pick<Engine, 'last_seen_at'>, now = Date.
   return Number.isFinite(seen) && now - seen < ENGINE_ONLINE_MS;
 }
 
-/** Adresse d'une discussion dans l'app : une conversation de pilotage s'ouvre sur la page de sa partie. */
-export function chatPath(chat: Pick<Chat, 'id' | 'kind' | 'task_id'>): `/${string}` {
-  return chat.kind === 'pilot' && chat.task_id ? `/projets/tache/${chat.task_id}` : `/atelier/discussions/${chat.id}`;
+/**
+ * Adresse d'une discussion dans l'app : le Master s'ouvre sur la page de son projet, une session de travail ou un
+ * ancien pilotage sur la page de leur chantier.
+ */
+export function chatPath(chat: Pick<Chat, 'id' | 'kind' | 'task_id'> & { project_id?: string | null }): `/${string}` {
+  if (chat.kind === 'master' && chat.project_id) return `/projets/${chat.project_id}`;
+  if ((chat.kind === 'pilot' || chat.kind === 'worker') && chat.task_id) return `/projets/tache/${chat.task_id}`;
+  return `/atelier/discussions/${chat.id}`;
 }
 
 /** Une IA joignable : un profil prêt sur un moteur (ex. « Claude, compte 2 » sur « PC-Antoine »). */
@@ -24,23 +29,25 @@ export type ChatTarget = {
 };
 
 /**
- * Profils prêts, moteurs en ligne d'abord (le plus récent en premier).
+ * Profils prêts, moteurs en ligne d'abord (le serveur avant les PC, puis le plus récent en premier).
  * Un même compte présent sur plusieurs moteurs (ancien serveur, PC) n'apparaît qu'une fois : sur le meilleur moteur.
  */
 export function listTargets(engines: Engine[], now = Date.now()): ChatTarget[] {
   const sorted = [...engines].sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at));
-  const targets: ChatTarget[] = [];
+  const targets: (ChatTarget & { server: boolean })[] = [];
   for (const engine of sorted) {
     const online = isEngineOnline(engine, now);
     for (const profile of engine.profiles ?? []) {
       if (!profile.ready) continue;
-      targets.push({ engineId: engine.id, engineName: engine.name, online, profile });
+      targets.push({ engineId: engine.id, engineName: engine.name, online, profile, server: engine.kind === 'server' });
     }
   }
   const seen = new Set<string>();
+  // En ligne d'abord, puis le serveur (toujours allumé : il fait aussi tourner les chantiers du Master), puis le plus récent.
   return targets
-    .sort((a, b) => Number(b.online) - Number(a.online))
-    .filter((t) => (seen.has(t.profile.id) ? false : (seen.add(t.profile.id), true)));
+    .sort((a, b) => Number(b.online) - Number(a.online) || Number(b.server) - Number(a.server))
+    .filter((t) => (seen.has(t.profile.id) ? false : (seen.add(t.profile.id), true)))
+    .map(({ server: _server, ...target }) => target);
 }
 
 /** Nom court d'un compte, sans adresse e-mail : « Claude 1 », « Gemini ». */
