@@ -264,3 +264,35 @@ export async function deleteNote(id: string): Promise<void> {
   const { error } = await client().from('notes').delete().eq('id', id);
   if (error) throw error;
 }
+
+export type ReviewTask = Pick<Task, 'id' | 'title' | 'updated_at'> & { projectName: string; projectColor: string };
+
+/** Parties « À relire » de tous les projets, les plus récentes d'abord. */
+export async function listReviewTasks(): Promise<ReviewTask[]> {
+  const { data, error } = await client()
+    .from('tasks')
+    .select('id, title, updated_at, projects(name, color)')
+    .eq('status', 'review')
+    .order('updated_at', { ascending: false })
+    .limit(5);
+  if (error) throw error;
+  type Row = Pick<Task, 'id' | 'title' | 'updated_at'> & { projects: { name: string; color: string } | null };
+  return (data as unknown as Row[]).map(({ projects, ...t }) => ({
+    ...t,
+    projectName: projects?.name ?? '',
+    projectColor: projects?.color ?? 'ocre',
+  }));
+}
+
+/** Horodatage des messages que tu as envoyés ces 7 derniers jours (pour la bande d'activité). */
+export async function listActivityStamps(): Promise<string[]> {
+  const since = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  const { data, error } = await client()
+    .from('chat_messages')
+    .select('created_at')
+    .eq('role', 'user')
+    .gte('created_at', since)
+    .limit(2000);
+  if (error) throw error;
+  return data.map((m) => m.created_at);
+}

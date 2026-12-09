@@ -10,3 +10,4 @@ export * from './attachments.ts';
 export * from './pilot.ts';
 export * from './kit.ts';
 export * from './quotas.ts';
+export * from './activity.ts';

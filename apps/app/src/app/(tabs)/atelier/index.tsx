@@ -1,8 +1,10 @@
+import { shortProfileLabel, weekActivity } from '@ia-master/core';
 import { Link, Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
+import { QuotaStrip, ReviewList, WeekStrip } from '@/components/atelier-widgets';
 import { EngineStatusCard } from '@/components/engine-status';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -11,9 +13,11 @@ import { Button } from '@/components/ui/button';
 import { StatusBar } from '@/components/ui/status-bar';
 import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { useEngines } from '@/hooks/use-engines';
+import { useQuotas } from '@/hooks/use-quotas';
 import { useTheme } from '@/hooks/use-theme';
 import { chatHref, createChat, listChats } from '@/lib/chat';
-import { listProjects } from '@/lib/data';
+import { listActivityStamps, listProjects, listReviewTasks } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
 
 /** Accueil : reprendre là où tu t'étais arrêté, voir tes projets en cours. */
@@ -22,6 +26,10 @@ export default function AtelierScreen() {
   const theme = useTheme();
   const projects = useAsync(listProjects);
   const chats = useAsync(useCallback(() => listChats(), []));
+  const review = useAsync(listReviewTasks);
+  const activity = useAsync(listActivityStamps);
+  const { targets } = useEngines();
+  const quotas = useQuotas();
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,6 +37,8 @@ export default function AtelierScreen() {
     useCallback(() => {
       projects.reload();
       chats.reload();
+      review.reload();
+      activity.reload();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []),
   );
@@ -48,6 +58,16 @@ export default function AtelierScreen() {
 
   const last = chats.data?.[0];
   const recent = chats.data?.slice(1, 4) ?? [];
+  // Un compte par profil connu, Claude d'abord, Gemini (secours manuel) en dernier.
+  const accounts = Array.from(new Set([...targets.map((t) => t.profile.id), ...quotas.readings.map((r) => r.profile_id)]))
+    .sort((a, b) => Number(a === 'antigravity') - Number(b === 'antigravity') || a.localeCompare(b))
+    .map((id) => ({
+      id,
+      label: shortProfileLabel(
+        targets.find((t) => t.profile.id === id)?.profile.label ?? (id === 'antigravity' ? 'Gemini' : id),
+      ),
+    }));
+  const week = weekActivity(activity.data ?? [], new Date(quotas.now));
   const today = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
 
   return (
@@ -82,7 +102,37 @@ export default function AtelierScreen() {
         </Animated.View>
       )}
 
-      <EngineStatusCard compact />
+      {(review.data?.length ?? 0) > 0 && (
+        <Animated.View entering={FadeInDown.delay(60).duration(350)} style={styles.section}>
+          <ThemedText type="label" themeColor="textSecondary">
+            À relire · {review.data!.length}
+          </ThemedText>
+          <ReviewList tasks={review.data!} />
+        </Animated.View>
+      )}
+
+      <View style={styles.duo}>
+        <Animated.View entering={FadeInDown.delay(120).duration(350)} style={[styles.section, styles.duoItem]}>
+          <View style={styles.sectionHead}>
+            <ThemedText type="label" themeColor="textSecondary">
+              Comptes
+            </ThemedText>
+            <Link href="/quotas">
+              <ThemedText type="linkPrimary">Détail</ThemedText>
+            </Link>
+          </View>
+          <QuotaStrip accounts={accounts} readings={quotas.readings} now={quotas.now} />
+          <EngineStatusCard compact />
+        </Animated.View>
+        <Animated.View entering={FadeInDown.delay(180).duration(350)} style={[styles.section, styles.duoItem]}>
+          <View style={styles.sectionHead}>
+            <ThemedText type="label" themeColor="textSecondary">
+              Ta semaine
+            </ThemedText>
+          </View>
+          <WeekStrip days={week} />
+        </Animated.View>
+      </View>
 
       <View style={styles.section}>
         <View style={styles.sectionHead}>
@@ -178,7 +228,10 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
   },
   section: { gap: Spacing.two },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 28 },
+  // Côte à côte sur grand écran, l'un sous l'autre sur téléphone.
+  duo: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.four },
+  duoItem: { flexGrow: 1, flexBasis: 300 },
   project: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two, borderLeftWidth: 3 },
   projectRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   row: {
