@@ -11,7 +11,7 @@ function client() {
 
 /** Chantiers lus : tous ceux qui sont ouverts, plus les plus récemment terminés (le tableau en montre 12 par colonne). */
 const MAX_TASKS = 80;
-const OPEN = ['queued', 'running', 'reported', 'merging', 'failed'];
+const OPEN: Task['run_state'][] = ['queued', 'running', 'reported', 'merging', 'failed'];
 
 // Les réponses de Claude Code sont longues et inutiles ici : on ne charge que leurs mesures (compte, modèle, tokens).
 const LIGHT = 'id,chat_id,role,status,profile_id,model,usage,notice,kind,chantier_id,actions,created_at,updated_at';
