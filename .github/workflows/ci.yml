@@ -25,7 +25,7 @@ jobs:
       - name: Fonctions Supabase (types et tests)
         working-directory: supabase/functions
         run: |
-          for f in mcp run-task engine-pair; do
+          for f in mcp run-task engine-pair push; do
             (cd "$f" && deno check index.ts && deno test --allow-env --allow-read .)
           done
       - name: Moteur local (types et tests)
@@ -98,23 +98,21 @@ jobs:
 
   installation-serveur:
     # Le script d'installation du serveur IA sur les systèmes proposés par Oracle (Ubuntu, Oracle Linux).
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         image: ['ubuntu:24.04', 'oraclelinux:9']
         platform: ['linux/amd64']
+        runner: ['ubuntu-latest']
         include:
-          # Serveurs Ampere d'Oracle : processeur ARM (émulé ici).
+          # Serveurs Ampere d'Oracle : processeur ARM, sur une vraie machine ARM de GitHub.
+          # (L'émulation qemu plantait trop souvent au démarrage du conteneur : « Illegal instruction ».)
           - image: 'ubuntu:22.04'
             platform: 'linux/arm64'
+            runner: 'ubuntu-24.04-arm'
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-        if: matrix.platform == 'linux/arm64'
-        with:
-          # Version figée : l'émulateur « latest » plante parfois au démarrage (Illegal instruction).
-          image: tonistiigi/binfmt:qemu-v10.0.4
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x

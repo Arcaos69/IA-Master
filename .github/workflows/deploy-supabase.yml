@@ -1,6 +1,6 @@
 name: Déployer Supabase
 
-# Applique les migrations et déploie le serveur MCP quand main change.
+# Applique les migrations et déploie les fonctions (serveur MCP, notifications…) quand main change.
 # Secrets GitHub à créer (Settings > Secrets and variables > Actions) :
 #   SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF, SUPABASE_DB_PASSWORD
 on:
@@ -40,9 +40,10 @@ jobs:
       - name: Appliquer les migrations
         if: env.skip != 'true'
         run: supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --yes
-      - name: Déployer les fonctions (serveur MCP, lancement par API)
+      - name: Déployer les fonctions (serveur MCP, lancement par API, notifications)
         if: env.skip != 'true'
         run: |
           supabase functions deploy mcp --use-api --yes
           supabase functions deploy run-task --use-api --yes
           supabase functions deploy engine-pair --use-api --yes
+          supabase functions deploy push --use-api --yes

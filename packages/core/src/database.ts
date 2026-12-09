@@ -11,6 +11,7 @@ import type {
   WorkChannel,
 } from './domain.ts';
 import type { Attachment } from './attachments.ts';
+import type { NotificationType } from './notifications.ts';
 
 type Timestamps = { created_at: string; updated_at: string };
 
@@ -228,6 +229,48 @@ export type EnginePairing = {
   created_at: string;
 };
 
+/**
+ * Appareil abonné aux notifications web push (un navigateur ou une app installée).
+ * Migration 20261209130000_notifications_push.sql ; ajouté par la fonction register_push_subscription.
+ */
+export type PushSubscriptionRow = {
+  id: string;
+  owner_id: string;
+  /** Adresse du service de notification du navigateur : secrète, propre à l'appareil. */
+  endpoint: string;
+  p256dh: string;
+  auth_secret: string;
+  user_agent: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Un interrupteur de notification ; l'absence de ligne veut dire « activé ». */
+export type NotificationPrefRow = {
+  owner_id: string;
+  type: NotificationType;
+  enabled: boolean;
+  updated_at: string;
+};
+
+/** Mémoire des alertes déjà envoyées (réservée aux fonctions serveur). */
+export type NotificationStateRow = {
+  owner_id: string;
+  key: string;
+  state: string;
+  updated_at: string;
+};
+
+/** Réglages du push générés automatiquement (réservés aux fonctions serveur) : clés VAPID, adresse, secret. */
+export type PushConfigRow = {
+  id: true;
+  functions_url: string | null;
+  /** Paire de clés au format JWK : { publicKey, privateKey }. */
+  vapid_keys: { publicKey: object; privateKey: object } | null;
+  trigger_secret: string;
+  updated_at: string;
+};
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -261,6 +304,16 @@ export type Database = {
       >;
       engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
       engine_pairings: TableDef<EnginePairing, Record<never, never>>;
+      push_subscriptions: TableDef<PushSubscriptionRow, Record<never, never>>;
+      notification_prefs: TableDef<
+        NotificationPrefRow,
+        Pick<NotificationPrefRow, 'type' | 'enabled'> & Partial<Pick<NotificationPrefRow, 'owner_id'>>
+      >;
+      notification_state: TableDef<
+        NotificationStateRow,
+        Pick<NotificationStateRow, 'owner_id' | 'key' | 'state'>
+      >;
+      push_config: TableDef<PushConfigRow, Partial<PushConfigRow>>;
     };
     Views: Record<never, never>;
     Functions: {
@@ -289,6 +342,16 @@ export type Database = {
       revoke_engine_pairings: { Args: Record<never, never>; Returns: number };
       /** Réservé au service_role (fonction engine-pair). */
       record_engine_report: { Args: { p_code: string; p_report: string }; Returns: boolean };
+      /** Abonne cet appareil aux notifications ; renvoie l'id de l'abonnement. */
+      register_push_subscription: {
+        Args: { p_endpoint: string; p_p256dh: string; p_auth: string; p_user_agent?: string | null };
+        Returns: string;
+      };
+      /** Réservé au service_role (fonction push) : prend la main sur un changement d'état, sans doublon. */
+      claim_notification_state: {
+        Args: { p_owner: string; p_key: string; p_from: string | null; p_to: string | null };
+        Returns: boolean;
+      };
     };
     Enums: {
       project_status: ProjectStatus;

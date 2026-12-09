@@ -488,6 +488,11 @@
     // Appairage d'un serveur : pas encore de compte, le code d'appairage fait foi.
     "engine-pair": {
       "verify_jwt": false
+    },
+    // Notifications push : la base (pg_net) l'appelle sans jeton, avec un secret partagé qu'elle vérifie elle-même ;
+    // l'app l'appelle avec le jeton de l'utilisateur (vérifié par @supabase/server).
+    "push": {
+      "verify_jwt": false
     }
   },
 

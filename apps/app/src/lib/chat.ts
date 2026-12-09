@@ -7,6 +7,7 @@ import {
   buildPilotContext,
   buildProjectContext,
   buildTaskPrompt,
+  chatPath,
   chatTitleFrom,
   type Chat,
   type ChatMessage,
@@ -41,7 +42,7 @@ export type ChatSummary = Chat & { projectName: string | null };
 
 /** Adresse d'une discussion : une conversation de pilotage s'ouvre sur la page de sa partie. */
 export function chatHref(chat: Pick<Chat, 'id' | 'kind' | 'task_id'>): `/${string}` {
-  return chat.kind === 'pilot' && chat.task_id ? `/projets/tache/${chat.task_id}` : `/atelier/discussions/${chat.id}`;
+  return chatPath(chat);
 }
 
 export async function listChats(filter: { projectId?: string; taskId?: string } = {}): Promise<ChatSummary[]> {
