@@ -1,0 +1,154 @@
+import { profileDetail, shortModelLabel, shortProfileLabel, type ChatTarget } from '@ia-master/core';
+import { useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+
+import { OnlineDot } from '@/components/engine-status';
+import { ThemedText } from '@/components/themed-text';
+import { Chip } from '@/components/ui/chip';
+import { Accent, Radius, Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+
+export const targetKey = (t: ChatTarget) => `${t.engineId}/${t.profile.id}`;
+
+type Choice = { key: string; model: string };
+
+type Props = {
+  targets: ChatTarget[];
+  choice: Choice | null;
+  onChange: (choice: Choice) => void;
+};
+
+/**
+ * Choix de l'IA en un seul bouton compact (« Claude 1 · Opus ▾ »).
+ * Le toucher ouvre la liste des comptes puis, pour le compte choisi, ses modèles.
+ */
+export function AiPicker({ targets, choice, onChange }: Props) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const current = targets.find((t) => targetKey(t) === choice?.key);
+  const model = current?.profile.models.find((m) => m.id === choice?.model);
+  const summary = current
+    ? `${shortProfileLabel(current.profile.label)}${model && current.profile.models.length > 1 ? ` · ${shortModelLabel(model.label)}` : ''}`
+    : 'Choisir une IA';
+
+  function pickAccount(t: ChatTarget) {
+    const keepModel = t.profile.models.some((m) => m.id === choice?.model);
+    const next = { key: targetKey(t), model: keepModel ? choice!.model : (t.profile.models[0]?.id ?? '') };
+    onChange(next);
+    // Un seul modèle possible : rien d'autre à choisir.
+    if (t.profile.models.length <= 1) setOpen(false);
+  }
+
+  return (
+    <View style={styles.wrapper}>
+      {open && (
+        <Animated.View
+          entering={FadeIn.duration(150)}
+          exiting={FadeOut.duration(100)}
+          style={[styles.panel, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+          <ThemedText type="label" themeColor="textSecondary">
+            Compte
+          </ThemedText>
+          {targets.map((t) => {
+            const selected = targetKey(t) === choice?.key;
+            const detail = profileDetail(t.profile.label);
+            return (
+              <Pressable
+                key={targetKey(t)}
+                role="radio"
+                aria-checked={selected}
+                aria-label={shortProfileLabel(t.profile.label)}
+                onPress={() => pickAccount(t)}
+                style={({ pressed }) => [
+                  styles.account,
+                  selected && { backgroundColor: theme.backgroundSelected },
+                  pressed && styles.pressed,
+                ]}>
+                <OnlineDot online={t.online} />
+                <View style={styles.accountText}>
+                  <ThemedText type="smallBold">{shortProfileLabel(t.profile.label)}</ThemedText>
+                  {(detail || !t.online) && (
+                    <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                      {t.online ? detail : 'hors ligne : le message partira à son retour'}
+                    </ThemedText>
+                  )}
+                </View>
+                {selected && <View style={styles.tick} />}
+              </Pressable>
+            );
+          })}
+          {current && current.profile.models.length > 1 && (
+            <>
+              <ThemedText type="label" themeColor="textSecondary" style={styles.modelsTitle}>
+                Modèle
+              </ThemedText>
+              <View style={styles.models}>
+                {current.profile.models.map((m) => (
+                  <Chip
+                    key={m.id || 'defaut'}
+                    label={shortModelLabel(m.label)}
+                    selected={choice?.model === m.id}
+                    onPress={() => {
+                      onChange({ key: targetKey(current), model: m.id });
+                      setOpen(false);
+                    }}
+                  />
+                ))}
+              </View>
+            </>
+          )}
+        </Animated.View>
+      )}
+      <Pressable
+        role="button"
+        aria-expanded={open}
+        aria-label={`IA : ${summary}. Changer`}
+        onPress={() => setOpen((v) => !v)}
+        style={({ pressed }) => [styles.trigger, { borderColor: theme.border }, pressed && styles.pressed]}>
+        {current && <OnlineDot online={current.online} />}
+        <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
+          {summary}
+        </ThemedText>
+        <ThemedText type="small" style={{ color: theme.accentText }}>
+          {open ? '▴' : '▾'}
+        </ThemedText>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrapper: { gap: Spacing.two, alignItems: 'flex-start' },
+  panel: {
+    alignSelf: 'stretch',
+    borderWidth: 1,
+    borderRadius: Radius.large,
+    padding: Spacing.three,
+    gap: Spacing.one,
+  },
+  account: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    minHeight: 48,
+    paddingHorizontal: Spacing.two,
+    borderRadius: Radius.medium,
+  },
+  accountText: { flex: 1, minWidth: 0 },
+  tick: { width: 8, height: 8, borderRadius: 2, backgroundColor: Accent.primary },
+  modelsTitle: { marginTop: Spacing.two },
+  models: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  trigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    minHeight: 36,
+    maxWidth: '100%',
+    paddingHorizontal: Spacing.three,
+    borderRadius: Radius.medium,
+    borderWidth: 1,
+  },
+  triggerText: { flexShrink: 1 },
+  pressed: { opacity: 0.7 },
+});

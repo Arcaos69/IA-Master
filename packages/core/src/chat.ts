@@ -18,7 +18,10 @@ export type ChatTarget = {
   profile: EngineProfile;
 };
 
-/** Profils prêts, moteurs en ligne d'abord (le plus récent en premier). */
+/**
+ * Profils prêts, moteurs en ligne d'abord (le plus récent en premier).
+ * Un même compte présent sur plusieurs moteurs (ancien serveur, PC) n'apparaît qu'une fois : sur le meilleur moteur.
+ */
 export function listTargets(engines: Engine[], now = Date.now()): ChatTarget[] {
   const sorted = [...engines].sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at));
   const targets: ChatTarget[] = [];
@@ -29,7 +32,30 @@ export function listTargets(engines: Engine[], now = Date.now()): ChatTarget[] {
       targets.push({ engineId: engine.id, engineName: engine.name, online, profile });
     }
   }
-  return targets.sort((a, b) => Number(b.online) - Number(a.online));
+  const seen = new Set<string>();
+  return targets
+    .sort((a, b) => Number(b.online) - Number(a.online))
+    .filter((t) => (seen.has(t.profile.id) ? false : (seen.add(t.profile.id), true)));
+}
+
+/** Nom court d'un compte, sans adresse e-mail : « Claude 1 », « Gemini ». */
+export function shortProfileLabel(label: string): string {
+  const base = label.split(' · ')[0].trim();
+  const claude = /^Claude \(compte (\d+)\)$/.exec(base);
+  if (claude) return `Claude ${claude[1]}`;
+  if (/^Gemini\b/.test(base)) return 'Gemini';
+  return base;
+}
+
+/** Détail du compte (adresse e-mail) s'il y en a un. */
+export function profileDetail(label: string): string | null {
+  const i = label.indexOf(' · ');
+  return i >= 0 ? label.slice(i + 3).trim() : null;
+}
+
+/** Nom court d'un modèle : « Opus » plutôt que « Claude Opus ». */
+export function shortModelLabel(label: string): string {
+  return label.replace(/^Claude\s+/, '').replace(/^Modèle par défaut$/, 'Par défaut');
 }
 
 export type TargetChoice = { target: ChatTarget; model: string };

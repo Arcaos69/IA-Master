@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
 import { OFFICIAL_APPS } from '@/constants/official-apps';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import {
   getProject,
@@ -342,7 +342,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   section: { gap: Spacing.two },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },

@@ -11,7 +11,7 @@ import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useAuth } from '@/lib/auth';
 import { addApiKey, addSubscription, deleteAccount, listAccounts } from '@/lib/data';
@@ -216,7 +216,7 @@ function ApiKeys() {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   account: { alignItems: 'flex-start', gap: Spacing.one },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   line: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minHeight: 32 },

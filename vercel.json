@@ -7,8 +7,8 @@
   "cleanUrls": true,
   "rewrites": [
     {
-      "source": "/discussions/:id",
-      "destination": "/discussions/[id].html"
+      "source": "/atelier/discussions/:id",
+      "destination": "/atelier/discussions/[id].html"
     },
     {
       "source": "/projets/tache/:taskId",
@@ -17,6 +17,18 @@
     {
       "source": "/projets/:id",
       "destination": "/projets/[id].html"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/discussions",
+      "destination": "/atelier/discussions",
+      "permanent": false
+    },
+    {
+      "source": "/discussions/:id",
+      "destination": "/atelier/discussions/:id",
+      "permanent": false
     }
   ]
 }

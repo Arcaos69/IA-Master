@@ -8,7 +8,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { createProject, listProjects } from '@/lib/data';
 
@@ -113,11 +113,11 @@ function NewProjectForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
 const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', justifyContent: 'flex-end' },
   list: { gap: Spacing.three },
-  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.one },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
   cardTitle: { fontSize: 16 },
   pressed: { opacity: 0.7 },
-  empty: { padding: Spacing.four, borderRadius: Spacing.three, gap: Spacing.two },
-  form: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.three },
+  empty: { padding: Spacing.four, borderRadius: Radius.large, gap: Spacing.two },
+  form: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.three },
   formActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },
   multiline: { minHeight: 88, paddingTop: Spacing.two, textAlignVertical: 'top' },
   error: { color: Accent.danger },

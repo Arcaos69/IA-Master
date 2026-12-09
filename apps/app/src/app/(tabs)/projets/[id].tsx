@@ -19,7 +19,7 @@ import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { loadRecommendationContext, recommendFor } from '@/lib/recommendation';
 import {
@@ -229,7 +229,7 @@ function TaskRow({ task, onAdvance, onDelete }: { task: Task; onAdvance: () => v
 
 const styles = StyleSheet.create({
   section: { gap: Spacing.two },
-  form: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
+  form: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },
   actionsStart: { flexDirection: 'row' },
@@ -241,7 +241,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.three,
     padding: Spacing.three,
-    borderRadius: Spacing.three,
+    borderRadius: Radius.large,
   },
   taskText: { flex: 1, gap: Spacing.half },
   done: { textDecorationLine: 'line-through', opacity: 0.6 },

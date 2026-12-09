@@ -30,7 +30,7 @@ export function StartChatButton({
     setError(null);
     try {
       const chat = await createChat({ projectId, taskId });
-      router.push(modelId ? `/discussions/${chat.id}?modele=${encodeURIComponent(modelId)}` : `/discussions/${chat.id}`);
+      router.push(modelId ? `/atelier/discussions/${chat.id}?modele=${encodeURIComponent(modelId)}` : `/atelier/discussions/${chat.id}`);
     } catch (e) {
       setError(errorMessage(e));
     } finally {

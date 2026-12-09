@@ -1,0 +1,197 @@
+import { Link, Stack, useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
+
+import { EngineStatusCard } from '@/components/engine-status';
+import { Screen } from '@/components/screen';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { Button } from '@/components/ui/button';
+import { ProgressBar } from '@/components/ui/progress-bar';
+import { Accent, Radius, Spacing } from '@/constants/theme';
+import { useAsync } from '@/hooks/use-async';
+import { useTheme } from '@/hooks/use-theme';
+import { createChat, listChats } from '@/lib/chat';
+import { listProjects } from '@/lib/data';
+import { errorMessage } from '@/lib/errors';
+
+/** Accueil : reprendre là où tu t'étais arrêté, voir tes projets en cours. */
+export default function AtelierScreen() {
+  const router = useRouter();
+  const theme = useTheme();
+  const projects = useAsync(listProjects);
+  const chats = useAsync(useCallback(() => listChats(), []));
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      projects.reload();
+      chats.reload();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []),
+  );
+
+  async function startNew() {
+    setCreating(true);
+    setError(null);
+    try {
+      const chat = await createChat();
+      router.push(`/atelier/discussions/${chat.id}`);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  const last = chats.data?.[0];
+  const recent = chats.data?.slice(1, 4) ?? [];
+  const today = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+
+  return (
+    <Screen>
+      <Stack.Screen options={{ title: 'Atelier' }} />
+
+      <View style={styles.header}>
+        <ThemedText type="label" themeColor="textSecondary">
+          {today}
+        </ThemedText>
+        <ThemedText type="title">Atelier</ThemedText>
+      </View>
+
+      {last && (
+        <Animated.View entering={FadeInDown.duration(350)}>
+          <Link href={`/atelier/discussions/${last.id}`} asChild>
+            <Pressable style={({ pressed }) => pressed && styles.pressed}>
+              <View style={[styles.resume, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
+                <ThemedText type="label" style={{ color: theme.accentText }}>
+                  Reprendre
+                </ThemedText>
+                <ThemedText type="heading" numberOfLines={2}>
+                  {last.title}
+                </ThemedText>
+                <ThemedText type="small" themeColor="textSecondary">
+                  {last.projectName ? `${last.projectName} · ` : ''}
+                  {formatWhen(last.updated_at)}
+                </ThemedText>
+              </View>
+            </Pressable>
+          </Link>
+        </Animated.View>
+      )}
+
+      <EngineStatusCard compact />
+
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <ThemedText type="label" themeColor="textSecondary">
+            Projets en cours
+          </ThemedText>
+          <Link href="/projets">
+            <ThemedText type="linkPrimary">Tous les projets</ThemedText>
+          </Link>
+        </View>
+        {projects.error && <ThemedText style={styles.error}>{projects.error}</ThemedText>}
+        {projects.data?.length === 0 && (
+          <ThemedText type="small" themeColor="textSecondary">
+            Aucun projet pour l’instant. Crée-en un dans l’onglet Projets.
+          </ThemedText>
+        )}
+        {projects.data
+          ?.filter((p) => p.status === 'active')
+          .slice(0, 6)
+          .map((project, i) => {
+            const done = project.totalTasks - project.openTasks;
+            return (
+              <Animated.View key={project.id} entering={FadeInDown.delay(80 * (i + 1)).duration(350)}>
+                <Link href={`/projets/${project.id}`} asChild>
+                  <Pressable style={({ pressed }) => pressed && styles.pressed}>
+                    <ThemedView type="backgroundElement" style={styles.project}>
+                      <View style={styles.projectRow}>
+                        <ThemedText type="smallBold" style={styles.flex} numberOfLines={1}>
+                          {project.name}
+                        </ThemedText>
+                        <ThemedText type="code" themeColor="textSecondary">
+                          {project.totalTasks === 0 ? '—' : `${done}/${project.totalTasks}`}
+                        </ThemedText>
+                      </View>
+                      <ProgressBar
+                        value={project.totalTasks ? done / project.totalTasks : 0}
+                        aria-label={`Avancement de ${project.name}`}
+                      />
+                    </ThemedView>
+                  </Pressable>
+                </Link>
+              </Animated.View>
+            );
+          })}
+      </View>
+
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <ThemedText type="label" themeColor="textSecondary">
+            Discussions
+          </ThemedText>
+          <Link href="/atelier/discussions">
+            <ThemedText type="linkPrimary">Toutes les discussions</ThemedText>
+          </Link>
+        </View>
+        {(chats.error || error) && <ThemedText style={styles.error}>{chats.error ?? error}</ThemedText>}
+        {recent.map((chat) => (
+          <Link key={chat.id} href={`/atelier/discussions/${chat.id}`} asChild>
+            <Pressable style={({ pressed }) => pressed && styles.pressed}>
+              <View style={[styles.row, { borderColor: theme.border }]}>
+                <ThemedText type="small" style={styles.flex} numberOfLines={1}>
+                  {chat.title}
+                </ThemedText>
+                <ThemedText type="code" themeColor="textSecondary">
+                  {formatWhen(chat.updated_at)}
+                </ThemedText>
+              </View>
+            </Pressable>
+          </Link>
+        ))}
+        <View style={styles.actions}>
+          <Button variant="outline" label="Nouvelle discussion libre" onPress={startNew} loading={creating} />
+        </View>
+      </View>
+    </Screen>
+  );
+}
+
+function formatWhen(iso: string): string {
+  const date = new Date(iso);
+  const minutes = Math.round((Date.now() - date.getTime()) / 60000);
+  if (minutes < 1) return 'à l’instant';
+  if (minutes < 60) return `il y a ${minutes} min`;
+  if (minutes < 60 * 24) return `il y a ${Math.round(minutes / 60)} h`;
+  return date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+}
+
+const styles = StyleSheet.create({
+  header: { gap: Spacing.one },
+  resume: {
+    padding: Spacing.four,
+    borderRadius: Radius.large,
+    borderLeftWidth: 4,
+    gap: Spacing.two,
+  },
+  section: { gap: Spacing.two },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  project: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
+  projectRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingVertical: Spacing.two + Spacing.one,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    minHeight: 44,
+  },
+  actions: { flexDirection: 'row', justifyContent: 'flex-start', paddingTop: Spacing.two },
+  flex: { flex: 1 },
+  pressed: { opacity: 0.7 },
+  error: { color: Accent.danger },
+});

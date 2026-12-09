@@ -1,11 +1,13 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
 
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 
 type Props = {
   label: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary';
+  /** primary : action principale (vermillon). secondary : action discrète. outline : bouton encadré. */
+  variant?: 'primary' | 'secondary' | 'outline';
   loading?: boolean;
   disabled?: boolean;
   /** Nom lu par les lecteurs d'écran quand le libellé est une icône. */
@@ -13,7 +15,9 @@ type Props = {
 };
 
 export function Button({ label, onPress, variant = 'primary', loading, disabled, 'aria-label': ariaLabel }: Props) {
+  const theme = useTheme();
   const primary = variant === 'primary';
+  const labelColor = primary ? Accent.onPrimary : variant === 'outline' ? theme.text : theme.accentText;
   return (
     <Pressable
       role="button"
@@ -22,15 +26,15 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
       disabled={disabled || loading}
       style={({ pressed }) => [
         styles.base,
-        primary ? styles.primary : styles.secondary,
-        (pressed || disabled) && styles.dimmed,
+        primary && styles.primary,
+        variant === 'outline' && { borderWidth: 1, borderColor: theme.border },
+        pressed && styles.pressed,
+        disabled && styles.disabled,
       ]}>
       {loading ? (
-        <ActivityIndicator color={primary ? Accent.onPrimary : Accent.primary} />
+        <ActivityIndicator color={labelColor} />
       ) : (
-        <Text style={[styles.label, primary ? styles.primaryLabel : styles.secondaryLabel]}>
-          {label}
-        </Text>
+        <Text style={[styles.label, { color: labelColor }]}>{label}</Text>
       )}
     </Pressable>
   );
@@ -40,14 +44,12 @@ const styles = StyleSheet.create({
   base: {
     minHeight: 44,
     paddingHorizontal: Spacing.four,
-    borderRadius: Spacing.three,
+    borderRadius: Radius.medium,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primary: { backgroundColor: Accent.primary },
-  secondary: { backgroundColor: 'transparent' },
-  dimmed: { opacity: 0.6 },
-  label: { fontSize: 16, fontWeight: 600 },
-  primaryLabel: { color: Accent.onPrimary },
-  secondaryLabel: { color: Accent.primary },
+  pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
+  disabled: { opacity: 0.45 },
+  label: { fontFamily: Fonts.display, fontSize: 16, letterSpacing: -0.2 },
 });

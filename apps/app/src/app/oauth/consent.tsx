@@ -7,7 +7,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { supabase } from '@/lib/supabase';
 
 /**
@@ -83,7 +83,7 @@ function redirect(url: string) {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.four, borderRadius: Spacing.three, gap: Spacing.three },
+  card: { padding: Spacing.four, borderRadius: Radius.large, gap: Spacing.three },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },
   error: { color: Accent.danger },
 });
