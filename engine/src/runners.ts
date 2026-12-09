@@ -1,7 +1,8 @@
 // Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity).
 import { claudeConfigDir, join } from './config.ts';
+import { ensureDevTools } from './dev-tools.ts';
 import type { ToolRequest, ToolRunner } from './job.ts';
-import { passthroughEnv, resolveCommand, runTool } from './process.ts';
+import { IS_WINDOWS, passthroughEnv, resolveCommand, runTool } from './process.ts';
 import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
 import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
 
@@ -30,11 +31,40 @@ export function claudeEnv(profileId: string, effort?: string | null): Record<str
   return env;
 }
 
-async function runClaude(req: ToolRequest): Promise<{ error?: string }> {
+/** Environnement d'un chantier : les outils installés par le moteur passent en tête du PATH, sans avis de mise à jour. */
+export function workerEnv(base: Record<string, string>, toolDirs: string[]): Record<string, string> {
+  const env: Record<string, string> = { ...base, NPM_CONFIG_UPDATE_NOTIFIER: 'false', DENO_NO_UPDATE_CHECK: '1' };
+  if (toolDirs.length) env.PATH = [...toolDirs, base.PATH].filter(Boolean).join(IS_WINDOWS ? ';' : ':');
+  return env;
+}
+
+/** Attend les outils sans empêcher d'arrêter le chantier (le premier téléchargement peut durer plusieurs minutes). */
+async function waitForTools(devTools: DevTools, signal: AbortSignal): Promise<string[]> {
+  if (signal.aborted) return [];
+  let onAbort = () => {};
+  const aborted = new Promise<string[]>((resolve) => {
+    onAbort = () => resolve([]);
+    signal.addEventListener('abort', onAbort);
+  });
+  try {
+    return await Promise.race([devTools(), aborted]);
+  } catch {
+    return [];
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+type DevTools = () => Promise<string[]>;
+
+async function runClaude(req: ToolRequest, devTools: DevTools): Promise<{ error?: string }> {
   const tool = resolveCommand('claude');
   if (!tool) return { error: 'Claude Code n’est pas installé sur ton PC.' };
   Deno.mkdirSync(req.cwd, { recursive: true });
   const worker = req.mode === 'worker';
+  const toolDirs = worker ? await waitForTools(devTools, req.signal) : [];
+  // Arrêté pendant l'attente : on ne lance rien.
+  if (worker && req.signal.aborted) return {};
   // Le contexte est écrit à côté du dossier de travail d'un chantier (jamais dans le clone : il serait committé).
   const promptDir = worker ? join(req.cwd, '..') : req.cwd;
   const promptFile = join(promptDir, `.ia-master-contexte-${crypto.randomUUID()}.md`);
@@ -44,7 +74,7 @@ async function runClaude(req: ToolRequest): Promise<{ error?: string }> {
       tool,
       args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile, mode: req.mode }),
       // Un chantier ne reçoit RIEN de l'environnement du moteur (clés, trousseau, jetons éventuels du serveur).
-      env: worker ? passthroughEnv(claudeEnv(req.profile.id, req.effort)) : claudeEnv(req.profile.id, req.effort),
+      env: worker ? workerEnv(passthroughEnv(claudeEnv(req.profile.id, req.effort)), toolDirs) : claudeEnv(req.profile.id, req.effort),
       cleanEnv: worker,
       removeEnv: CLAUDE_ENV_TO_REMOVE,
       cwd: req.cwd,
@@ -107,6 +137,9 @@ async function runAntigravity(req: ToolRequest): Promise<{ error?: string }> {
   }
 }
 
-export const runOfficialTool: ToolRunner = (req) =>
-  req.profile.tool === 'claude' ? runClaude(req) : runAntigravity(req);
+export function createToolRunner(devTools: DevTools = ensureDevTools): ToolRunner {
+  return (req) => (req.profile.tool === 'claude' ? runClaude(req, devTools) : runAntigravity(req));
+}
+
+export const runOfficialTool: ToolRunner = createToolRunner();
 
