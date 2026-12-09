@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { EngineStatusCard } from '@/components/engine-status';
+import { GithubCard } from '@/components/github-card';
 import { NotificationsCard } from '@/components/notifications-card';
 import { ServerCard } from '@/components/server-card';
 import { Screen } from '@/components/screen';
@@ -32,6 +33,7 @@ export default function ReglagesScreen() {
       <ServerCard />
       <EngineStatusCard />
       <NotificationsCard />
+      <GithubCard />
       <Subscriptions />
       <ApiKeys />
 

@@ -3,6 +3,7 @@
 import type { Note, Project, Task } from './database.ts';
 import { buildProjectContext } from './context.ts';
 import { LABELS } from './domain.ts';
+import { PILOT_CODE_DIR } from './github.ts';
 import { kitInstallPrompt } from './kit.ts';
 
 /** Modèle et effort de la conversation de pilotage. */
@@ -32,6 +33,20 @@ export function buildPilotContext(input: { project: Project; tasks: Task[]; note
       'Pas d’autre texte dans ce bloc. Ce que tu dis à Antoine reste en dehors.',
     '',
     project.repo_url ? `Dépôt GitHub du projet : ${project.repo_url}` : 'Pas de dépôt GitHub renseigné pour ce projet.',
+    ...(project.repo_url
+      ? [
+          '',
+          `Le code du dépôt : quand GitHub est connecté, IA Master met le code du dépôt dans le dossier ` +
+            `« ${PILOT_CODE_DIR}/ » de ton dossier de travail avant chaque message (la branche par défaut). ` +
+            'Lis-le avec Read, Grep et Glob avant d’écrire un prompt ou de relire un travail : ' +
+            'tes prompts gagnent à citer les vrais fichiers. ' +
+            'Ce code est en lecture seule : tu ne le modifies pas, tu ne fais ni commit ni push. ' +
+            'Seul Claude Code, avec les prompts que tu écris, change le dépôt. ' +
+            'Chaque message d’Antoine peut être suivi d’une « note automatique d’IA Master » : ' +
+            'elle dit si le code est disponible et résume l’activité récente (commits, PR, CI). ' +
+            `Si le dossier « ${PILOT_CODE_DIR}/ » manque, dis simplement à Antoine de connecter GitHub dans Réglages.`,
+        ]
+      : []),
     '',
     ...(project.claude_kit
       ? [

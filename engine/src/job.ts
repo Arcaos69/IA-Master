@@ -14,6 +14,8 @@ export type ChatInfo = {
   sessions: Record<string, string>;
   /** Niveau de réflexion demandé (conversation de pilotage : « high »). Absent sur une base plus ancienne. */
   effort?: string | null;
+  /** « free » (discussion libre) ou « pilot » (pilotage d'une partie). Absent sur une base plus ancienne. */
+  kind?: string | null;
 };
 
 export interface JobStore {
@@ -50,6 +52,11 @@ export type JobDeps = {
   profiles: () => EngineProfile[];
   runTool: ToolRunner;
   workspace: (chat: ChatInfo) => string;
+  /**
+   * Conversation de pilotage : prépare le code du dépôt GitHub (dossier depot/, lecture seule) et renvoie la note
+   * à joindre au message, ou null. Un échec ne bloque jamais la réponse.
+   */
+  pilotCode?: (chat: ChatInfo, profile: EngineProfile, cwd: string) => Promise<string | null>;
   /** Écrit un fichier (par défaut sur le disque ; remplaçable dans les tests). */
   writeFile?: (path: string, data: Uint8Array) => Promise<void>;
   flushEveryMs?: number;
@@ -142,6 +149,16 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     instruction = attachmentsInstruction(files);
   }
 
+  // Pilotage : le code du dépôt (si GitHub est connecté) et l'activité récente, mis à jour avant chaque réponse.
+  let codeNote = '';
+  if (deps.pilotCode && chat.kind === 'pilot') {
+    try {
+      codeNote = (await deps.pilotCode(chat, profile, cwd)) ?? '';
+    } catch {
+      // Le code du dépôt est un plus : sans lui, le pilote répond quand même.
+    }
+  }
+
   let content = '';
   let finalText: string | null = null;
   let finalError: string | undefined;
@@ -173,7 +190,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       profile: who,
       model: job.model,
       effort: chat.effort ?? null,
-      prompt: [buildPrompt(history, Boolean(resume)), instruction].filter(Boolean).join('\n\n'),
+      prompt: [buildPrompt(history, Boolean(resume)), instruction, codeNote].filter(Boolean).join('\n\n'),
       systemContext: resume ? null : chat.system_context || null,
       resume,
       cwd,

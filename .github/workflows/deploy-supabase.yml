@@ -40,10 +40,11 @@ jobs:
       - name: Appliquer les migrations
         if: env.skip != 'true'
         run: supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --yes
-      - name: Déployer les fonctions (serveur MCP, lancement par API, notifications)
+      - name: Déployer les fonctions (serveur MCP, lancement par API, notifications, GitHub)
         if: env.skip != 'true'
         run: |
           supabase functions deploy mcp --use-api --yes
           supabase functions deploy run-task --use-api --yes
           supabase functions deploy engine-pair --use-api --yes
           supabase functions deploy push --use-api --yes
+          supabase functions deploy github --use-api --yes

@@ -3,6 +3,9 @@ import {
   findModel,
   kitInstallPrompt,
   LABELS,
+  parseRepoFullName,
+  parseRepoUrl,
+  repoUrlOf,
   TASK_KINDS,
   TASK_STATUSES,
   type Project,
@@ -17,6 +20,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, useWindowDimensions, View } 
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { NextSteps } from '@/components/next-steps';
+import { ProjectGithub } from '@/components/project-github';
 import { Screen } from '@/components/screen';
 import { StartChatButton } from '@/components/start-chat-button';
 import { ThemedText } from '@/components/themed-text';
@@ -80,6 +84,15 @@ export default function ProjetScreen() {
       )}
 
       {project.data && <NextSteps projectId={id} color={color} />}
+
+      {project.data && (
+        <ProjectGithub
+          projectId={id}
+          repoUrl={project.data.repo_url}
+          color={color}
+          onRepoChanged={project.reload}
+        />
+      )}
 
       <View style={styles.toolbar}>
         <ThemedText type="label" themeColor="textSecondary">
@@ -195,11 +208,17 @@ function EditProject({ project, onClose, onSaved }: { project: Project; onClose:
     setSaving(true);
     setError(null);
     try {
+      // « proprietaire/depot » ou l'adresse complète : on enregistre toujours https://github.com/proprietaire/depot.
+      const typed = repo.trim();
+      const ref = parseRepoUrl(typed) ?? parseRepoFullName(typed);
+      if (typed && typed !== project.repo_url && !ref) {
+        throw new Error('Adresse GitHub invalide. Écris par exemple https://github.com/toi/ton-projet ou toi/ton-projet.');
+      }
       await updateProject(project.id, {
         goal: goal.trim(),
         context_summary: context.trim(),
         color,
-        repo_url: repo.trim(),
+        repo_url: typed === project.repo_url ? typed : ref ? repoUrlOf(ref) : '',
         claude_kit: kit,
       });
       onClose();

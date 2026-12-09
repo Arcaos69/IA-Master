@@ -12,3 +12,4 @@ export * from './kit.ts';
 export * from './quotas.ts';
 export * from './activity.ts';
 export * from './notifications.ts';
+export * from './github.ts';

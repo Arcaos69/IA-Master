@@ -271,6 +271,31 @@ export type PushConfigRow = {
   updated_at: string;
 };
 
+/**
+ * Connexion GitHub d'Antoine, telle que l'app a le droit de la lire (migration 20261209140000_github.sql).
+ * Le jeton est dans Vault et ne sort jamais ; secret_id et refresh_secret_id ne sont pas lisibles non plus :
+ * l'app nomme donc ses colonnes (un « select * » est refusé).
+ */
+export type GithubConnection = {
+  owner_id: string;
+  login: string;
+  avatar_url: string;
+  /** Droits accordés (« repo », « read:user »). */
+  scopes: string[];
+  /** Date d'expiration du jeton, ou null (il n'expire pas). */
+  expires_at: string | null;
+} & Timestamps;
+
+/** Demande de connexion en cours : device_code gardé côté serveur (réservé à la fonction « github »). */
+export type GithubDeviceFlowRow = {
+  owner_id: string;
+  device_code: string;
+  interval_s: number;
+  next_poll_at: string;
+  expires_at: string;
+  created_at: string;
+};
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -314,6 +339,12 @@ export type Database = {
         Pick<NotificationStateRow, 'owner_id' | 'key' | 'state'>
       >;
       push_config: TableDef<PushConfigRow, Partial<PushConfigRow>>;
+      github_connections: TableDef<GithubConnection, Record<never, never>>;
+      github_device_flows: TableDef<
+        GithubDeviceFlowRow,
+        Pick<GithubDeviceFlowRow, 'owner_id' | 'device_code' | 'expires_at'> &
+          Partial<Pick<GithubDeviceFlowRow, 'interval_s' | 'next_poll_at'>>
+      >;
     };
     Views: Record<never, never>;
     Functions: {
@@ -352,6 +383,31 @@ export type Database = {
         Args: { p_owner: string; p_key: string; p_from: string | null; p_to: string | null };
         Returns: boolean;
       };
+      /** Réservé au service_role (fonction github) : range le jeton dans Vault et enregistre la connexion. */
+      save_github_connection: {
+        Args: {
+          p_owner: string;
+          p_token: string;
+          p_refresh: string | null;
+          p_login: string;
+          p_avatar: string | null;
+          p_scopes: string[];
+          p_expires_at: string | null;
+        };
+        Returns: undefined;
+      };
+      /** Réservé au service_role (fonction github) : déchiffre le jeton. Jamais appelé par l'app ni le moteur. */
+      get_github_credentials: {
+        Args: { p_owner: string };
+        Returns: { token: string; refresh_token: string | null; expires_at: string | null }[];
+      };
+      /** Réservé au service_role : remplace le jeton après un rafraîchissement. */
+      update_github_token: {
+        Args: { p_owner: string; p_token: string; p_refresh: string | null; p_expires_at: string | null };
+        Returns: boolean;
+      };
+      /** Réservé au service_role : déconnecte GitHub (ligne, secrets Vault, demande en cours). */
+      delete_github_connection: { Args: { p_owner: string }; Returns: boolean };
     };
     Enums: {
       project_status: ProjectStatus;
