@@ -65,6 +65,8 @@ export type JobDeps = {
   profiles: () => EngineProfile[];
   runTool: ToolRunner;
   workspace: (chat: ChatInfo) => string;
+  /** Consigne du moteur placée avant le message (chantier : fusion de la branche par défaut). */
+  promptPrefix?: string;
   /**
    * Conversation de pilotage : prépare le code du dépôt GitHub (dossier depot/, lecture seule) et renvoie la note
    * à joindre au message, ou null. Un échec ne bloque jamais la réponse.
@@ -222,7 +224,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       profile: who,
       model: job.model,
       effort,
-      prompt: [buildPrompt(history, Boolean(resume)), instruction, codeNote, stateNote].filter(Boolean).join('\n\n'),
+      prompt: [deps.promptPrefix, buildPrompt(history, Boolean(resume)), instruction, codeNote, stateNote].filter(Boolean).join('\n\n'),
       systemContext: resume ? null : chat.system_context || null,
       resume,
       cwd,
