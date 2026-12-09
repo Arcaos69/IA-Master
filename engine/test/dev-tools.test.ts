@@ -160,5 +160,7 @@ Deno.test({
     assertEquals(workerEnv({ PATH: '/usr/bin' }, ['/a', '/b']).PATH, '/a:/b:/usr/bin');
     assertEquals(workerEnv({ PATH: '/usr/bin' }, []).PATH, '/usr/bin');
     assertEquals(workerEnv({}, []).DENO_NO_UPDATE_CHECK, '1');
+    assertEquals(workerEnv({}, []).GIT_AUTHOR_NAME, 'IA Master');
+    assertEquals(workerEnv({}, []).GIT_COMMITTER_EMAIL, 'ia-master@users.noreply.github.com');
   },
 });

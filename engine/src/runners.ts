@@ -1,6 +1,7 @@
 // Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity).
 import { claudeConfigDir, join } from './config.ts';
 import { ensureDevTools } from './dev-tools.ts';
+import { GIT_EMAIL, GIT_USER } from './git.ts';
 import type { ToolRequest, ToolRunner } from './job.ts';
 import { IS_WINDOWS, passthroughEnv, resolveCommand, runTool } from './process.ts';
 import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
@@ -31,9 +32,20 @@ export function claudeEnv(profileId: string, effort?: string | null): Record<str
   return env;
 }
 
-/** Environnement d'un chantier : les outils installés par le moteur passent en tête du PATH, sans avis de mise à jour. */
+/**
+ * Environnement d'un chantier : les outils installés par le moteur passent en tête du PATH, sans avis de mise à jour, et
+ * git a l'identité du moteur (sans elle, `git merge` échoue sur un serveur sans configuration git).
+ */
 export function workerEnv(base: Record<string, string>, toolDirs: string[]): Record<string, string> {
-  const env: Record<string, string> = { ...base, NPM_CONFIG_UPDATE_NOTIFIER: 'false', DENO_NO_UPDATE_CHECK: '1' };
+  const env: Record<string, string> = {
+    ...base,
+    NPM_CONFIG_UPDATE_NOTIFIER: 'false',
+    DENO_NO_UPDATE_CHECK: '1',
+    GIT_AUTHOR_NAME: GIT_USER,
+    GIT_AUTHOR_EMAIL: GIT_EMAIL,
+    GIT_COMMITTER_NAME: GIT_USER,
+    GIT_COMMITTER_EMAIL: GIT_EMAIL,
+  };
   if (toolDirs.length) env.PATH = [...toolDirs, base.PATH].filter(Boolean).join(IS_WINDOWS ? ';' : ':');
   return env;
 }
