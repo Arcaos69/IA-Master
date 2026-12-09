@@ -2,13 +2,16 @@ import { errorMessage } from '@/lib/errors';
 import { Link, Stack } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { ColorPicker } from '@/components/ui/color-picker';
+import { StatusBar } from '@/components/ui/status-bar';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing, Radius } from '@/constants/theme';
+import { Accent, ProjectColors, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { createProject, listProjects } from '@/lib/data';
 
@@ -40,33 +43,54 @@ export default function ProjetsScreen() {
         <ThemedView type="backgroundElement" style={styles.empty}>
           <ThemedText type="smallBold">Aucun projet pour l’instant</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Crée un projet, découpe-le en tâches, et IA Master te dira quelle IA utiliser pour chacune.
+            Crée un projet, découpe-le en parties : chacune aura sa conversation et avancera de colonne en colonne.
           </ThemedText>
         </ThemedView>
       )}
 
       <View style={styles.list}>
-        {projects.data?.map((project) => (
-          <Link key={project.id} href={`/projets/${project.id}`} asChild>
-            <Pressable style={({ pressed }) => pressed && styles.pressed}>
-              <ThemedView type="backgroundElement" style={styles.card}>
-                <ThemedText type="smallBold" style={styles.cardTitle}>
-                  {project.name}
-                </ThemedText>
-                {project.goal ? (
-                  <ThemedText type="small" themeColor="textSecondary" numberOfLines={2}>
-                    {project.goal}
-                  </ThemedText>
-                ) : null}
-                <ThemedText type="small" themeColor="textSecondary">
-                  {project.totalTasks === 0
-                    ? 'Aucune tâche'
-                    : `${project.openTasks} tâche${project.openTasks > 1 ? 's' : ''} ouverte${project.openTasks > 1 ? 's' : ''} sur ${project.totalTasks}`}
-                </ThemedText>
-              </ThemedView>
-            </Pressable>
-          </Link>
-        ))}
+        {projects.data?.map((project, i) => {
+          const color = projectColor(project.color);
+          const done = project.byStatus.done;
+          const percent = project.totalTasks ? Math.round((done / project.totalTasks) * 100) : 0;
+          return (
+            <Animated.View key={project.id} entering={FadeInDown.delay(60 * i).duration(300)}>
+              <Link href={`/projets/${project.id}`} asChild>
+                <Pressable style={({ pressed }) => pressed && styles.pressed}>
+                  <ThemedView type="backgroundElement" style={[styles.card, { borderTopColor: color }]}>
+                    <View style={styles.cardHead}>
+                      <View style={styles.flex}>
+                        <ThemedText type="heading" numberOfLines={1}>
+                          {project.name}
+                        </ThemedText>
+                        {project.goal ? (
+                          <ThemedText type="small" themeColor="textSecondary" numberOfLines={2}>
+                            {project.goal}
+                          </ThemedText>
+                        ) : null}
+                      </View>
+                      <ThemedText type="figure" style={{ color }}>
+                        {project.totalTasks ? `${percent}%` : '—'}
+                      </ThemedText>
+                    </View>
+                    <StatusBar counts={project.byStatus} color={color} />
+                    <ThemedText type="code" themeColor="textSecondary">
+                      {project.totalTasks === 0
+                        ? 'Aucune partie'
+                        : [
+                            project.byStatus.in_progress && `${project.byStatus.in_progress} en cours`,
+                            project.byStatus.review && `${project.byStatus.review} à relire`,
+                            `${done}/${project.totalTasks} finies`,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </ThemedText>
+                  </ThemedView>
+                </Pressable>
+              </Link>
+            </Animated.View>
+          );
+        })}
       </View>
     </Screen>
   );
@@ -75,6 +99,7 @@ export default function ProjetsScreen() {
 function NewProjectForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: () => void }) {
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('');
+  const [color, setColor] = useState<string>(ProjectColors[0].id);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,7 +107,7 @@ function NewProjectForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
     setSaving(true);
     setError(null);
     try {
-      await createProject({ name: name.trim(), goal: goal.trim() });
+      await createProject({ name: name.trim(), goal: goal.trim(), color });
       onCreated();
     } catch (e) {
       setError(errorMessage(e));
@@ -101,6 +126,7 @@ function NewProjectForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
         multiline
         style={styles.multiline}
       />
+      <ColorPicker value={color} onChange={setColor} />
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       <View style={styles.formActions}>
         <Button variant="secondary" label="Annuler" onPress={onCancel} />
@@ -113,8 +139,9 @@ function NewProjectForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
 const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', justifyContent: 'flex-end' },
   list: { gap: Spacing.three },
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
-  cardTitle: { fontSize: 16 },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two, borderTopWidth: 4 },
+  cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
+  flex: { flex: 1, gap: Spacing.half },
   pressed: { opacity: 0.7 },
   empty: { padding: Spacing.four, borderRadius: Radius.large, gap: Spacing.two },
   form: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.three },

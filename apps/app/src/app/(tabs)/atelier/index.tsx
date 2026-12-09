@@ -8,8 +8,8 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { ProgressBar } from '@/components/ui/progress-bar';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { StatusBar } from '@/components/ui/status-bar';
+import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
 import { createChat, listChats } from '@/lib/chat';
@@ -108,7 +108,9 @@ export default function AtelierScreen() {
               <Animated.View key={project.id} entering={FadeInDown.delay(80 * (i + 1)).duration(350)}>
                 <Link href={`/projets/${project.id}`} asChild>
                   <Pressable style={({ pressed }) => pressed && styles.pressed}>
-                    <ThemedView type="backgroundElement" style={styles.project}>
+                    <ThemedView
+                      type="backgroundElement"
+                      style={[styles.project, { borderLeftColor: projectColor(project.color) }]}>
                       <View style={styles.projectRow}>
                         <ThemedText type="smallBold" style={styles.flex} numberOfLines={1}>
                           {project.name}
@@ -117,10 +119,7 @@ export default function AtelierScreen() {
                           {project.totalTasks === 0 ? '—' : `${done}/${project.totalTasks}`}
                         </ThemedText>
                       </View>
-                      <ProgressBar
-                        value={project.totalTasks ? done / project.totalTasks : 0}
-                        aria-label={`Avancement de ${project.name}`}
-                      />
+                      <StatusBar counts={project.byStatus} color={projectColor(project.color)} />
                     </ThemedView>
                   </Pressable>
                 </Link>
@@ -180,7 +179,7 @@ const styles = StyleSheet.create({
   },
   section: { gap: Spacing.two },
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  project: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
+  project: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two, borderLeftWidth: 3 },
   projectRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   row: {
     flexDirection: 'row',

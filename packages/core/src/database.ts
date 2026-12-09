@@ -32,6 +32,10 @@ export type Project = {
   goal: string;
   context_summary: string;
   status: ProjectStatus;
+  /** Une des teintes de l'app (vermillon, ocre, sauge…). */
+  color: string;
+  /** Dépôt GitHub du projet, ou chaîne vide. */
+  repo_url: string;
 } & Timestamps;
 
 export type Task = {

@@ -9,7 +9,7 @@ import {
   type Task,
 } from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
-import { Link, Stack, useLocalSearchParams } from 'expo-router';
+import { Link, Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -25,6 +25,7 @@ import { OFFICIAL_APPS } from '@/constants/official-apps';
 import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import {
+  deleteTask,
   getProject,
   getTask,
   listNotes,
@@ -66,7 +67,7 @@ export default function TacheScreen() {
     <Screen
       title={data?.task.title}
       back={data ? { href: `/projets/${data.project.id}`, label: data.project.name } : undefined}>
-      <Stack.Screen options={{ title: data?.task.title ?? 'Tâche' }} />
+      <Stack.Screen options={{ title: data?.task.title ?? 'Partie' }} />
       {bundle.error && <ThemedText style={styles.error}>{bundle.error}</ThemedText>}
       {data && (
         <>
@@ -92,9 +93,41 @@ export default function TacheScreen() {
             onSaved={bundle.reload}
           />
           <Results task={data.task} runs={data.runs} onChange={bundle.reload} />
+          <DeletePart taskId={data.task.id} projectId={data.project.id} />
         </>
       )}
     </Screen>
+  );
+}
+
+/** Suppression en deux temps : un premier appui demande confirmation. */
+function DeletePart({ taskId, projectId }: { taskId: string; projectId: string }) {
+  const router = useRouter();
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function remove() {
+    try {
+      await deleteTask(taskId);
+      router.replace(`/projets/${projectId}`);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+  return (
+    <View style={styles.deleteRow}>
+      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {confirm ? (
+        <>
+          <ThemedText type="small" themeColor="textSecondary">
+            Supprimer cette partie et ses résultats ?
+          </ThemedText>
+          <Button variant="secondary" label="Annuler" onPress={() => setConfirm(false)} />
+          <Button variant="outline" label="Supprimer" onPress={remove} />
+        </>
+      ) : (
+        <Button variant="secondary" label="Supprimer cette partie" onPress={() => setConfirm(true)} />
+      )}
+    </View>
   );
 }
 
@@ -136,14 +169,14 @@ function RecommendationCard({
           <View style={styles.row}>
             <StartChatButton
               variant={viaEngine ? 'primary' : 'secondary'}
-              label={viaEngine ? `Discuter avec ${viaEngine.model.label}` : 'Discuter de cette tâche'}
+              label={viaEngine ? `Discuter avec ${viaEngine.model.label}` : 'Discuter de cette partie'}
               taskId={taskId}
               modelId={viaEngine?.model.id}
             />
           </View>
         </>
       ) : (
-        <ThemedText themeColor="textSecondary">Aucune IA disponible pour ce type de tâche.</ThemedText>
+        <ThemedText themeColor="textSecondary">Aucune IA disponible pour ce type de travail.</ThemedText>
       )}
       {!hasAccounts && (
         <Link href="/reglages">
@@ -300,7 +333,7 @@ function Results({ task, runs, onChange }: { task: Task; runs: Run[]; onChange: 
       <ThemedText type="smallBold">Résultats · {runs.length}</ThemedText>
       {task.status === 'review' && (
         <View style={styles.actionsStart}>
-          <Button label="Valider la tâche" onPress={() => updateTaskStatus(task.id, 'done').then(onChange)} />
+          <Button label="Marquer fini" onPress={() => updateTaskStatus(task.id, 'done').then(onChange)} />
         </View>
       )}
       {runs.map((run) => (
@@ -351,4 +384,5 @@ const styles = StyleSheet.create({
   tall: { minHeight: 160, paddingTop: Spacing.two, textAlignVertical: 'top' },
   recoTitle: { fontSize: 24, lineHeight: 32 },
   error: { color: Accent.danger },
+  deleteRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
 });

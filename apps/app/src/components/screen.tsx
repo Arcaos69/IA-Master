@@ -11,17 +11,19 @@ type Props = {
   title?: string;
   /** Lien de retour affiché au-dessus du titre sur le web. */
   back?: { href: Href; label: string };
+  /** Page large (tableau en colonnes) : jusqu'à 1240 px sur ordinateur. */
+  wide?: boolean;
   children: ReactNode;
 };
 
 const isWeb = Platform.OS === 'web';
 
 /** Conteneur défilant, centré et limité en largeur, commun aux écrans de l'app. */
-export function Screen({ title, back, children }: Props) {
+export function Screen({ title, back, wide, children }: Props) {
   return (
     // Sur le web, le fond transparent laisse voir le papier quadrillé (global.css).
     <ThemedView style={[styles.container, isWeb && styles.transparent]}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, wide && styles.wide]} keyboardShouldPersistTaps="handled">
         {isWeb && back && (
           <Link href={back.href}>
             <ThemedText type="linkPrimary">← {back.label}</ThemedText>
@@ -37,6 +39,7 @@ export function Screen({ title, back, children }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   transparent: { backgroundColor: 'transparent' },
+  wide: { maxWidth: 1240 },
   content: {
     width: '100%',
     maxWidth: MaxContentWidth,

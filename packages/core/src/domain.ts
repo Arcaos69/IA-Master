@@ -38,7 +38,7 @@ export type AccountKind = (typeof ACCOUNT_KINDS)[number];
 /** Libellés affichés dans l'interface. */
 export const LABELS = {
   projectStatus: { active: 'Actif', paused: 'En pause', archived: 'Archivé' },
-  taskStatus: { todo: 'À faire', in_progress: 'En cours', review: 'À valider', done: 'Terminée' },
+  taskStatus: { todo: 'À faire', in_progress: 'En cours', review: 'À relire', done: 'Fini' },
   taskKind: {
     code: 'Code',
     writing: 'Rédaction',

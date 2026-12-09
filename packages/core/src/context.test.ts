@@ -13,6 +13,8 @@ const project: Project = {
   goal: 'Lancer le site avant janvier.',
   context_summary: '',
   status: 'active',
+  color: 'ocre',
+  repo_url: '',
 };
 
 function task(id: string, title: string, status: Task['status'], kind: Task['kind'] = 'other'): Task {
@@ -38,7 +40,7 @@ test('regroupe les tâches par statut dans l’ordre du flux', () => {
   });
   assert.match(text, /# Projet : Site vitrine/);
   assert.match(text, /_Non renseigné\._/);
-  assert.ok(text.indexOf('### À faire') < text.indexOf('### Terminée'));
+  assert.ok(text.indexOf('### À faire') < text.indexOf('### Fini'));
   assert.match(text, /- Rédiger l’accueil \(Rédaction\) \[id: t1\]/);
 });
 
