@@ -25,20 +25,20 @@ export function useAgents() {
       return;
     }
     inFlight.current = true;
-    try {
-      const [next, list] = await Promise.all([loadAgentsData(), listProjects()]);
-      setData(next);
-      setProjects(list);
-      setError(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-    setNow(Date.now());
-    inFlight.current = false;
-    if (again.current) {
+    // Un changement arrivé pendant le chargement relance un chargement (boucle : pas d'appel récursif).
+    do {
       again.current = false;
-      reload();
-    }
+      try {
+        const [next, list] = await Promise.all([loadAgentsData(), listProjects()]);
+        setData(next);
+        setProjects(list);
+        setError(null);
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+      setNow(Date.now());
+    } while (again.current);
+    inFlight.current = false;
   }, []);
 
   useEffect(() => {
