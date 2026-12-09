@@ -9,7 +9,7 @@ const base = { owner_id: 'u', created_at: '2026-12-01T10:00:00Z', updated_at: '2
 
 function seed(accounts: Row[] = [], runs: Row[] = []): Record<string, Row[]> {
   return {
-    projects: [{ ...base, id: P, name: 'Site vitrine', goal: 'Lancer le site.', context_summary: '', status: 'active' }],
+    projects: [{ ...base, id: P, name: 'Site vitrine', goal: 'Lancer le site.', context_summary: '', status: 'active', color: 'ocre', repo_url: '' }],
     tasks: [{ ...base, id: T, project_id: P, title: 'Comparer 3 hébergeurs', description: '', kind: 'research', status: 'todo', position: 0 }],
     notes: [],
     runs,

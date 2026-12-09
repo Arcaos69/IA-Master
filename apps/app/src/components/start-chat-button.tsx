@@ -19,7 +19,7 @@ export function StartChatButton({
   projectId?: string;
   taskId?: string;
   modelId?: string;
-  variant?: 'primary' | 'secondary';
+  variant?: 'primary' | 'secondary' | 'outline';
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);

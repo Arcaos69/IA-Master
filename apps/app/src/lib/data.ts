@@ -17,7 +17,12 @@ function client() {
   return supabase;
 }
 
-export type ProjectWithCounts = Project & { openTasks: number; totalTasks: number };
+export type ProjectWithCounts = Project & {
+  openTasks: number;
+  totalTasks: number;
+  /** Nombre de parties dans chaque colonne. */
+  byStatus: Record<TaskStatus, number>;
+};
 
 export async function listProjects(): Promise<ProjectWithCounts[]> {
   const db = client();
@@ -33,11 +38,14 @@ export async function listProjects(): Promise<ProjectWithCounts[]> {
       ...project,
       totalTasks: own.length,
       openTasks: own.filter((t) => t.status !== 'done').length,
+      byStatus: Object.fromEntries(
+        TASK_STATUSES.map((st) => [st, own.filter((t) => t.status === st).length]),
+      ) as Record<TaskStatus, number>,
     };
   });
 }
 
-export async function createProject(input: { name: string; goal: string }): Promise<Project> {
+export async function createProject(input: { name: string; goal: string; color?: string }): Promise<Project> {
   const { data, error } = await client().from('projects').insert(input).select().single();
   if (error) throw error;
   return data;
@@ -51,7 +59,7 @@ export async function getProject(id: string): Promise<Project> {
 
 export async function updateProject(
   id: string,
-  patch: Partial<Pick<Project, 'name' | 'goal' | 'context_summary' | 'status'>>,
+  patch: Partial<Pick<Project, 'name' | 'goal' | 'context_summary' | 'status' | 'color' | 'repo_url'>>,
 ): Promise<void> {
   const { error } = await client().from('projects').update(patch).eq('id', id);
   if (error) throw error;
@@ -98,7 +106,7 @@ export async function deleteTask(id: string): Promise<void> {
   if (error) throw error;
 }
 
-/** Statut suivant quand on touche la pastille d'une tâche (revient à « À faire » après « Terminée »). */
+/** Statut suivant quand on touche la pastille d'une tâche (revient à « À faire » après « Fini »). */
 export function nextStatus(status: TaskStatus): TaskStatus {
   const index = TASK_STATUSES.indexOf(status);
   return TASK_STATUSES[(index + 1) % TASK_STATUSES.length];
@@ -131,7 +139,7 @@ export async function listRuns(taskId: string): Promise<Run[]> {
   return data;
 }
 
-/** Canal C : enregistre une réponse collée depuis une app officielle et passe la tâche « À valider ». */
+/** Canal C : enregistre une réponse collée depuis une app officielle et passe la tâche « À relire ». */
 export async function saveManualRun(input: {
   task: Task;
   provider: AiProvider;
@@ -238,4 +246,10 @@ export async function runTaskViaApi(taskId: string, modelId: string): Promise<{ 
     throw new Error(detail?.error ?? error.message);
   }
   return data!;
+}
+
+/** Statut précédent (pour ramener une partie d'une colonne en arrière). */
+export function previousStatus(status: TaskStatus): TaskStatus | null {
+  const index = TASK_STATUSES.indexOf(status);
+  return index > 0 ? TASK_STATUSES[index - 1] : null;
 }

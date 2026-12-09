@@ -104,7 +104,7 @@ export function registerTools(server: McpServer, db: Db) {
     {
       title: 'Déposer un résultat',
       description:
-        'Enregistre le livrable d’une tâche dans IA Master et la passe « À valider ». Indique honnêtement le modèle utilisé.',
+        'Enregistre le livrable d’une tâche dans IA Master et la passe « À relire ». Indique honnêtement le modèle utilisé.',
       inputSchema: z.object({
         tache_id: z.uuid(),
         resultat: z.string().min(1).describe('Le livrable complet, en Markdown.'),

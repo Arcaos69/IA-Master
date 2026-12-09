@@ -7,10 +7,12 @@ import {
   type Project,
   type Task,
   type TaskKind,
+  type TaskStatus,
 } from '@ia-master/core';
-import { Link, Stack, useLocalSearchParams } from 'expo-router';
+import { Link, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { Screen } from '@/components/screen';
 import { StartChatButton } from '@/components/start-chat-button';
@@ -18,19 +20,18 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
+import { Collapsible } from '@/components/ui/collapsible';
+import { ColorPicker } from '@/components/ui/color-picker';
+import { STATUS_STRENGTH, StatusBar } from '@/components/ui/status-bar';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing, Radius } from '@/constants/theme';
+import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { useTheme } from '@/hooks/use-theme';
+import { createTask, getProject, listTasks, nextStatus, previousStatus, updateProject, updateTaskStatus } from '@/lib/data';
 import { loadRecommendationContext, recommendFor } from '@/lib/recommendation';
-import {
-  createTask,
-  deleteTask,
-  getProject,
-  listTasks,
-  nextStatus,
-  updateProject,
-  updateTaskStatus,
-} from '@/lib/data';
+
+/** Au-delà de cette largeur, les 4 colonnes tiennent côte à côte ; en dessous, elles défilent. */
+const SIDE_BY_SIDE = 900;
 
 export default function ProjetScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -38,6 +39,14 @@ export default function ProjetScreen() {
   const tasks = useAsync(useCallback(() => listTasks(id), [id]));
   const reco = useAsync(loadRecommendationContext);
   const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      tasks.reload();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []),
+  );
 
   async function run(action: () => Promise<void>) {
     setError(null);
@@ -49,117 +58,173 @@ export default function ProjetScreen() {
     }
   }
 
+  const color = projectColor(project.data?.color);
+  const list = tasks.data ?? [];
+  const counts = Object.fromEntries(
+    TASK_STATUSES.map((s) => [s, list.filter((t) => t.status === s).length]),
+  ) as Record<TaskStatus, number>;
+
   return (
-    <Screen title={project.data?.name} back={{ href: '/projets', label: 'Projets' }}>
+    <Screen title={undefined} back={{ href: '/projets', label: 'Projets' }} wide>
       <Stack.Screen options={{ title: project.data?.name ?? 'Projet' }} />
 
       {(project.error || tasks.error || error) && (
         <ThemedText style={styles.error}>{project.error ?? tasks.error ?? error}</ThemedText>
       )}
 
-      {project.data && <ProjectHeader project={project.data} onSaved={project.reload} />}
       {project.data && (
-        <View style={styles.actionsStart}>
-          <StartChatButton variant="secondary" label="Discuter de ce projet avec une IA" projectId={id} />
-        </View>
+        <ProjectHeader project={project.data} counts={counts} total={list.length} onSaved={project.reload} />
       )}
 
-      <NewTaskForm
-        onSubmit={(title, kind) =>
-          run(async () => {
-            const best = reco.data ? recommendFor(reco.data, kind)[0] : undefined;
-            await createTask({ projectId: id, title, kind, recommendedModelId: best?.model.id ?? null });
-          })
-        }
-      />
-
-      {tasks.data?.length === 0 && (
-        <ThemedText type="small" themeColor="textSecondary">
-          Pas encore de tâche. Ajoute la première ci-dessus.
+      <View style={styles.toolbar}>
+        <ThemedText type="label" themeColor="textSecondary">
+          Parties
         </ThemedText>
+        <View style={styles.toolbarActions}>
+          {project.data && <StartChatButton variant="outline" label="Discussion libre" projectId={id} />}
+          {!adding && <Button label="Nouvelle partie" onPress={() => setAdding(true)} />}
+        </View>
+      </View>
+
+      {adding && (
+        <NewPartForm
+          onCancel={() => setAdding(false)}
+          onSubmit={(title, kind) =>
+            run(async () => {
+              const best = reco.data ? recommendFor(reco.data, kind)[0] : undefined;
+              await createTask({ projectId: id, title, kind, recommendedModelId: best?.model.id ?? null });
+              setAdding(false);
+            })
+          }
+        />
       )}
 
-      {TASK_STATUSES.map((status) => {
-        const group = tasks.data?.filter((t) => t.status === status) ?? [];
-        if (group.length === 0) return null;
-        return (
-          <View key={status} style={styles.group}>
-            <ThemedText type="smallBold" themeColor="textSecondary">
-              {LABELS.taskStatus[status]} · {group.length}
-            </ThemedText>
-            {group.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                onAdvance={() => run(() => updateTaskStatus(task.id, nextStatus(task.status)))}
-                onDelete={() => run(() => deleteTask(task.id))}
-              />
-            ))}
-          </View>
-        );
-      })}
+      {tasks.data && (
+        <Board
+          tasks={list}
+          color={color}
+          onMove={(task, status) => run(() => updateTaskStatus(task.id, status))}
+        />
+      )}
     </Screen>
   );
 }
 
-function ProjectHeader({ project, onSaved }: { project: Project; onSaved: () => void }) {
+function ProjectHeader({
+  project,
+  counts,
+  total,
+  onSaved,
+}: {
+  project: Project;
+  counts: Record<TaskStatus, number>;
+  total: number;
+  onSaved: () => void;
+}) {
   const [editing, setEditing] = useState(false);
-  const [goal, setGoal] = useState(project.goal);
-  const [context, setContext] = useState(project.context_summary);
-  const [saving, setSaving] = useState(false);
+  const color = projectColor(project.color);
+  const percent = total ? Math.round((counts.done / total) * 100) : 0;
 
-  async function save() {
-    setSaving(true);
-    try {
-      await updateProject(project.id, { goal: goal.trim(), context_summary: context.trim() });
-      setEditing(false);
-      onSaved();
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if (editing) {
-    return (
-      <View style={styles.section}>
-        <TextField label="Objectif" value={goal} onChangeText={setGoal} multiline style={styles.multiline} />
-        <TextField
-          label="Contexte pour les IA"
-          value={context}
-          onChangeText={setContext}
-          placeholder="Ce qu’une IA doit savoir avant de travailler sur ce projet : décisions, contraintes, état actuel…"
-          multiline
-          style={[styles.multiline, styles.tall]}
-        />
-        <View style={styles.actions}>
-          <Button variant="secondary" label="Annuler" onPress={() => setEditing(false)} />
-          <Button label="Enregistrer" onPress={save} loading={saving} />
-        </View>
-      </View>
-    );
-  }
+  if (editing) return <EditProject project={project} onClose={() => setEditing(false)} onSaved={onSaved} />;
 
   return (
-    <View style={styles.section}>
-      <ThemedText type="smallBold">Objectif</ThemedText>
-      <ThemedText themeColor={project.goal ? 'text' : 'textSecondary'}>
-        {project.goal || 'Pas encore d’objectif.'}
-      </ThemedText>
-      <ThemedText type="smallBold">Contexte pour les IA</ThemedText>
-      <ThemedText themeColor={project.context_summary ? 'text' : 'textSecondary'}>
-        {project.context_summary ||
-          'Vide. Ce résumé sera transmis à chaque IA qui travaille sur le projet.'}
-      </ThemedText>
-      <View style={styles.actionsStart}>
+    <View style={styles.header}>
+      <View style={styles.headerRow}>
+        <View style={[styles.swatch, { backgroundColor: color }]} />
+        <View style={styles.flex}>
+          <ThemedText type="subtitle">{project.name}</ThemedText>
+          {project.goal ? <ThemedText themeColor="textSecondary">{project.goal}</ThemedText> : null}
+        </View>
+        <View style={styles.percent}>
+          <ThemedText type="figure" style={{ color }}>
+            {total ? `${percent}%` : '—'}
+          </ThemedText>
+          <ThemedText type="label" themeColor="textSecondary">
+            {counts.done}/{total} finies
+          </ThemedText>
+        </View>
+      </View>
+      <StatusBar counts={counts} color={color} height={10} />
+      <View style={styles.headerFoot}>
+        <View style={styles.flex}>
+          <Collapsible title="Contexte transmis aux IA">
+            <ThemedText type="small" themeColor={project.context_summary ? 'text' : 'textSecondary'}>
+              {project.context_summary || 'Vide. Ce résumé est transmis à chaque IA qui travaille sur le projet.'}
+            </ThemedText>
+          </Collapsible>
+        </View>
         <Button variant="secondary" label="Modifier" onPress={() => setEditing(true)} />
       </View>
     </View>
   );
 }
 
-function NewTaskForm({ onSubmit }: { onSubmit: (title: string, kind: TaskKind) => Promise<void> }) {
+function EditProject({ project, onClose, onSaved }: { project: Project; onClose: () => void; onSaved: () => void }) {
+  const [goal, setGoal] = useState(project.goal);
+  const [context, setContext] = useState(project.context_summary);
+  const [color, setColor] = useState(project.color);
+  const [repo, setRepo] = useState(project.repo_url);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      await updateProject(project.id, {
+        goal: goal.trim(),
+        context_summary: context.trim(),
+        color,
+        repo_url: repo.trim(),
+      });
+      onClose();
+      onSaved();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.form}>
+      <TextField label="Objectif" value={goal} onChangeText={setGoal} multiline style={styles.multiline} />
+      <TextField
+        label="Contexte pour les IA"
+        value={context}
+        onChangeText={setContext}
+        placeholder="Ce qu’une IA doit savoir avant de travailler sur ce projet : décisions, contraintes, état actuel…"
+        multiline
+        style={[styles.multiline, styles.tall]}
+      />
+      <TextField
+        label="Dépôt GitHub (facultatif)"
+        value={repo}
+        onChangeText={setRepo}
+        placeholder="https://github.com/toi/ton-projet"
+        autoCapitalize="none"
+        autoCorrect={false}
+        inputMode="url"
+      />
+      <ColorPicker value={color} onChange={setColor} />
+      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      <View style={styles.actions}>
+        <Button variant="secondary" label="Annuler" onPress={onClose} />
+        <Button label="Enregistrer" onPress={save} loading={saving} />
+      </View>
+    </ThemedView>
+  );
+}
+
+function NewPartForm({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (title: string, kind: TaskKind) => Promise<void>;
+  onCancel: () => void;
+}) {
   const [title, setTitle] = useState('');
-  const [kind, setKind] = useState<TaskKind>('other');
+  const [kind, setKind] = useState<TaskKind>('code');
   const [saving, setSaving] = useState(false);
 
   async function submit() {
@@ -167,84 +232,203 @@ function NewTaskForm({ onSubmit }: { onSubmit: (title: string, kind: TaskKind) =
     setSaving(true);
     await onSubmit(title.trim(), kind);
     setSaving(false);
-    setTitle('');
-    setKind('other');
   }
 
   return (
-    <ThemedView type="backgroundElement" style={styles.form}>
-      <TextField
-        label="Nouvelle tâche"
-        value={title}
-        onChangeText={setTitle}
-        onSubmitEditing={submit}
-        placeholder="Ex. : rédiger la page d’accueil"
-        maxLength={200}
-      />
-      <ThemedText type="smallBold">Type de tâche</ThemedText>
-      <View style={styles.chips}>
-        {TASK_KINDS.map((k) => (
-          <Chip key={k} label={LABELS.taskKind[k]} selected={k === kind} onPress={() => setKind(k)} />
-        ))}
-      </View>
-      <View style={styles.actions}>
-        <Button label="Ajouter" onPress={submit} loading={saving} disabled={!title.trim()} />
-      </View>
-    </ThemedView>
+    <Animated.View entering={FadeIn.duration(200)}>
+      <ThemedView type="backgroundElement" style={styles.form}>
+        <TextField
+          label="Nom de la partie"
+          value={title}
+          onChangeText={setTitle}
+          onSubmitEditing={submit}
+          placeholder="Ex. : écran de connexion"
+          maxLength={200}
+          autoFocus
+        />
+        <ThemedText type="label" themeColor="textSecondary">
+          Type de travail
+        </ThemedText>
+        <View style={styles.chips}>
+          {TASK_KINDS.map((k) => (
+            <Chip key={k} label={LABELS.taskKind[k]} selected={k === kind} onPress={() => setKind(k)} />
+          ))}
+        </View>
+        <View style={styles.actions}>
+          <Button variant="secondary" label="Annuler" onPress={onCancel} />
+          <Button label="Ajouter" onPress={submit} loading={saving} disabled={!title.trim()} />
+        </View>
+      </ThemedView>
+    </Animated.View>
   );
 }
 
-function TaskRow({ task, onAdvance, onDelete }: { task: Task; onAdvance: () => void; onDelete: () => void }) {
-  const done = task.status === 'done';
+/** Les parties rangées en 4 colonnes : À faire, En cours, À relire, Fini. */
+function Board({
+  tasks,
+  color,
+  onMove,
+}: {
+  tasks: Task[];
+  color: string;
+  onMove: (task: Task, status: TaskStatus) => void;
+}) {
+  const { width } = useWindowDimensions();
+  const sideBySide = width >= SIDE_BY_SIDE;
+  const columns = TASK_STATUSES.map((status) => (
+    <Column
+      key={status}
+      status={status}
+      tasks={tasks.filter((t) => t.status === status)}
+      color={color}
+      onMove={onMove}
+      style={sideBySide ? styles.columnFlex : styles.columnFixed}
+    />
+  ));
+  if (sideBySide) return <View style={styles.board}>{columns}</View>;
   return (
-    <ThemedView type="backgroundElement" style={styles.task}>
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      snapToInterval={COLUMN_WIDTH + Spacing.three}
+      decelerationRate="fast"
+      contentContainerStyle={[styles.board, styles.boardScrolling]}
+      style={styles.boardScroll}>
+      {columns}
+    </ScrollView>
+  );
+}
+
+const COLUMN_WIDTH = 280;
+
+function Column({
+  status,
+  tasks,
+  color,
+  onMove,
+  style,
+}: {
+  status: TaskStatus;
+  tasks: Task[];
+  color: string;
+  onMove: (task: Task, status: TaskStatus) => void;
+  style: object;
+}) {
+  const theme = useTheme();
+  const strength = STATUS_STRENGTH[status];
+  return (
+    <View style={[styles.column, { borderColor: theme.border }, style]}>
+      <View style={styles.columnHead}>
+        <View
+          style={[
+            styles.columnDot,
+            { borderColor: color, backgroundColor: strength ? color : 'transparent', opacity: strength || 1 },
+          ]}
+        />
+        <ThemedText type="label">{LABELS.taskStatus[status]}</ThemedText>
+        <ThemedText type="code" themeColor="textSecondary">
+          {tasks.length}
+        </ThemedText>
+      </View>
+      {tasks.length === 0 && (
+        <ThemedText type="small" themeColor="textSecondary" style={styles.emptyColumn}>
+          {status === 'todo' ? 'Ajoute une partie pour commencer.' : 'Rien ici pour l’instant.'}
+        </ThemedText>
+      )}
+      {tasks.map((task) => (
+        <Animated.View key={task.id} layout={LinearTransition.duration(250)} entering={FadeIn.duration(250)}>
+          <PartCard task={task} color={color} onMove={onMove} />
+        </Animated.View>
+      ))}
+    </View>
+  );
+}
+
+function PartCard({ task, color, onMove }: { task: Task; color: string; onMove: (task: Task, status: TaskStatus) => void }) {
+  const theme = useTheme();
+  const back = previousStatus(task.status);
+  const forward = task.status === 'done' ? null : nextStatus(task.status);
+  const model = findModel(task.recommended_model_id);
+  return (
+    <ThemedView type="backgroundElement" style={[styles.card, { borderLeftColor: color }]}>
       <Link href={`/projets/tache/${task.id}`} asChild>
-        <Pressable style={({ pressed }) => [styles.taskText, pressed && { opacity: 0.6 }]}>
-          <ThemedText style={done && styles.done}>{task.title}</ThemedText>
-          <ThemedText type="small" themeColor="textSecondary">
+        <Pressable style={({ pressed }) => [styles.cardBody, pressed && styles.pressed]}>
+          <ThemedText type="smallBold" style={task.status === 'done' && styles.done}>
+            {task.title}
+          </ThemedText>
+          <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
             {LABELS.taskKind[task.kind]}
-            {findModel(task.recommended_model_id) ? ` · conseillé : ${findModel(task.recommended_model_id)!.label}` : ''}
+            {model ? ` · ${model.label}` : ''}
           </ThemedText>
         </Pressable>
       </Link>
-      <Chip
-        label={LABELS.taskStatus[task.status]}
-        selected={task.status === 'in_progress' || task.status === 'review'}
-        onPress={onAdvance}
-        aria-label={`Statut : ${LABELS.taskStatus[task.status]}. Passer à : ${LABELS.taskStatus[nextStatus(task.status)]}`}
-      />
-      <Pressable
-        role="button"
-        aria-label={`Supprimer la tâche ${task.title}`}
-        onPress={onDelete}
-        hitSlop={8}
-        style={({ pressed }) => [styles.delete, pressed && { opacity: 0.6 }]}>
-        <ThemedText type="small" style={styles.error}>
-          Supprimer
-        </ThemedText>
-      </Pressable>
+      <View style={styles.cardActions}>
+        {back ? (
+          <Pressable
+            role="button"
+            aria-label={`Remettre « ${task.title} » dans ${LABELS.taskStatus[back]}`}
+            onPress={() => onMove(task, back)}
+            style={({ pressed }) => [styles.move, { borderColor: theme.border }, pressed && styles.pressed]}>
+            <ThemedText type="small" themeColor="textSecondary">
+              ←
+            </ThemedText>
+          </Pressable>
+        ) : (
+          <View />
+        )}
+        {forward && (
+          <Pressable
+            role="button"
+            aria-label={`Passer « ${task.title} » dans ${LABELS.taskStatus[forward]}`}
+            onPress={() => onMove(task, forward)}
+            style={({ pressed }) => [styles.move, styles.moveForward, { borderColor: theme.border }, pressed && styles.pressed]}>
+            <ThemedText type="label" style={{ color: theme.accentText }}>
+              {LABELS.taskStatus[forward]} →
+            </ThemedText>
+          </Pressable>
+        )}
+      </View>
     </ThemedView>
   );
 }
 
 const styles = StyleSheet.create({
-  section: { gap: Spacing.two },
+  flex: { flex: 1, gap: Spacing.one },
+  header: { gap: Spacing.three },
+  headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
+  swatch: { width: 12, alignSelf: 'stretch', borderRadius: Radius.small },
+  percent: { alignItems: 'flex-end', gap: Spacing.half },
+  headerFoot: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: Spacing.two },
+  toolbarActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   form: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },
-  actionsStart: { flexDirection: 'row' },
   multiline: { minHeight: 72, paddingTop: Spacing.two, textAlignVertical: 'top' },
   tall: { minHeight: 140 },
-  group: { gap: Spacing.two },
-  task: {
-    flexDirection: 'row',
+  boardScroll: { marginHorizontal: -Spacing.four },
+  board: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
+  column: { gap: Spacing.two, borderTopWidth: 1, paddingTop: Spacing.two },
+  columnFlex: { flex: 1, minWidth: 0 },
+  columnFixed: { width: COLUMN_WIDTH },
+  boardScrolling: { paddingHorizontal: Spacing.four },
+  columnHead: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minHeight: 28 },
+  columnDot: { width: 10, height: 10, borderRadius: 2, borderWidth: 1.5 },
+  emptyColumn: { paddingVertical: Spacing.two },
+  card: { borderRadius: Radius.medium, borderLeftWidth: 3, padding: Spacing.three, gap: Spacing.two },
+  cardBody: { gap: Spacing.half },
+  cardActions: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  move: {
+    minHeight: 36,
+    minWidth: 36,
+    paddingHorizontal: Spacing.two,
+    borderRadius: Radius.small,
+    borderWidth: 1,
     alignItems: 'center',
-    gap: Spacing.three,
-    padding: Spacing.three,
-    borderRadius: Radius.large,
+    justifyContent: 'center',
   },
-  taskText: { flex: 1, gap: Spacing.half },
+  moveForward: { paddingHorizontal: Spacing.three },
   done: { textDecorationLine: 'line-through', opacity: 0.6 },
-  delete: { minHeight: 32, justifyContent: 'center' },
+  pressed: { opacity: 0.7 },
   error: { color: Accent.danger },
 });
