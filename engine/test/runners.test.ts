@@ -4,7 +4,7 @@ import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { detectAntigravity, detectClaude } from '../src/detect.ts';
 import type { ToolEvent } from '../src/events.ts';
-import { runOfficialTool } from '../src/runners.ts';
+import { createToolRunner, runOfficialTool } from '../src/runners.ts';
 
 const here = new URL('.', import.meta.url).pathname;
 const home = Deno.makeTempDirSync();
@@ -131,7 +131,9 @@ Deno.test('session de travail d’un chantier : environnement propre, permission
   for (const [k, v] of Object.entries(secrets)) Deno.env.set(k, v);
   try {
     const events: ToolEvent[] = [];
-    const r = await runOfficialTool({
+    // Outils simulés : aucun test ne doit déclencher une vraie installation sur une machine sans Node.
+    const runWorker = createToolRunner(() => Promise.resolve(['/outils/node/bin', '/outils/deno/bin']));
+    const r = await runWorker({
       profile: claude,
       model: 'sonnet',
       effort: 'medium',
@@ -154,7 +156,9 @@ Deno.test('session de travail d’un chantier : environnement propre, permission
     assertEquals(env.includes('ANTHROPIC_API_KEY'), false);
     assertStringIncludes(env, `CLAUDE_CONFIG_DIR=${home}/comptes/claude-2`);
     assertStringIncludes(env, 'CLAUDE_CODE_EFFORT_LEVEL=medium');
-    assertStringIncludes(env, 'PATH=');
+    assertStringIncludes(env, 'PATH=/outils/node/bin:/outils/deno/bin:');
+    assertStringIncludes(env, 'NPM_CONFIG_UPDATE_NOTIFIER=false');
+    assertStringIncludes(env, 'DENO_NO_UPDATE_CHECK=1');
 
     const args = Deno.readTextFileSync(`${dir}/args-dump.txt`);
     assertStringIncludes(args, '--permission-mode dontAsk');
