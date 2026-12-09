@@ -9,7 +9,7 @@ import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
-import { createChat, listChats } from '@/lib/chat';
+import { chatHref, createChat, listChats } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 
 export default function DiscussionsScreen() {
@@ -52,7 +52,7 @@ export default function DiscussionsScreen() {
         </ThemedText>
       )}
       {chats.data?.map((chat) => (
-        <Link key={chat.id} href={`/atelier/discussions/${chat.id}`} asChild>
+        <Link key={chat.id} href={chatHref(chat)} asChild>
           <Pressable style={({ pressed }) => pressed && styles.pressed}>
             <ThemedView type="backgroundElement" style={styles.card}>
               <ThemedText type="smallBold">{chat.title}</ThemedText>

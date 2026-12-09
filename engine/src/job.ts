@@ -5,7 +5,14 @@ import type { ToolEvent, Usage } from './events.ts';
 
 export type MessagePatch = Partial<Omit<ChatMessage, 'id' | 'owner_id' | 'created_at' | 'updated_at'>>;
 
-export type ChatInfo = { id: string; project_id: string | null; system_context: string; sessions: Record<string, string> };
+export type ChatInfo = {
+  id: string;
+  project_id: string | null;
+  system_context: string;
+  sessions: Record<string, string>;
+  /** Niveau de réflexion demandé (conversation de pilotage : « high »). Absent sur une base plus ancienne. */
+  effort?: string | null;
+};
 
 export interface JobStore {
   loadChat(chatId: string): Promise<ChatInfo>;
@@ -20,6 +27,8 @@ export interface JobStore {
 export type ToolRequest = {
   profile: EngineProfile;
   model: string | null;
+  /** Niveau de réflexion (Claude Code : variable CLAUDE_CODE_EFFORT_LEVEL), ou null. */
+  effort?: string | null;
   prompt: string;
   /** Contexte du projet ; seulement au début d'une conversation de l'outil. */
   systemContext: string | null;
@@ -144,6 +153,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     const r = await deps.runTool({
       profile,
       model: job.model,
+      effort: chat.effort ?? null,
       prompt: [buildPrompt(history, Boolean(resume)), instruction].filter(Boolean).join('\n\n'),
       systemContext: resume ? null : chat.system_context || null,
       resume,

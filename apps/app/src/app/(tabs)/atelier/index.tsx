@@ -12,7 +12,7 @@ import { StatusBar } from '@/components/ui/status-bar';
 import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
-import { createChat, listChats } from '@/lib/chat';
+import { chatHref, createChat, listChats } from '@/lib/chat';
 import { listProjects } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
 
@@ -63,7 +63,7 @@ export default function AtelierScreen() {
 
       {last && (
         <Animated.View entering={FadeInDown.duration(350)}>
-          <Link href={`/atelier/discussions/${last.id}`} asChild>
+          <Link href={chatHref(last)} asChild>
             <Pressable style={({ pressed }) => pressed && styles.pressed}>
               <View style={[styles.resume, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
                 <ThemedText type="label" style={{ color: theme.accentText }}>
@@ -139,7 +139,7 @@ export default function AtelierScreen() {
         </View>
         {(chats.error || error) && <ThemedText style={styles.error}>{chats.error ?? error}</ThemedText>}
         {recent.map((chat) => (
-          <Link key={chat.id} href={`/atelier/discussions/${chat.id}`} asChild>
+          <Link key={chat.id} href={chatHref(chat)} asChild>
             <Pressable style={({ pressed }) => pressed && styles.pressed}>
               <View style={[styles.row, { borderColor: theme.border }]}>
                 <ThemedText type="small" style={styles.flex} numberOfLines={1}>

@@ -36,6 +36,8 @@ export type Project = {
   color: string;
   /** Dépôt GitHub du projet, ou chaîne vide. */
   repo_url: string;
+  /** Kit Claude Code (répartition Haiku / Sonnet / Opus) à installer dans le dépôt. */
+  claude_kit: boolean;
 } & Timestamps;
 
 export type Task = {
@@ -114,7 +116,16 @@ export type Chat = {
   model: string | null;
   system_context: string;
   sessions: Record<string, string>;
+  /** free : discussion libre. pilot : conversation de pilotage d'une partie. */
+  kind: ChatKind;
+  /** Niveau de réflexion demandé à Claude Code, ou null (réglage par défaut de l'outil). */
+  effort: ChatEffort | null;
 } & Timestamps;
+
+export const CHAT_KINDS = ['free', 'pilot'] as const;
+export type ChatKind = (typeof CHAT_KINDS)[number];
+export const CHAT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ChatEffort = (typeof CHAT_EFFORTS)[number];
 
 export const CHAT_MESSAGE_STATUSES = ['pending', 'running', 'done', 'error', 'cancel_requested', 'cancelled'] as const;
 export type ChatMessageStatus = (typeof CHAT_MESSAGE_STATUSES)[number];

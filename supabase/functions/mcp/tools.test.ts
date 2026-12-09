@@ -11,7 +11,7 @@ const T2 = '33333333-3333-4333-8333-333333333333';
 function seed() {
   const base = { owner_id: 'u', created_at: '2026-12-07T10:00:00Z', updated_at: '2026-12-07T10:00:00Z' };
   return {
-    projects: [{ ...base, id: P, name: 'Site vitrine', goal: 'Lancer le site.', context_summary: '', status: 'active', color: 'ocre', repo_url: '' }],
+    projects: [{ ...base, id: P, name: 'Site vitrine', goal: 'Lancer le site.', context_summary: '', status: 'active', color: 'ocre', repo_url: '', claude_kit: true }],
     tasks: [
       { ...base, id: T1, project_id: P, title: 'Rédiger l’accueil', description: '', kind: 'writing', status: 'todo', position: 0 },
       { ...base, id: T2, project_id: P, title: 'Publier', description: '', kind: 'other', status: 'done', position: 1 },

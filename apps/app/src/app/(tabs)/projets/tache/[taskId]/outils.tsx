@@ -65,9 +65,9 @@ export default function TacheScreen() {
 
   return (
     <Screen
-      title={data?.task.title}
-      back={data ? { href: `/projets/${data.project.id}`, label: data.project.name } : undefined}>
-      <Stack.Screen options={{ title: data?.task.title ?? 'Partie' }} />
+      title={data ? `${data.task.title} : autres façons de travailler` : undefined}
+      back={data ? { href: `/projets/tache/${data.task.id}`, label: 'Pilotage de la partie' } : undefined}>
+      <Stack.Screen options={{ title: 'Autres façons de travailler' }} />
       {bundle.error && <ThemedText style={styles.error}>{bundle.error}</ThemedText>}
       {data && (
         <>

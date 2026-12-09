@@ -1,6 +1,7 @@
 import { errorMessage } from '@/lib/errors';
 import {
   findModel,
+  kitInstallPrompt,
   LABELS,
   TASK_KINDS,
   TASK_STATUSES,
@@ -11,9 +12,11 @@ import {
 } from '@ia-master/core';
 import { Link, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { Pressable, ScrollView, StyleSheet, Switch, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
+import { NextSteps } from '@/components/next-steps';
 import { Screen } from '@/components/screen';
 import { StartChatButton } from '@/components/start-chat-button';
 import { ThemedText } from '@/components/themed-text';
@@ -75,6 +78,8 @@ export default function ProjetScreen() {
       {project.data && (
         <ProjectHeader project={project.data} counts={counts} total={list.length} onSaved={project.reload} />
       )}
+
+      {project.data && <NextSteps projectId={id} color={color} />}
 
       <View style={styles.toolbar}>
         <ThemedText type="label" themeColor="textSecondary">
@@ -153,9 +158,27 @@ function ProjectHeader({
             </ThemedText>
           </Collapsible>
         </View>
+        {project.claude_kit && <CopyKitButton />}
         <Button variant="secondary" label="Modifier" onPress={() => setEditing(true)} />
       </View>
     </View>
+  );
+}
+
+/** Copie le prompt qui installe le kit Claude Code dans un dépôt. */
+function CopyKitButton() {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      variant="secondary"
+      label={copied ? 'Kit copié ✓' : 'Copier le kit'}
+      aria-label="Copier le prompt d’installation du kit Claude Code"
+      onPress={async () => {
+        await Clipboard.setStringAsync(kitInstallPrompt());
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }}
+    />
   );
 }
 
@@ -164,6 +187,7 @@ function EditProject({ project, onClose, onSaved }: { project: Project; onClose:
   const [context, setContext] = useState(project.context_summary);
   const [color, setColor] = useState(project.color);
   const [repo, setRepo] = useState(project.repo_url);
+  const [kit, setKit] = useState(project.claude_kit);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -176,6 +200,7 @@ function EditProject({ project, onClose, onSaved }: { project: Project; onClose:
         context_summary: context.trim(),
         color,
         repo_url: repo.trim(),
+        claude_kit: kit,
       });
       onClose();
       onSaved();
@@ -207,6 +232,21 @@ function EditProject({ project, onClose, onSaved }: { project: Project; onClose:
         inputMode="url"
       />
       <ColorPicker value={color} onChange={setColor} />
+      <View style={styles.kitRow}>
+        <View style={styles.flex}>
+          <ThemedText type="smallBold">Kit Claude Code</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Sonnet travaille, Opus conseille, sous-agents Haiku et deep-worker. Le pilotage le fait installer dans le
+            dépôt.
+          </ThemedText>
+        </View>
+        <Switch
+          aria-label="Kit Claude Code"
+          value={kit}
+          onValueChange={setKit}
+          trackColor={{ true: Accent.primary }}
+        />
+      </View>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       <View style={styles.actions}>
         <Button variant="secondary" label="Annuler" onPress={onClose} />
@@ -406,6 +446,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },
   multiline: { minHeight: 72, paddingTop: Spacing.two, textAlignVertical: 'top' },
   tall: { minHeight: 140 },
+  kitRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   boardScroll: { marginHorizontal: -Spacing.four },
   board: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
   column: { gap: Spacing.two, borderTopWidth: 1, paddingTop: Spacing.two },
