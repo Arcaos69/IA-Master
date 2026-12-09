@@ -3,12 +3,13 @@ import {
   attachmentKind,
   defaultChoice,
   findModel,
+  shortModelLabel,
+  shortProfileLabel,
   formatSize,
   MAX_ATTACHMENTS,
   type Attachment,
   type Chat,
   type ChatMessage,
-  type ChatTarget,
 } from '@ia-master/core';
 import * as DocumentPicker from 'expo-document-picker';
 import { Link } from 'expo-router';
@@ -27,12 +28,12 @@ import {
   type TextInputKeyPressEvent,
 } from 'react-native';
 
-import { OnlineDot } from '@/components/engine-status';
+import { AiPicker, targetKey } from '@/components/ai-picker';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
-import { Accent, BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { Accent, BottomTabInset, Fonts, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useTheme } from '@/hooks/use-theme';
 import { attachmentUrl, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
@@ -40,8 +41,6 @@ import { errorMessage } from '@/lib/errors';
 
 const isWeb = Platform.OS === 'web';
 const ACTIVE = ['pending', 'running', 'cancel_requested'];
-
-const targetKey = (t: ChatTarget) => `${t.engineId}/${t.profile.id}`;
 
 function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
   const i = list.findIndex((m) => m.id === message.id);
@@ -107,7 +106,6 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
     },
     [engines, isOnline],
   );
-  const severalEngines = new Set(targets.map((t) => t.engineId)).size > 1;
   const profileLabel = useCallback(
     (profileId: string | null, engineId: string | null) =>
       engines.find((e) => e.id === engineId)?.profiles.find((p) => p.id === profileId)?.label ?? profileId ?? 'IA',
@@ -202,7 +200,7 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
           onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
           keyboardShouldPersistTaps="handled">
           {isWeb && (
-            <Link href="/discussions">
+            <Link href="/atelier/discussions">
               <ThemedText type="linkPrimary">← Discussions</ThemedText>
             </Link>
           )}
@@ -229,42 +227,13 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
           {error && <ThemedText style={styles.error}>{error}</ThemedText>}
           {!enginesLoading && targets.length === 0 ? (
             <ThemedText type="small" themeColor="textSecondary">
-              Aucune IA prête : installe ou relance le moteur IA Master sur ton PC.{' '}
+              Aucune IA prête pour l’instant.{' '}
               <Link href="/reglages">
                 <ThemedText type="linkPrimary">Voir dans Réglages →</ThemedText>
               </Link>
             </ThemedText>
           ) : (
-            <View style={styles.row}>
-              {targets.map((t) => (
-                <Chip
-                  key={targetKey(t)}
-                  label={`${t.profile.label}${severalEngines ? ` · ${t.engineName}` : ''}${t.online ? '' : ' (hors ligne)'}`}
-                  selected={choice?.key === targetKey(t)}
-                  onPress={() => setChoice({ key: targetKey(t), model: t.profile.models[0]?.id ?? '' })}
-                />
-              ))}
-            </View>
-          )}
-          {target && target.profile.models.length > 1 && (
-            <View style={styles.row}>
-              {target.profile.models.map((m) => (
-                <Chip
-                  key={m.id || 'defaut'}
-                  label={m.label}
-                  selected={choice?.model === m.id}
-                  onPress={() => choice && setChoice({ ...choice, model: m.id })}
-                />
-              ))}
-            </View>
-          )}
-          {target && !target.online && (
-            <View style={styles.row}>
-              <OnlineDot online={false} />
-              <ThemedText type="small" themeColor="textSecondary">
-                {target.engineName} est hors ligne : ton message partira quand le moteur sera relancé.
-              </ThemedText>
-            </View>
+            <AiPicker targets={targets} choice={choice} onChange={setChoice} />
           )}
           {(files.length > 0 || uploading > 0) && (
             <View style={styles.row}>
@@ -284,24 +253,27 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
             </View>
           )}
           <View style={styles.inputRow}>
-            <Button
-              variant="secondary"
-              label="📎"
+            <Pressable
+              role="button"
               aria-label="Joindre une photo ou un fichier"
               onPress={pickFiles}
               disabled={!chat || files.length >= MAX_ATTACHMENTS}
-            />
+              style={({ pressed }) => [styles.iconButton, { borderColor: theme.border }, pressed && styles.pressed]}>
+              <ThemedText type="heading" themeColor="textSecondary">
+                +
+              </ThemedText>
+            </Pressable>
             <TextInput
               aria-label="Ton message"
               value={text}
               onChangeText={setText}
               onKeyPress={onKeyPress}
-              placeholder={target ? `Écris à ${target.profile.label}…` : 'Écris ton message…'}
+              placeholder="Ton message…"
               placeholderTextColor={theme.textSecondary}
               multiline
               style={[
                 styles.input,
-                { color: theme.text, backgroundColor: theme.background, borderColor: theme.backgroundSelected },
+                { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border },
               ]}
             />
             {active ? (
@@ -326,7 +298,7 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
   const status = message.status;
   let note: string | null = null;
   if (status === 'pending') {
-    note = engineOnline ? 'Ton PC prépare la réponse…' : 'En attente de ton PC (hors ligne).';
+    note = engineOnline ? 'Préparation de la réponse…' : 'En attente de ton serveur IA (hors ligne).';
   } else if (status === 'running' && !message.content) note = 'L’IA réfléchit…';
   else if (status === 'cancel_requested') note = 'Arrêt en cours…';
   else if (status === 'cancelled') note = 'Réponse arrêtée.';
@@ -338,8 +310,8 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
         style={[styles.bubble, mine && styles.mine]}>
         {!mine && (
           <ThemedText type="small" themeColor="textSecondary">
-            {label}
-            {message.model ? ` · ${message.model}` : ''}
+            {shortProfileLabel(label)}
+            {message.model ? ` · ${shortModelLabel(message.model.charAt(0).toUpperCase() + message.model.slice(1))}` : ''}
           </ThemedText>
         )}
         {message.attachments?.length ? (
@@ -424,21 +396,32 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: Spacing.two },
+  iconButton: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.medium,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pressed: { opacity: 0.7 },
   input: {
     flex: 1,
     minHeight: 44,
     maxHeight: 200,
-    borderRadius: Spacing.two,
+    borderRadius: Radius.medium,
     borderWidth: 1,
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
     fontSize: 16,
+    fontFamily: Fonts.body,
+    minWidth: 0,
   },
   bubbleRow: { flexDirection: 'row' },
   mineRow: { justifyContent: 'flex-end' },
-  bubble: { maxWidth: '88%', padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.one },
+  bubble: { maxWidth: '88%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
   mine: { backgroundColor: Accent.primary },
   mineText: { color: Accent.onPrimary },
-  thumb: { width: 160, height: 160, borderRadius: Spacing.two },
+  thumb: { width: 160, height: 160, borderRadius: Radius.medium },
   error: { color: Accent.danger },
 });

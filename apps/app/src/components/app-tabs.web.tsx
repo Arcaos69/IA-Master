@@ -8,10 +8,10 @@ import {
 } from 'expo-router/ui';
 import { Pressable, type PressableProps, View, StyleSheet } from 'react-native';
 
-import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { Accent, MaxContentWidth, Radius, Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 
 import { ThemedText } from './themed-text';
-import { ThemedView } from './themed-view';
 
 export default function AppTabs() {
   return (
@@ -19,11 +19,11 @@ export default function AppTabs() {
       <TabSlot style={{ height: '100%' }} />
       <TabList asChild>
         <CustomTabList>
+          <TabTrigger name="atelier" href="/atelier" asChild>
+            <TabButton>Atelier</TabButton>
+          </TabTrigger>
           <TabTrigger name="projets" href="/projets" asChild>
             <TabButton>Projets</TabButton>
-          </TabTrigger>
-          <TabTrigger name="discussions" href="/discussions" asChild>
-            <TabButton>Discussions</TabButton>
           </TabTrigger>
           <TabTrigger name="reglages" href="/reglages" asChild>
             <TabButton>Réglages</TabButton>
@@ -34,30 +34,30 @@ export default function AppTabs() {
   );
 }
 
+/** Onglet : texte en mono, souligné vermillon quand il est actif. */
 export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps) {
   return (
-    <Pressable {...(props as PressableProps)} style={({ pressed }) => pressed && styles.pressed}>
-      <ThemedView
-        type={isFocused ? 'backgroundSelected' : 'backgroundElement'}
-        style={styles.tabButtonView}>
-        <ThemedText type="small" themeColor={isFocused ? 'text' : 'textSecondary'}>
-          {children}
-        </ThemedText>
-      </ThemedView>
+    <Pressable {...(props as PressableProps)} style={({ pressed }) => [styles.tabButton, pressed && styles.pressed]}>
+      <ThemedText type="label" themeColor={isFocused ? 'text' : 'textSecondary'}>
+        {children}
+      </ThemedText>
+      <View style={[styles.underline, isFocused && { backgroundColor: Accent.primary }]} />
     </Pressable>
   );
 }
 
 export function CustomTabList(props: TabListProps) {
+  const theme = useTheme();
   return (
     <View {...props} style={styles.tabListContainer}>
-      <ThemedView type="backgroundElement" style={styles.innerContainer}>
-        <ThemedText type="smallBold" style={styles.brandText}>
-          IA Master
-        </ThemedText>
-
+      <View style={[styles.innerContainer, { backgroundColor: theme.background, borderColor: theme.border }]}>
+        <View style={styles.brand}>
+          <ThemedText type="heading">IA</ThemedText>
+          <View style={styles.brandBar} />
+        </View>
+        <View style={styles.spacer} />
         {props.children}
-      </ThemedView>
+      </View>
     </View>
   );
 }
@@ -66,30 +66,33 @@ const styles = StyleSheet.create({
   tabListContainer: {
     position: 'absolute',
     width: '100%',
-    padding: Spacing.three,
+    paddingHorizontal: Spacing.three,
+    paddingTop: Spacing.two,
     justifyContent: 'center',
     alignItems: 'center',
     flexDirection: 'row',
   },
   innerContainer: {
-    paddingVertical: Spacing.two,
-    paddingHorizontal: Spacing.five,
-    borderRadius: Spacing.five,
+    paddingHorizontal: Spacing.three,
+    borderRadius: Radius.large,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     flexGrow: 1,
-    gap: Spacing.two,
+    gap: Spacing.one,
     maxWidth: MaxContentWidth,
+    minHeight: 52,
   },
-  brandText: {
-    marginRight: 'auto',
+  brand: { alignItems: 'flex-start' },
+  brandBar: { height: 3, width: 22, backgroundColor: Accent.primary, marginTop: -2 },
+  spacer: { flex: 1 },
+  pressed: { opacity: 0.7 },
+  tabButton: {
+    minHeight: 44,
+    paddingHorizontal: Spacing.two + Spacing.one,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: Spacing.one,
   },
-  pressed: {
-    opacity: 0.7,
-  },
-  tabButtonView: {
-    paddingVertical: Spacing.one,
-    paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.three,
-  },
+  underline: { height: 2, width: '100%', borderRadius: 1, backgroundColor: 'transparent' },
 });

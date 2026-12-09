@@ -5,7 +5,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { deleteEngine, ENGINE_DOWNLOAD_URL } from '@/lib/chat';
 
@@ -119,7 +119,7 @@ function InstallSteps() {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   engine: { gap: Spacing.one },
   steps: { gap: Spacing.one },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },

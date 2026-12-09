@@ -1,7 +1,7 @@
 import { NativeTabs } from 'expo-router/native-tabs';
 import { useColorScheme } from 'react-native';
 
-import { Colors } from '@/constants/theme';
+import { Accent, Colors } from '@/constants/theme';
 
 export default function AppTabs() {
   const scheme = useColorScheme();
@@ -11,17 +11,18 @@ export default function AppTabs() {
     <NativeTabs
       backgroundColor={colors.background}
       indicatorColor={colors.backgroundElement}
+      iconColor={{ selected: Accent.primary }}
       labelStyle={{ selected: { color: colors.text } }}>
-      <NativeTabs.Trigger name="projets">
-        <NativeTabs.Trigger.Label>Projets</NativeTabs.Trigger.Label>
+      <NativeTabs.Trigger name="atelier">
+        <NativeTabs.Trigger.Label>Atelier</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           src={require('@/assets/images/tabIcons/home.png')}
           renderingMode="template"
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="discussions">
-        <NativeTabs.Trigger.Label>Discussions</NativeTabs.Trigger.Label>
+      <NativeTabs.Trigger name="projets">
+        <NativeTabs.Trigger.Label>Projets</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           src={require('@/assets/images/tabIcons/home.png')}
           renderingMode="template"

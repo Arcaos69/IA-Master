@@ -7,7 +7,7 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { createChat, listChats } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
@@ -30,7 +30,7 @@ export default function DiscussionsScreen() {
     setError(null);
     try {
       const chat = await createChat();
-      router.push(`/discussions/${chat.id}`);
+      router.push(`/atelier/discussions/${chat.id}`);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -52,7 +52,7 @@ export default function DiscussionsScreen() {
         </ThemedText>
       )}
       {chats.data?.map((chat) => (
-        <Link key={chat.id} href={`/discussions/${chat.id}`} asChild>
+        <Link key={chat.id} href={`/atelier/discussions/${chat.id}`} asChild>
           <Pressable style={({ pressed }) => pressed && styles.pressed}>
             <ThemedView type="backgroundElement" style={styles.card}>
               <ThemedText type="smallBold">{chat.title}</ThemedText>
@@ -70,7 +70,7 @@ export default function DiscussionsScreen() {
 
 const styles = StyleSheet.create({
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },
-  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.one },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
   pressed: { opacity: 0.7 },
   error: { color: Accent.danger },
 });

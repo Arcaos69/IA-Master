@@ -1,57 +1,42 @@
-import { Platform, StyleSheet, Text, type TextProps } from 'react-native';
+import { StyleSheet, Text, type TextProps } from 'react-native';
 
 import { Fonts, ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 export type ThemedTextProps = TextProps & {
-  type?: 'default' | 'title' | 'small' | 'smallBold' | 'subtitle' | 'link' | 'linkPrimary' | 'code';
+  type?:
+    | 'default'
+    | 'title'
+    | 'small'
+    | 'smallBold'
+    | 'subtitle'
+    | 'heading'
+    | 'link'
+    | 'linkPrimary'
+    | 'code'
+    /** Petite étiquette en capitales, police mono : « EN COURS », « 5 H ». */
+    | 'label'
+    /** Grand chiffre en mono : pourcentages, compteurs. */
+    | 'figure';
   themeColor?: ThemeColor;
 };
 
 export function ThemedText({ style, type = 'default', themeColor, ...rest }: ThemedTextProps) {
   const theme = useTheme();
-
-  return <Text style={[{ color: theme[themeColor ?? 'text'] }, styles[type], style]} {...rest} />;
+  const color = type === 'linkPrimary' ? theme.accentText : theme[themeColor ?? 'text'];
+  return <Text style={[{ color }, styles[type], style]} {...rest} />;
 }
 
 const styles = StyleSheet.create({
-  small: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: 500,
-  },
-  smallBold: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: 700,
-  },
-  default: {
-    fontSize: 16,
-    lineHeight: 24,
-    fontWeight: 500,
-  },
-  title: {
-    fontSize: 48,
-    fontWeight: 600,
-    lineHeight: 52,
-  },
-  subtitle: {
-    fontSize: 32,
-    lineHeight: 44,
-    fontWeight: 600,
-  },
-  link: {
-    lineHeight: 30,
-    fontSize: 14,
-  },
-  linkPrimary: {
-    lineHeight: 30,
-    fontSize: 14,
-    color: '#3c87f7',
-  },
-  code: {
-    fontFamily: Fonts.mono,
-    fontWeight: Platform.select({ android: 700 }) ?? 500,
-    fontSize: 12,
-  },
+  small: { fontFamily: Fonts.body, fontSize: 14, lineHeight: 20 },
+  smallBold: { fontFamily: Fonts.bold, fontSize: 14, lineHeight: 20 },
+  default: { fontFamily: Fonts.body, fontSize: 16, lineHeight: 24 },
+  title: { fontFamily: Fonts.bold, fontSize: 44, lineHeight: 46, letterSpacing: -1.5 },
+  subtitle: { fontFamily: Fonts.bold, fontSize: 30, lineHeight: 34, letterSpacing: -0.8 },
+  heading: { fontFamily: Fonts.display, fontSize: 20, lineHeight: 26, letterSpacing: -0.3 },
+  link: { fontFamily: Fonts.medium, lineHeight: 30, fontSize: 14 },
+  linkPrimary: { fontFamily: Fonts.medium, lineHeight: 30, fontSize: 14 },
+  code: { fontFamily: Fonts.mono, fontSize: 12 },
+  label: { fontFamily: Fonts.monoBold, fontSize: 11, lineHeight: 14, letterSpacing: 1.2, textTransform: 'uppercase' },
+  figure: { fontFamily: Fonts.monoBold, fontSize: 28, lineHeight: 32, letterSpacing: -0.5 },
 });

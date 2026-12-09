@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { chatTitleFrom, defaultChoice, isEngineOnline, listTargets } from './chat.ts';
+import {
+  chatTitleFrom,
+  defaultChoice,
+  isEngineOnline,
+  listTargets,
+  profileDetail,
+  shortModelLabel,
+  shortProfileLabel,
+} from './chat.ts';
 import type { Engine } from './database.ts';
 import { MODEL_CATALOG } from './models.ts';
 
@@ -38,15 +46,30 @@ test('moteur en ligne pendant 90 s après sa dernière présence', () => {
   assert.equal(isEngineOnline({ last_seen_at: 'n’importe quoi' }, now), false);
 });
 
-test('IA disponibles : profils prêts, moteurs en ligne d’abord', () => {
+test('IA disponibles : profils prêts, moteurs en ligne d’abord, chaque compte une seule fois', () => {
   const targets = listTargets(
-    [engine('vieux-pc', 600, [claude('claude-1')]), engine('pc', 10, [claude('claude-1'), claude('claude-2', false), gemini])],
+    [
+      engine('vieux-pc', 600, [claude('claude-1'), claude('claude-3')]),
+      engine('pc', 10, [claude('claude-1'), claude('claude-2', false), gemini]),
+      engine('pc-bis', 20, [claude('claude-1'), gemini]),
+    ],
     now,
   );
   assert.deepEqual(
     targets.map((t) => `${t.engineName}/${t.profile.id}/${t.online}`),
-    ['pc/claude-1/true', 'pc/antigravity/true', 'vieux-pc/claude-1/false'],
+    ['pc/claude-1/true', 'pc/antigravity/true', 'vieux-pc/claude-3/false'],
   );
+});
+
+test('noms courts des comptes et des modèles', () => {
+  assert.equal(shortProfileLabel('Claude (compte 1) · antoine@example.com'), 'Claude 1');
+  assert.equal(shortProfileLabel('Claude (compte 2)'), 'Claude 2');
+  assert.equal(shortProfileLabel('Gemini (Google AI Plus, via Antigravity)'), 'Gemini');
+  assert.equal(shortProfileLabel('Autre outil'), 'Autre outil');
+  assert.equal(profileDetail('Claude (compte 1) · antoine@example.com'), 'antoine@example.com');
+  assert.equal(profileDetail('Gemini'), null);
+  assert.equal(shortModelLabel('Claude Opus'), 'Opus');
+  assert.equal(shortModelLabel('Modèle par défaut'), 'Par défaut');
 });
 
 test('choix par défaut : dernier utilisé, sinon conseillé, sinon premier en ligne', () => {

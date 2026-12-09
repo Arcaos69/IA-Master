@@ -1,6 +1,7 @@
 /**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
+ * Identité visuelle « carnet d'atelier » : anthracite chaud, papier crème, une seule couleur signal.
+ * Les noms des couleurs (text, background…) sont partagés par tous les écrans : changer une valeur ici
+ * change toute l'application.
  */
 
 import '@/global.css';
@@ -9,56 +10,68 @@ import { Platform } from 'react-native';
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: '#1C1A16',
+    background: '#F4EFE4',
+    backgroundElement: '#FBF8F1',
+    backgroundSelected: '#E8E0CF',
+    textSecondary: '#6B6457',
+    border: '#DDD4C1',
+    /** Couleur signal lisible comme texte sur ce fond. */
+    accentText: '#B23A0B',
   },
   dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
+    text: '#F2ECE0',
+    background: '#16140F',
+    backgroundElement: '#211E18',
+    backgroundSelected: '#302B23',
+    textSecondary: '#A39A8A',
+    border: '#3A342A',
+    accentText: '#FF7A45',
   },
 } as const;
 
 export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
 
-export const Fonts = Platform.select({
-  ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
-    mono: 'ui-monospace',
-  },
-  default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
-    mono: 'monospace',
-  },
-  web: {
-    sans: 'var(--font-display)',
-    serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
-    mono: 'var(--font-mono)',
-  },
-});
-
-/** Couleurs d'accent communes aux deux thèmes. */
-export const Accent = {
-  primary: '#3c87f7',
-  danger: '#d93025',
-  success: '#1e9e5a',
-  muted: '#8b8d98',
-  onPrimary: '#ffffff',
+/**
+ * Familles chargées par useAppFonts (app/_layout.tsx). Avec une police personnalisée, la graisse se choisit
+ * par la famille (fontWeight ne change pas de fichier sur mobile).
+ */
+export const Fonts = {
+  body: 'SpaceGrotesk_400Regular',
+  medium: 'SpaceGrotesk_500Medium',
+  display: 'SpaceGrotesk_600SemiBold',
+  bold: 'SpaceGrotesk_700Bold',
+  mono: 'JetBrainsMono_500Medium',
+  monoBold: 'JetBrainsMono_700Bold',
 } as const;
+
+/** Couleurs communes aux deux thèmes. */
+export const Accent = {
+  /** Vermillon : action principale et « en cours ». Le texte posé dessus est l'encre sombre. */
+  primary: '#FF5A1F',
+  onPrimary: '#16140F',
+  danger: '#D6452B',
+  success: '#5E8C61',
+  warning: '#D99A2B',
+  muted: '#8A8172',
+} as const;
+
+/** Huit teintes « crayon de couleur » au choix pour chaque projet. */
+export const ProjectColors = [
+  { id: 'vermillon', label: 'Vermillon', value: '#FF5A1F' },
+  { id: 'ocre', label: 'Ocre', value: '#D99A2B' },
+  { id: 'sauge', label: 'Sauge', value: '#7FA67A' },
+  { id: 'ardoise', label: 'Ardoise', value: '#5F86B3' },
+  { id: 'prune', label: 'Prune', value: '#A0628C' },
+  { id: 'sable', label: 'Sable', value: '#C8B48A' },
+  { id: 'lagon', label: 'Lagon', value: '#3FA3A0' },
+  { id: 'brique', label: 'Brique', value: '#B5523B' },
+] as const;
+export type ProjectColorId = (typeof ProjectColors)[number]['id'];
+
+export function projectColor(id: string | null | undefined): string {
+  return ProjectColors.find((c) => c.id === id)?.value ?? ProjectColors[1].value;
+}
 
 export const Spacing = {
   half: 2,
@@ -70,5 +83,12 @@ export const Spacing = {
   six: 64,
 } as const;
 
+/** Coins peu arrondis : un outil, pas un jouet. */
+export const Radius = {
+  small: 4,
+  medium: 6,
+  large: 10,
+} as const;
+
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
-export const MaxContentWidth = 800;
+export const MaxContentWidth = 880;

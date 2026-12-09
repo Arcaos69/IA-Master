@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { Collapsible } from '@/components/ui/collapsible';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { deleteEngine } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
@@ -421,11 +421,11 @@ function ServerInstall() {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.two },
+  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   engine: { gap: Spacing.two },
   profile: { gap: Spacing.one },
   steps: { gap: Spacing.two },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   error: { color: Accent.danger },
-  alert: { gap: Spacing.one, padding: Spacing.two, borderRadius: Spacing.two, borderWidth: 2, borderColor: Accent.danger },
+  alert: { gap: Spacing.one, padding: Spacing.two, borderRadius: Radius.medium, borderWidth: 2, borderColor: Accent.danger },
 });
