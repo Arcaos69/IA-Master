@@ -15,7 +15,7 @@ import {
 } from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
-import { Link } from 'expo-router';
+import { Link, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
@@ -36,10 +36,11 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
+import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, Fonts, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useTheme } from '@/hooks/use-theme';
-import { attachmentUrl, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
+import { attachmentUrl, deleteChat, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 
 const isWeb = Platform.OS === 'web';
@@ -71,6 +72,7 @@ type ChatViewProps = {
 
 export function ChatView({ chatId, recommendedModelId, header, pilot, quickActions }: ChatViewProps) {
   const theme = useTheme();
+  const router = useRouter();
   const engineState = useEngines();
   const { engines, isOnline, loading: enginesLoading } = engineState;
   // Pilotage : seulement les comptes Claude, avec le seul modèle prévu.
@@ -239,7 +241,24 @@ export function ChatView({ chatId, recommendedModelId, header, pilot, quickActio
                   <ThemedText type="linkPrimary">← Discussions</ThemedText>
                 </Link>
               )}
-              {isWeb && chat && <ThemedText type="subtitle">{chat.title}</ThemedText>}
+              {chat && (
+                <View style={styles.titleRow}>
+                  <ThemedText type="subtitle" style={styles.flex}>
+                    {isWeb ? chat.title : ''}
+                  </ThemedText>
+                  <ConfirmDelete
+                    label="Supprimer la discussion"
+                    onConfirm={async () => {
+                      try {
+                        await deleteChat(chat.id);
+                        router.replace('/atelier/discussions');
+                      } catch (e) {
+                        setError(errorMessage(e));
+                      }
+                    }}
+                  />
+                </View>
+              )}
               {chat?.system_context ? (
                 <ThemedText type="small" themeColor="textSecondary">
                   Le contexte {chat.task_id ? 'de la partie' : 'du projet'} est transmis à l’IA au début de la discussion.
@@ -502,6 +521,7 @@ function AttachmentView({ attachment, mine }: { attachment: Attachment; mine: bo
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   messages: {
     width: '100%',
     maxWidth: MaxContentWidth,
