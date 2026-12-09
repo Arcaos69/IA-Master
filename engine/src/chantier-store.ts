@@ -1,0 +1,259 @@
+// Accès aux chantiers (tâches), à leurs sessions de travail et à la conversation du Master.
+// Une interface mince : le moteur de chantiers (chantiers.ts, worker.ts, master-actions.ts) ne parle jamais à Supabase
+// directement, ce qui permet de le tester avec une base en mémoire (test/fake-store.ts).
+import type {
+  ActionResult,
+  ChatEffort,
+  ChatMessage,
+  ChatMessageStatus,
+  MessageKind,
+  Note,
+  Project,
+  RunState,
+  Task,
+} from '@ia-master/core';
+
+import type { Db } from './supabase.ts';
+
+export type ProjectInfo = Pick<Project, 'id' | 'name' | 'repo_url' | 'claude_kit' | 'auto_merge'>;
+
+export type TaskPatch = Partial<
+  Pick<
+    Task,
+    | 'run_state'
+    | 'attempt'
+    | 'pr_number'
+    | 'pr_url'
+    | 'worker_chat_id'
+    | 'last_report'
+    | 'attention'
+    | 'engine_id'
+    | 'queued_at'
+  >
+>;
+
+export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string };
+
+export type NewMessage = {
+  role: 'user' | 'assistant';
+  content?: string;
+  status?: ChatMessageStatus;
+  kind?: MessageKind;
+  chantier_id?: string | null;
+  profile_id?: string | null;
+  model?: string | null;
+  engine_id?: string | null;
+};
+
+export type MasterChat = { id: string; profile_id: string | null };
+
+export type NewWorkerChat = {
+  project_id: string;
+  task_id: string;
+  title: string;
+  system_context: string;
+  model: string;
+  effort: ChatEffort;
+  engine_id: string;
+};
+
+export interface ChantierStore {
+  project(id: string): Promise<ProjectInfo | null>;
+  task(id: string): Promise<Task | null>;
+  projectTasks(projectId: string): Promise<Task[]>;
+  /** Chantiers en file d'attente que ce moteur peut prendre (sans moteur, ou déjà à lui). */
+  queuedTasks(): Promise<Task[]>;
+  /** Chantiers de ce moteur dans l'un de ces états. */
+  myTasks(states: readonly RunState[]): Promise<Task[]>;
+  taskStates(ids: readonly string[]): Promise<Record<string, RunState>>;
+  createTask(task: NewTask): Promise<Task>;
+  /** Passage conditionnel (compare-and-set) : renvoie la ligne mise à jour, ou null si l'état n'était plus `from`. */
+  moveTask(id: string, from: readonly RunState[], patch: TaskPatch): Promise<Task | null>;
+  patchTask(id: string, patch: TaskPatch): Promise<void>;
+  /** Un autre moteur de type serveur est en ligne (alors les chantiers lui reviennent, pas à un PC). */
+  serverOnline(): Promise<boolean>;
+  createWorkerChat(chat: NewWorkerChat): Promise<string>;
+  lastMessage(chatId: string): Promise<ChatMessage | null>;
+  /** Les derniers messages, du plus récent au plus ancien. */
+  recentMessages(chatId: string, limit: number): Promise<ChatMessage[]>;
+  addMessage(chatId: string, message: NewMessage): Promise<ChatMessage>;
+  /** Messages « en cours » d'une conversation laissés par un moteur arrêté : ils passent à « arrêté ». */
+  abandonRunning(chatId: string): Promise<void>;
+  masterChat(projectId: string): Promise<MasterChat | null>;
+  /** Crée la réponse en attente du Master (une seule à la fois, jamais après une réponse en erreur). */
+  requestMasterReply(chatId: string, engineId: string, profileId: string, model: string): Promise<string | null>;
+  setActions(messageId: string, actions: ActionResult[]): Promise<void>;
+  notes(projectId: string): Promise<Note[]>;
+  addNote(projectId: string, title: string, body: string): Promise<void>;
+}
+
+const fail = (what: string, error: { message: string } | null): void => {
+  if (error) throw new Error(`${what} : ${error.message}`);
+};
+
+const SERVER_FRESH_MS = 3 * 60_000;
+
+export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
+  return {
+    async project(id) {
+      const { data, error } = await db
+        .from('projects')
+        .select('id, name, repo_url, claude_kit, auto_merge')
+        .eq('id', id)
+        .limit(1);
+      fail('Projet illisible', error);
+      return data?.[0] ?? null;
+    },
+    async task(id) {
+      const { data, error } = await db.from('tasks').select('*').eq('id', id).limit(1);
+      fail('Chantier illisible', error);
+      return data?.[0] ?? null;
+    },
+    async projectTasks(projectId) {
+      const { data, error } = await db.from('tasks').select('*').eq('project_id', projectId).limit(500);
+      fail('Chantiers illisibles', error);
+      return data ?? [];
+    },
+    async queuedTasks() {
+      const { data, error } = await db
+        .from('tasks')
+        .select('*')
+        .eq('run_state', 'queued')
+        .or(`engine_id.is.null,engine_id.eq.${engineId}`)
+        .order('queued_at')
+        .limit(50);
+      fail('File des chantiers illisible', error);
+      return data ?? [];
+    },
+    async myTasks(states) {
+      const { data, error } = await db.from('tasks').select('*').eq('engine_id', engineId).in('run_state', [...states]);
+      fail('Chantiers du moteur illisibles', error);
+      return data ?? [];
+    },
+    async taskStates(ids) {
+      if (ids.length === 0) return {};
+      const { data, error } = await db.from('tasks').select('id, run_state').in('id', [...ids]);
+      fail('États des chantiers illisibles', error);
+      return Object.fromEntries((data ?? []).map((t) => [t.id, t.run_state]));
+    },
+    async createTask(task) {
+      const { data, error } = await db
+        .from('tasks')
+        .insert({ ...task, status: 'in_progress', run_state: 'queued' })
+        .select('*')
+        .single();
+      fail('Chantier non créé', error);
+      return data as Task;
+    },
+    async moveTask(id, from, patch) {
+      const { data, error } = await db
+        .from('tasks')
+        .update(patch)
+        .eq('id', id)
+        .in('run_state', [...from])
+        .select('*');
+      fail('Chantier non mis à jour', error);
+      return data?.[0] ?? null;
+    },
+    async patchTask(id, patch) {
+      const { error } = await db.from('tasks').update(patch).eq('id', id);
+      fail('Chantier non mis à jour', error);
+    },
+    async serverOnline() {
+      const since = new Date(Date.now() - SERVER_FRESH_MS).toISOString();
+      const { data, error } = await db
+        .from('engines')
+        .select('id')
+        .eq('kind', 'server')
+        .neq('id', engineId)
+        .gte('last_seen_at', since)
+        .limit(1);
+      fail('Moteurs illisibles', error);
+      return (data?.length ?? 0) > 0;
+    },
+    async createWorkerChat(chat) {
+      const { data, error } = await db
+        .from('chats')
+        .insert({ ...chat, kind: 'worker' })
+        .select('id')
+        .single();
+      fail('Session de travail non créée', error);
+      return (data as { id: string }).id;
+    },
+    async lastMessage(chatId) {
+      const { data, error } = await db
+        .from('chat_messages')
+        .select('*')
+        .eq('chat_id', chatId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      fail('Messages illisibles', error);
+      return data?.[0] ?? null;
+    },
+    async recentMessages(chatId, limit) {
+      const { data, error } = await db
+        .from('chat_messages')
+        .select('*')
+        .eq('chat_id', chatId)
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      fail('Messages illisibles', error);
+      return data ?? [];
+    },
+    async addMessage(chatId, message) {
+      const { data, error } = await db
+        .from('chat_messages')
+        .insert({ status: 'done', ...message, chat_id: chatId })
+        .select('*')
+        .single();
+      fail('Message non enregistré', error);
+      return data as ChatMessage;
+    },
+    async abandonRunning(chatId) {
+      const { error } = await db
+        .from('chat_messages')
+        .update({ status: 'cancelled', error: 'Interrompu : le serveur a redémarré.' })
+        .eq('chat_id', chatId)
+        .in('status', ['running', 'pending', 'cancel_requested']);
+      fail('Messages non mis à jour', error);
+    },
+    async masterChat(projectId) {
+      const { data, error } = await db
+        .from('chats')
+        .select('id, profile_id')
+        .eq('project_id', projectId)
+        .eq('kind', 'master')
+        .limit(1);
+      fail('Master illisible', error);
+      return data?.[0] ?? null;
+    },
+    async requestMasterReply(chatId, engine, profileId, model) {
+      const { data, error } = await db.rpc('request_master_reply', {
+        p_chat_id: chatId,
+        p_engine_id: engine,
+        p_profile_id: profileId,
+        p_model: model,
+      });
+      fail('Réponse du Master non demandée', error);
+      return (data as string | null) ?? null;
+    },
+    async setActions(messageId, actions) {
+      const { error } = await db.from('chat_messages').update({ actions }).eq('id', messageId);
+      fail('Actions non enregistrées', error);
+    },
+    async notes(projectId) {
+      const { data, error } = await db
+        .from('notes')
+        .select('*')
+        .eq('project_id', projectId)
+        .order('created_at', { ascending: false })
+        .limit(20);
+      fail('Notes illisibles', error);
+      return data ?? [];
+    },
+    async addNote(projectId, title, body) {
+      const { error } = await db.from('notes').insert({ project_id: projectId, title, body });
+      fail('Note non enregistrée', error);
+    },
+  };
+}

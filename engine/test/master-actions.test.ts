@@ -1,0 +1,369 @@
+// Exécution des blocs d'action du Master : chaque action, ses refus, le renvoi des échecs au Master et le garde-fou.
+import { type ActionResult, type EngineProfile, isChantierBranch, type Task } from '@ia-master/core';
+import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from 'jsr:@std/assert@1';
+
+import { createChantierManager } from '../src/chantiers.ts';
+import type { GithubCall } from '../src/depot.ts';
+import { createGit } from '../src/git.ts';
+import { runMasterActions } from '../src/master-actions.ts';
+import { memoryStore } from './fake-store.ts';
+
+const claude1: EngineProfile = { id: 'claude-1', tool: 'claude', label: 'Claude 1', ready: true, models: [] };
+const ID1 = '3f9a1c2b-0000-4000-8000-000000000001';
+const ID2 = '4a0b2d3c-0000-4000-8000-000000000002';
+
+const block = (kind: string, body: unknown) => `\`\`\`${kind}\n${typeof body === 'string' ? body : JSON.stringify(body)}\n\`\`\``;
+const PROMPT = 'Objectif : ajouter la page de connexion.\nVérifications : npm test, npm run lint.';
+
+function harness(o: { merge?: () => Record<string, unknown>; project?: Record<string, unknown> } = {}) {
+  const mem = memoryStore();
+  mem.addProject({ id: 'p1', ...o.project });
+  const masterId = mem.addMaster('p1');
+  const calls: Record<string, unknown>[] = [];
+  const github: GithubCall = (body) => {
+    calls.push(body);
+    if (body.action === 'merge') {
+      return Promise.resolve({ ok: true, data: o.merge?.() ?? { merged: true, message: 'PR fusionnée (squash). 1 test réussi.' } });
+    }
+    if (body.action === 'close_pr') return Promise.resolve({ ok: true, data: { closed: true, branch_deleted: true } });
+    return Promise.resolve({ ok: false, code: 'unknown', message: 'action inconnue' });
+  };
+  const logs: string[] = [];
+  const manager = createChantierManager({
+    store: mem.store,
+    jobStore: mem.store,
+    engineId: 'engine-1',
+    engineKind: 'server',
+    profiles: () => [claude1],
+    runTool: () => Promise.resolve({}),
+    github,
+    git: createGit(Deno.makeTempDirSync()),
+    remoteUrl: () => '',
+    chantierDir: (id) => `/tmp/ia-master-inexistant/${id}`,
+    log: (m) => logs.push(m),
+  });
+  let n = 0;
+  const deps = { store: mem.store, manager, github, engineId: 'engine-1', log: (m: string) => logs.push(m), newId: () => `00000000-0000-4000-8000-0000000000${String(++n).padStart(2, '0')}` };
+  const run = async (text: string): Promise<{ results: ActionResult[]; messageId: string }> => {
+    // La réponse du Master est déjà enregistrée « terminée » quand le moteur exécute ses blocs.
+    const message = await mem.store.addMessage(masterId, { role: 'assistant', content: text, status: 'done', profile_id: 'claude-1', model: 'opus' });
+    const results = await runMasterActions(deps, { chatId: masterId, projectId: 'p1', messageId: message.id, text });
+    return { results, messageId: message.id };
+  };
+  const reported = (id: string, extra: Partial<Task> = {}) =>
+    mem.addTask({ id, project_id: 'p1', title: 'Connexion', run_state: 'reported', pr_number: 7, worker_chat_id: 'chat-w', branch: `ia-master/${id.slice(0, 8)}-connexion`, ...extra });
+  return { mem, masterId, calls, logs, manager, run, reported, stop: () => manager.stop() };
+}
+
+Deno.test('chantier : créé en file avec sa branche, son prompt et un identifiant court ; le résultat est enregistré sur le message', async () => {
+  const h = harness();
+  try {
+    const { results, messageId } = await h.run(`Je lance.\n\n${block('chantier', { titre: 'Écran de connexion', prompt: PROMPT })}\n\nC'est parti.`);
+    assertEquals(results.length, 1);
+    assertEquals(results[0].kind, 'chantier');
+    assertEquals(results[0].status, 'done');
+    assertMatch(results[0].message, /« Écran de connexion » \[00000000\] créé : Claude Code démarre/);
+    const task = [...h.mem.tasks.values()][0];
+    assertEquals(results[0].chantier_id, task.id);
+    assertEquals([task.run_state, task.title, task.prompt, task.attempt], ['queued', 'Écran de connexion', PROMPT, 0]);
+    assert(isChantierBranch(task.branch));
+    assertMatch(task.branch, /^ia-master\/00000000-ecran-de-connexion$/);
+    assertEquals(h.mem.messages.find((m) => m.id === messageId)!.actions, results, 'carte d’action écrite sur le message');
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('chantier : le 3e attend sa place, refus sans dépôt, doublon, plafond', async () => {
+  const h = harness();
+  try {
+    const titles = ['Un', 'Deux', 'Trois'].map((t) => `Chantier ${t}`);
+    const out = [];
+    for (const titre of titles) out.push((await h.run(block('chantier', { titre, prompt: PROMPT }))).results[0]);
+    assertEquals(out.map((r) => r.status), ['done', 'done', 'queued']);
+    assertMatch(out[2].message, /mis en file : 2 chantiers travaillent déjà/);
+    // Doublon : un chantier ouvert porte déjà ce titre.
+    const twin = (await h.run(block('chantier', { titre: 'chantier un', prompt: PROMPT }))).results[0];
+    assertEquals(twin.status, 'refused');
+    assertMatch(twin.message, /déjà ouvert/);
+    assertEquals(h.mem.tasks.size, 3);
+    // Plafond de 12 chantiers ouverts.
+    for (let i = 4; i <= 12; i++) await h.run(block('chantier', { titre: `Chantier numéro ${i}`, prompt: PROMPT }));
+    assertEquals(h.mem.tasks.size, 12);
+    const over = (await h.run(block('chantier', { titre: 'Un de trop', prompt: PROMPT }))).results[0];
+    assertEquals(over.status, 'refused');
+    assertMatch(over.message, /12 au maximum/);
+  } finally {
+    await h.stop();
+  }
+  const noRepo = harness({ project: { repo_url: '' } });
+  try {
+    const r = (await noRepo.run(block('chantier', { titre: 'Sans dépôt', prompt: PROMPT }))).results[0];
+    assertEquals(r.status, 'refused');
+    assertMatch(r.message, /pas de dépôt GitHub/);
+    assertEquals(noRepo.mem.tasks.size, 0);
+  } finally {
+    await noRepo.stop();
+  }
+});
+
+Deno.test('anciennes parties « en attente » : elles ne comptent pas dans le plafond de chantiers', async () => {
+  const h = harness();
+  try {
+    for (let i = 0; i < 15; i++) h.mem.addTask({ id: `00000000-0000-4000-8000-9${String(i).padStart(11, '0')}`, project_id: 'p1', title: `Ancienne ${i}`, run_state: 'draft' });
+    const r = (await h.run(block('chantier', { titre: 'Nouveau', prompt: PROMPT }))).results[0];
+    assertEquals(r.status, 'done');
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('corriger : message dans la session, retour en file ; refusé si le chantier n’a pas rendu de rapport', async () => {
+  const h = harness();
+  try {
+    h.reported(ID1);
+    const r = (await h.run(block('corriger', { chantier: '3f9a1c', prompt: 'Le test X échoue : corrige-le puis relance npm test.' }))).results[0];
+    assertEquals(r.status, 'queued');
+    assertMatch(r.message, /même session, même dossier/);
+    assertEquals(h.mem.stateOf(ID1), 'queued');
+    assertEquals(h.mem.messagesOf('chat-w').map((m) => [m.role, m.content]), [['user', 'Le test X échoue : corrige-le puis relance npm test.']]);
+
+    // Déjà en file : on ne relance pas un chantier qui n'a rien rendu.
+    const again = (await h.run(block('corriger', { chantier: ID1, prompt: 'Encore une correction, plus longue.' }))).results[0];
+    assertEquals(again.status, 'refused');
+    assertMatch(again.message, /« En file »/);
+    assertEquals(h.mem.messagesOf('chat-w').length, 1);
+
+    // Échec : corrigeable. Inconnu ou ambigu : refusé avec l'explication.
+    h.mem.addTask({ id: ID2, project_id: 'p1', title: 'Cassé', run_state: 'failed', worker_chat_id: 'chat-w2', attention: 'Plantage.' });
+    assertEquals((await h.run(block('corriger', { chantier: '4a0b2d', prompt: 'Reprends et termine le travail.' }))).results[0].status, 'queued');
+    assertEquals(h.mem.tasks.get(ID2)!.attention, '');
+    assertMatch((await h.run(block('corriger', { chantier: 'aaaaaa', prompt: 'Un chantier qui n’existe pas du tout.' }))).results[0].message, /Aucun chantier ne correspond/);
+    h.mem.addTask({ id: '3f9a1c2b-0000-4000-8000-0000000000ff', project_id: 'p1', title: 'Jumeau', run_state: 'reported' });
+    assertMatch((await h.run(block('corriger', { chantier: '3f9a1c', prompt: 'Deux chantiers commencent par ces caractères.' }))).results[0].message, /Plusieurs chantiers/);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('fusionner : fait, en attente des tests, refusé par le serveur, refusé si pas de rapport ou fusion automatique coupée', async () => {
+  const done = harness();
+  try {
+    done.reported(ID1);
+    const r = (await done.run(block('fusionner', { chantier: '3f9a1c2b' }))).results[0];
+    assertEquals(r.status, 'done');
+    assertMatch(r.message, /PR n° 7 de « Connexion » \[3f9a1c2b\] fusionnée/);
+    assertEquals(done.mem.stateOf(ID1), 'merged');
+    assertEquals(done.calls.map((c) => [c.action, c.by]), [['merge', 'master']]);
+  } finally {
+    await done.stop();
+  }
+
+  const pending = harness({ merge: () => ({ merged: false, code: 'checks_pending', retry: true, message: '1 test pas encore terminé : la fusion attend.' }) });
+  try {
+    pending.reported(ID1);
+    const r = (await pending.run(block('fusionner', { chantier: ID1 }))).results[0];
+    assertEquals(r.status, 'queued');
+    assertMatch(r.message, /sera refaite toute seule/);
+    assertEquals(pending.mem.stateOf(ID1), 'merging');
+    // Demander encore : « déjà en cours ».
+    assertEquals((await pending.run(block('fusionner', { chantier: ID1 }))).results[0].message.includes('déjà en cours'), true);
+    assertEquals(pending.calls.length, 1);
+  } finally {
+    await pending.stop();
+  }
+
+  const conflict = harness({ merge: () => ({ merged: false, code: 'conflict', retry: false, message: 'La PR a un conflit avec la branche par défaut.' }) });
+  try {
+    conflict.reported(ID1);
+    const { results } = await conflict.run(block('fusionner', { chantier: ID1 }));
+    assertEquals([results[0].status, results[0].message], ['refused', 'La PR a un conflit avec la branche par défaut.']);
+    assertEquals(conflict.mem.stateOf(ID1), 'reported');
+    // Le refus est renvoyé au Master, qui est réveillé pour corriger.
+    const master = conflict.mem.messagesOf(conflict.masterId);
+    assertEquals(master.at(-2)!.kind, 'event');
+    assertStringIncludes(master.at(-2)!.content, 'refusé. La PR a un conflit');
+    assertEquals(master.at(-1)!.status, 'pending');
+  } finally {
+    await conflict.stop();
+  }
+
+  const off = harness({ project: { auto_merge: false } });
+  try {
+    off.reported(ID1);
+    const r = (await off.run(block('fusionner', { chantier: ID1 }))).results[0];
+    assertEquals(r.status, 'refused');
+    assertMatch(r.message, /Fusion automatique/);
+    assertEquals(off.calls.length, 0, 'le serveur n’est même pas appelé');
+    assertEquals(off.mem.stateOf(ID1), 'reported');
+  } finally {
+    await off.stop();
+  }
+
+  const early = harness();
+  try {
+    for (const state of ['draft', 'queued', 'running', 'failed', 'merged', 'cancelled'] as const) {
+      early.mem.addTask({ id: `00000000-0000-4000-8000-1${state.length}0000000000`.slice(0, 36), project_id: 'p1', title: state, run_state: state });
+    }
+    for (const t of early.mem.tasks.values()) {
+      const r = (await early.run(block('fusionner', { chantier: t.id }))).results[0];
+      assertEquals([t.run_state, r.status], [t.run_state, 'refused']);
+    }
+    assertEquals(early.calls.length, 0);
+  } finally {
+    await early.stop();
+  }
+});
+
+Deno.test('fermer : PR fermée sur GitHub, chantier abandonné ; refusé pendant une fusion ou s’il est déjà fini', async () => {
+  const h = harness();
+  try {
+    h.reported(ID1);
+    const r = (await h.run(block('fermer', { chantier: ID1, raison: 'Doublon avec un autre chantier.' }))).results[0];
+    assertEquals(r.status, 'done');
+    assertMatch(r.message, /abandonné\. La PR est fermée sur GitHub\. Raison : Doublon/);
+    assertEquals(h.mem.stateOf(ID1), 'cancelled');
+    assertEquals(h.mem.tasks.get(ID1)!.status, 'done');
+    assertEquals(h.calls.map((c) => c.action), ['close_pr']);
+
+    // Pas encore lancé : pas besoin d'appeler GitHub.
+    h.mem.addTask({ id: ID2, project_id: 'p1', title: 'Pas lancé', run_state: 'queued', branch: 'ia-master/4a0b2d3c-pas-lance' });
+    assertEquals((await h.run(block('fermer', { chantier: ID2 }))).results[0].status, 'done');
+    assertEquals(h.calls.length, 1);
+
+    // Déjà fini, ou en cours de fusion : refusé.
+    assertMatch((await h.run(block('fermer', { chantier: ID1 }))).results[0].message, /déjà « Abandonné »/);
+    h.mem.addTask({ id: '5b1c3e4d-0000-4000-8000-000000000003', project_id: 'p1', title: 'En fusion', run_state: 'merging' });
+    assertMatch((await h.run(block('fermer', { chantier: '5b1c3e' }))).results[0].message, /fusion de .* est en cours/);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('note et question : la note est ajoutée aux prochaines étapes, la question est affichée telle quelle', async () => {
+  const h = harness();
+  try {
+    const { results } = await h.run(
+      [block('note', { texte: 'Brancher les notifications sur l’écran Réglages.' }), block('question', { texte: 'Un écran de connexion ou deux ?' })].join('\n'),
+    );
+    assertEquals(results.map((r) => [r.kind, r.status]), [['note', 'done'], ['question', 'done']]);
+    assertEquals(results[1].message, 'Un écran de connexion ou deux ?');
+    assertEquals(h.mem.notes.map((n) => [n.title, n.project_id]), [['Brancher les notifications sur l’écran Réglages.', 'p1']]);
+    const long = 'x'.repeat(300);
+    await h.run(block('note', { texte: long }));
+    assertEquals(h.mem.notes[1].body, long);
+    assertEquals(h.mem.notes[1].title.length <= 120, true);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('blocs invalides : jamais exécutés, l’erreur est montrée et renvoyée au Master', async () => {
+  const h = harness();
+  try {
+    const text = [
+      block('chantier', '{"titre": "Mal fermé", "prompt": "court"}'),
+      block('fusionner', { chantier: ID1, extra: true }),
+      block('corriger', 'pas du JSON'),
+      '```fermer\n{"chantier": "3f9a1c2b"',
+    ].join('\n');
+    const { results, messageId } = await h.run(text);
+    assertEquals(results.map((r) => r.status), ['invalid', 'invalid', 'invalid', 'invalid']);
+    assertMatch(results[0].message, /« prompt » est trop court/);
+    assertMatch(results[1].message, /clé inconnue/);
+    assertMatch(results[3].message, /jamais fermé/);
+    assertEquals(h.mem.tasks.size, 0);
+    assertEquals(h.calls.length, 0);
+    assertEquals(h.mem.messages.find((m) => m.id === messageId)!.actions.length, 4);
+    const master = h.mem.messagesOf(h.masterId);
+    const feedback = master.at(-2)!;
+    assertEquals([feedback.role, feedback.kind], ['user', 'event']);
+    assertStringIncludes(feedback.content, '4 de tes actions n’ont pas été exécutées');
+    assertStringIncludes(feedback.content, 'bloc invalide');
+    assertEquals(master.at(-1)!.status, 'pending');
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('plus de 8 blocs : les suivants sont refusés', async () => {
+  const h = harness();
+  try {
+    const { results } = await h.run(Array.from({ length: 10 }, (_, i) => block('note', { texte: `Étape ${i}` })).join('\n'));
+    assertEquals(results.map((r) => r.status), [...Array(8).fill('done'), 'invalid', 'invalid']);
+    assertEquals(h.mem.notes.length, 8);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('garde-fou : après 3 réponses de suite en échec, le moteur ne relance plus le Master tout seul', async () => {
+  const h = harness();
+  try {
+    // Antoine parle, le Master répond mal trois fois d'affilée (chaque échec est renvoyé et provoque une nouvelle réponse).
+    await h.mem.store.addMessage(h.masterId, { role: 'user', content: 'Lance la connexion', kind: 'text' });
+    const bad = block('fusionner', { chantier: 'aaaaaa' });
+    const dropPending = () => {
+      for (let i = h.mem.messages.length - 1; i >= 0; i--) if (h.mem.messages[i].status === 'pending') h.mem.messages.splice(i, 1);
+    };
+    const sent: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      // La réponse en attente EST la réponse suivante du Master (ici, `run` en crée une : on retire l'ancienne).
+      dropPending();
+      const before = h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event').length;
+      await h.run(bad);
+      sent.push(h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event').length - before);
+    }
+    assertEquals(sent, [1, 1, 1, 0, 0], 'trois renvois, puis plus rien');
+    assert(h.logs.some((l) => l.includes('je ne le relance plus tout seul')));
+    // Un message d'Antoine remet le compteur à zéro.
+    await h.mem.store.addMessage(h.masterId, { role: 'user', content: 'Reprends calmement', kind: 'text' });
+    dropPending();
+    const before = h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event').length;
+    await h.run(bad);
+    assertEquals(h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event').length - before, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('réponse sans bloc : rien n’est écrit, mais un rapport arrivé pendant la réponse est traité ensuite', async () => {
+  const h = harness();
+  try {
+    const { results, messageId } = await h.run('Voici où nous en sommes : tout avance.');
+    assertEquals(results, []);
+    assertEquals(h.mem.messages.find((m) => m.id === messageId)!.actions, []);
+    assertEquals(h.mem.messagesOf(h.masterId).length, 1, 'rien à répondre : pas de nouvelle réponse');
+
+    // Un rapport est arrivé pendant que le Master répondait : à la fin de sa réponse, une nouvelle est demandée.
+    const message = await h.mem.store.addMessage(h.masterId, { role: 'assistant', content: 'Je relis…', status: 'running' });
+    await h.mem.store.addMessage(h.masterId, { role: 'user', kind: 'report', chantier_id: ID1, content: 'Rapport du chantier' });
+    message.status = 'done';
+    h.mem.messages.find((m) => m.id === message.id)!.status = 'done';
+    await runMasterActions(
+      { store: h.mem.store, manager: h.manager, github: () => Promise.resolve({ ok: false, code: 'x', message: 'x' }), engineId: 'engine-1', log: () => {} },
+      { chatId: h.masterId, projectId: 'p1', messageId: message.id, text: 'Je relis…' },
+    );
+    const last = h.mem.messagesOf(h.masterId).at(-1)!;
+    assertEquals([last.role, last.status, last.model], ['assistant', 'pending', 'opus']);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('une action qui plante devient une erreur lisible sans arrêter les suivantes', async () => {
+  const h = harness();
+  try {
+    const failing = { ...h.mem.store, addNote: () => Promise.reject(new Error(`base indisponible ghp_${'a1B2c3D4e5'.repeat(4)}`)) };
+    const message = await h.mem.store.addMessage(h.masterId, { role: 'assistant', content: 'x', status: 'done' });
+    const results = await runMasterActions(
+      { store: failing, manager: h.manager, github: () => Promise.resolve({ ok: false, code: 'x', message: 'x' }), engineId: 'engine-1', log: () => {} },
+      { chatId: h.masterId, projectId: 'p1', messageId: message.id, text: [block('note', { texte: 'Une note' }), block('question', { texte: 'Une question ?' })].join('\n') },
+    );
+    assertEquals(results.map((r) => r.status), ['error', 'done']);
+    assertMatch(results[0].message, /Erreur technique : base indisponible/);
+    assertFalse(results[0].message.includes('ghp_'), 'un secret dans une erreur est masqué');
+  } finally {
+    await h.stop();
+  }
+});

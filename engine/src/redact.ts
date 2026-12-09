@@ -15,6 +15,9 @@ const RULES: [RegExp, string][] = [
   [/(authorization["']?\s*[:=]\s*["']?(?:bearer|token|basic)?\s*)[^\s"',;]+/gi, `$1${MASK}`],
   // Identifiants dans une adresse : https://utilisateur:secret@hôte
   [/(https?:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/gi, `$1${MASK}@`],
+  // En-tête « Basic » de git : base64 de « x-access-token:<jeton> » (commence toujours par ces caractères).
+  [/eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/=]*/g, MASK],
+  [/x-access-token:[^\s'"@]+/gi, `x-access-token:${MASK}`],
 ];
 
 /** Texte sans jeton ni adresse temporaire. */
@@ -22,6 +25,20 @@ export function redact(text: string): string {
   let out = text;
   for (const [re, replacement] of RULES) out = out.replace(re, replacement);
   return out;
+}
+
+/** Masque seulement les secrets exacts qu'on vient de manipuler (le jeton, sa forme en base64), où qu'ils soient. */
+export function maskSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret.length >= 6) out = out.split(secret).join(MASK);
+  }
+  return out;
+}
+
+/** Comme `redact`, et en plus : les secrets exacts connus sont masqués même sous une forme que les règles ne reconnaîtraient pas. */
+export function redactSecrets(text: string, secrets: readonly string[]): string {
+  return redact(maskSecrets(text, secrets));
 }
 
 /** Message lisible d'une erreur quelconque, masqué. */

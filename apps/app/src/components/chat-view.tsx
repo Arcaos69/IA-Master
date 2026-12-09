@@ -3,7 +3,6 @@ import {
   attachmentKind,
   defaultChoice,
   findModel,
-  PROMPT_FENCE,
   splitCodeBlocks,
   shortModelLabel,
   shortProfileLabel,
@@ -13,9 +12,8 @@ import {
   type Chat,
   type ChatMessage,
 } from '@ia-master/core';
-import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
-import { Link } from 'expo-router';
+import { Link, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
@@ -32,14 +30,17 @@ import {
 } from 'react-native';
 
 import { AiPicker, targetKey } from '@/components/ai-picker';
+import { CodeBlock } from '@/components/code-block';
+import { AutoNote, MasterContent, ReportCard } from '@/components/master-parts';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
+import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, Fonts, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useTheme } from '@/hooks/use-theme';
-import { attachmentUrl, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
+import { attachmentUrl, deleteChat, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 
 const isWeb = Platform.OS === 'web';
@@ -64,13 +65,38 @@ type ChatViewProps = {
   recommendedModelId?: string;
   /** Remplace le lien de retour et le titre en haut de la discussion. */
   header?: ReactNode;
-  /** Conversation de pilotage : comptes Claude seulement, modèle imposé. */
+  /** Conversation de pilotage ou du Master : comptes Claude seulement, modèle imposé. */
   pilot?: { model: string; effortLabel: string };
-  quickActions?: QuickAction[];
+  quickActions?: readonly QuickAction[];
+  /** Le Master d'un projet : les blocs d'action de ses réponses s'affichent comme des cartes avec leur état. */
+  master?: boolean;
+  /** Conversation en lecture seule (session de Claude Code) : pas de zone de saisie, cette phrase la remplace. */
+  readOnly?: string;
+  /** Nom affiché au-dessus des messages « de l'utilisateur » (ex. « Prompt du Master » dans une session de travail). */
+  userLabel?: string;
+  /** Texte d'une conversation encore vide. */
+  emptyText?: string;
+  /** Défile jusqu'au dernier message à chaque nouveauté (désactivé quand l'en-tête est long et doit rester visible). */
+  stickToEnd?: boolean;
+  /** Pas de place réservée en haut pour la barre d'onglets flottante du web (une autre barre est déjà posée au-dessus). */
+  compactTop?: boolean;
 };
 
-export function ChatView({ chatId, recommendedModelId, header, pilot, quickActions }: ChatViewProps) {
+export function ChatView({
+  chatId,
+  recommendedModelId,
+  header,
+  pilot,
+  quickActions,
+  master,
+  readOnly,
+  userLabel,
+  emptyText,
+  stickToEnd = true,
+  compactTop = false,
+}: ChatViewProps) {
   const theme = useTheme();
+  const router = useRouter();
   const engineState = useEngines();
   const { engines, isOnline, loading: enginesLoading } = engineState;
   // Pilotage : seulement les comptes Claude, avec le seul modèle prévu.
@@ -113,6 +139,14 @@ export function ChatView({ chatId, recommendedModelId, header, pilot, quickActio
   }, [chatId, reload]);
 
   const active = messages.find((m) => m.role === 'assistant' && ACTIVE.includes(m.status));
+
+  // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites) : on ira jusqu'en bas.
+  const wantEnd = useRef(true);
+  const last = messages[messages.length - 1];
+  const progress = `${messages.length}:${last?.status ?? ''}:${last?.content?.length ?? 0}:${last?.actions?.length ?? 0}`;
+  useEffect(() => {
+    wantEnd.current = true;
+  }, [progress]);
 
   // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit.
   useEffect(() => {
@@ -229,8 +263,13 @@ export function ChatView({ chatId, recommendedModelId, header, pilot, quickActio
         <ScrollView
           ref={scroll}
           style={styles.flex}
-          contentContainerStyle={styles.messages}
-          onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
+          contentContainerStyle={[styles.messages, compactTop && styles.messagesCompact]}
+          onContentSizeChange={() => {
+            // Seulement quand la conversation a avancé : replier ou déplier un en-tête ne fait pas défiler.
+            if (!stickToEnd || !wantEnd.current) return;
+            wantEnd.current = false;
+            scroll.current?.scrollToEnd({ animated: true });
+          }}
           keyboardShouldPersistTaps="handled">
           {header ?? (
             <>
@@ -239,123 +278,170 @@ export function ChatView({ chatId, recommendedModelId, header, pilot, quickActio
                   <ThemedText type="linkPrimary">← Discussions</ThemedText>
                 </Link>
               )}
-              {isWeb && chat && <ThemedText type="subtitle">{chat.title}</ThemedText>}
+              {chat && (
+                <View style={styles.titleRow}>
+                  <ThemedText type="subtitle" style={styles.flex}>
+                    {isWeb ? chat.title : ''}
+                  </ThemedText>
+                  <ConfirmDelete
+                    label="Supprimer la discussion"
+                    onConfirm={async () => {
+                      try {
+                        await deleteChat(chat.id);
+                        router.replace('/atelier/discussions');
+                      } catch (e) {
+                        setError(errorMessage(e));
+                      }
+                    }}
+                  />
+                </View>
+              )}
               {chat?.system_context ? (
                 <ThemedText type="small" themeColor="textSecondary">
-                  Le contexte {chat.task_id ? 'de la partie' : 'du projet'} est transmis à l’IA au début de la discussion.
+                  Le contexte {chat.task_id ? 'du chantier' : 'du projet'} est transmis à l’IA au début de la discussion.
                 </ThemedText>
               ) : null}
             </>
           )}
           {messages.length === 0 && chat && (
-            <ThemedText themeColor="textSecondary">Écris ton premier message ci-dessous.</ThemedText>
+            <ThemedText themeColor="textSecondary">
+              {emptyText ?? (readOnly ? 'Rien pour l’instant.' : 'Écris ton premier message ci-dessous.')}
+            </ThemedText>
           )}
-          {messages.map((m) => (
-            <Bubble
-              key={m.id}
-              message={m}
-              label={profileLabel(m.profile_id, m.engine_id)}
-              engineOnline={engineOnlineById(m.engine_id)}
-            />
-          ))}
+          {messages.map((m) =>
+            m.kind === 'report' ? (
+              <ReportCard key={m.id} message={m} />
+            ) : m.kind === 'event' ? (
+              <AutoNote key={m.id} message={m} />
+            ) : (
+              <Bubble
+                key={m.id}
+                message={m}
+                label={profileLabel(m.profile_id, m.engine_id)}
+                engineOnline={engineOnlineById(m.engine_id)}
+                master={master}
+                userLabel={userLabel}
+              />
+            ),
+          )}
         </ScrollView>
 
-        <View style={styles.composer}>
-          {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-          {!enginesLoading && targets.length === 0 ? (
+        {readOnly ? (
+          <View style={styles.composer}>
             <ThemedText type="small" themeColor="textSecondary">
-              Aucune IA prête pour l’instant.{' '}
-              <Link href="/reglages">
-                <ThemedText type="linkPrimary">Voir dans Réglages →</ThemedText>
-              </Link>
+              {readOnly}
             </ThemedText>
-          ) : (
-            <View style={styles.pickerRow}>
-              <AiPicker targets={targets} choice={choice} onChange={setChoice} />
-              {pilot && (
-                <ThemedText type="label" themeColor="textSecondary">
-                  {pilot.effortLabel}
-                </ThemedText>
-              )}
-            </View>
-          )}
-          {quickActions && quickActions.length > 0 && !active && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quick}>
-              {quickActions.map((a) => (
-                <Chip
-                  key={a.label}
-                  label={a.label}
-                  onPress={() => {
-                    if (a.send) send(a.send);
-                    else if (a.prefill !== undefined) {
-                      setText(a.prefill);
-                      input.current?.focus();
-                    }
-                  }}
-                />
-              ))}
-            </ScrollView>
-          )}
-          {(files.length > 0 || uploading > 0) && (
-            <View style={styles.row}>
-              {files.map((f) => (
-                <Chip
-                  key={f.path}
-                  label={`${attachmentKind(f.name, f.type) === 'image' ? '🖼️' : '📄'} ${f.name} ✕`}
-                  aria-label={`Retirer ${f.name}`}
-                  onPress={() => setFiles((list) => list.filter((x) => x.path !== f.path))}
-                />
-              ))}
-              {uploading > 0 && (
-                <ThemedText type="small" themeColor="textSecondary">
-                  Envoi de {uploading > 1 ? `${uploading} fichiers` : 'ton fichier'}…
-                </ThemedText>
-              )}
-            </View>
-          )}
-          <View style={styles.inputRow}>
-            <Pressable
-              role="button"
-              aria-label="Joindre une photo ou un fichier"
-              onPress={pickFiles}
-              disabled={!chat || files.length >= MAX_ATTACHMENTS}
-              style={({ pressed }) => [styles.iconButton, { borderColor: theme.border }, pressed && styles.pressed]}>
-              <ThemedText type="heading" themeColor="textSecondary">
-                +
-              </ThemedText>
-            </Pressable>
-            <TextInput
-              ref={input}
-              aria-label="Ton message"
-              value={text}
-              onChangeText={setText}
-              onKeyPress={onKeyPress}
-              placeholder="Ton message…"
-              placeholderTextColor={theme.textSecondary}
-              multiline
-              style={[
-                styles.input,
-                { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border },
-              ]}
-            />
-            {active ? (
-              <Button variant="secondary" label="Arrêter" onPress={stop} />
-            ) : (
-              <Button
-                label="Envoyer"
-                onPress={() => send()}
-                loading={sending}
-                disabled={(!text.trim() && files.length === 0) || uploading > 0 || !target}
-              />
-            )}
           </View>
-        </View>
+        ) : (
+          <View style={styles.composer}>
+            {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+            {!enginesLoading && targets.length === 0 ? (
+              <ThemedText type="small" themeColor="textSecondary">
+                Aucune IA prête pour l’instant.{' '}
+                <Link href="/reglages">
+                  <ThemedText type="linkPrimary">Voir dans Réglages →</ThemedText>
+                </Link>
+              </ThemedText>
+            ) : (
+              <View style={styles.pickerRow}>
+                <AiPicker targets={targets} choice={choice} onChange={setChoice} />
+                {pilot && (
+                  <ThemedText type="label" themeColor="textSecondary">
+                    {pilot.effortLabel}
+                  </ThemedText>
+                )}
+              </View>
+            )}
+            {quickActions && quickActions.length > 0 && !active && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quick}>
+                {quickActions.map((a) => (
+                  <Chip
+                    key={a.label}
+                    label={a.label}
+                    onPress={() => {
+                      if (a.send) send(a.send);
+                      else if (a.prefill !== undefined) {
+                        setText(a.prefill);
+                        input.current?.focus();
+                      }
+                    }}
+                  />
+                ))}
+              </ScrollView>
+            )}
+            {(files.length > 0 || uploading > 0) && (
+              <View style={styles.row}>
+                {files.map((f) => (
+                  <Chip
+                    key={f.path}
+                    label={`${attachmentKind(f.name, f.type) === 'image' ? '🖼️' : '📄'} ${f.name} ✕`}
+                    aria-label={`Retirer ${f.name}`}
+                    onPress={() => setFiles((list) => list.filter((x) => x.path !== f.path))}
+                  />
+                ))}
+                {uploading > 0 && (
+                  <ThemedText type="small" themeColor="textSecondary">
+                    Envoi de {uploading > 1 ? `${uploading} fichiers` : 'ton fichier'}…
+                  </ThemedText>
+                )}
+              </View>
+            )}
+            <View style={styles.inputRow}>
+              <Pressable
+                role="button"
+                aria-label="Joindre une photo ou un fichier"
+                onPress={pickFiles}
+                disabled={!chat || files.length >= MAX_ATTACHMENTS}
+                style={({ pressed }) => [styles.iconButton, { borderColor: theme.border }, pressed && styles.pressed]}>
+                <ThemedText type="heading" themeColor="textSecondary">
+                  +
+                </ThemedText>
+              </Pressable>
+              <TextInput
+                ref={input}
+                aria-label="Ton message"
+                value={text}
+                onChangeText={setText}
+                onKeyPress={onKeyPress}
+                placeholder="Ton message…"
+                placeholderTextColor={theme.textSecondary}
+                multiline
+                style={[
+                  styles.input,
+                  { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border },
+                ]}
+              />
+              {active ? (
+                <Button variant="secondary" label="Arrêter" onPress={stop} />
+              ) : (
+                <Button
+                  label="Envoyer"
+                  onPress={() => send()}
+                  loading={sending}
+                  disabled={(!text.trim() && files.length === 0) || uploading > 0 || !target}
+                />
+              )}
+            </View>
+          </View>
+        )}
       </ThemedView>
     </KeyboardAvoidingView>
   );
 }
 
-function Bubble({ message, label, engineOnline }: { message: ChatMessage; label: string; engineOnline: boolean }) {
+function Bubble({
+  message,
+  label,
+  engineOnline,
+  master,
+  userLabel,
+}: {
+  message: ChatMessage;
+  label: string;
+  engineOnline: boolean;
+  master?: boolean;
+  userLabel?: string;
+}) {
   const mine = message.role === 'user';
   const status = message.status;
   let note: string | null = null;
@@ -369,7 +455,7 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
     <View style={[styles.bubbleRow, mine && styles.mineRow]}>
       <ThemedView
         type={mine ? undefined : 'backgroundElement'}
-        style={[styles.bubble, mine && styles.mine]}>
+        style={[styles.bubble, mine && styles.mine, master && !mine && styles.bubbleWide]}>
         {!mine && (
           <ThemedText type="small" themeColor="textSecondary">
             {shortProfileLabel(label)}
@@ -383,11 +469,18 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
             ))}
           </View>
         ) : null}
+        {mine && userLabel ? (
+          <ThemedText type="label" style={styles.mineText}>
+            {userLabel}
+          </ThemedText>
+        ) : null}
         {message.content ? (
           mine ? (
             <ThemedText selectable style={styles.mineText}>
               {message.content}
             </ThemedText>
+          ) : master ? (
+            <MasterContent message={message} writing={status === 'running'} />
           ) : (
             <MessageContent text={message.content} writing={status === 'running'} />
           )
@@ -424,42 +517,6 @@ function MessageContent({ text, writing }: { text: string; writing: boolean }) {
         ),
       )}
     </>
-  );
-}
-
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const theme = useTheme();
-  const [copied, setCopied] = useState(false);
-  const isPrompt = lang === PROMPT_FENCE;
-  async function copy() {
-    await Clipboard.setStringAsync(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }
-  return (
-    <View
-      style={[
-        styles.code,
-        { backgroundColor: theme.background, borderColor: isPrompt ? Accent.primary : theme.border },
-      ]}>
-      <View style={styles.codeHead}>
-        <ThemedText type="label" style={isPrompt ? { color: theme.accentText } : undefined} themeColor="textSecondary">
-          {isPrompt ? 'Prompt pour Claude Code' : lang || 'Code'}
-        </ThemedText>
-        <Pressable
-          role="button"
-          aria-label={isPrompt ? 'Copier le prompt' : 'Copier le code'}
-          onPress={copy}
-          style={({ pressed }) => [styles.copy, isPrompt && styles.copyPrompt, pressed && styles.pressed]}>
-          <ThemedText type="label" style={isPrompt ? { color: Accent.onPrimary } : undefined}>
-            {copied ? 'Copié ✓' : 'Copier'}
-          </ThemedText>
-        </Pressable>
-      </View>
-      <ThemedText selectable type={isPrompt ? 'small' : 'code'}>
-        {code}
-      </ThemedText>
-    </View>
   );
 }
 
@@ -502,6 +559,7 @@ function AttachmentView({ attachment, mine }: { attachment: Attachment; mine: bo
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   messages: {
     width: '100%',
     maxWidth: MaxContentWidth,
@@ -510,6 +568,7 @@ const styles = StyleSheet.create({
     paddingTop: isWeb ? Spacing.six + Spacing.four : Spacing.four,
     gap: Spacing.three,
   },
+  messagesCompact: { paddingTop: Spacing.three },
   composer: {
     width: '100%',
     maxWidth: MaxContentWidth,
@@ -547,12 +606,9 @@ const styles = StyleSheet.create({
   bubbleRow: { flexDirection: 'row' },
   mineRow: { justifyContent: 'flex-end' },
   bubble: { maxWidth: '88%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
+  bubbleWide: { maxWidth: '100%', flex: 1 },
   mine: { backgroundColor: Accent.primary },
   mineText: { color: Accent.onPrimary },
-  code: { borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
-  codeHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
-  copy: { minHeight: 32, paddingHorizontal: Spacing.three, borderRadius: Radius.small, justifyContent: 'center' },
-  copyPrompt: { backgroundColor: Accent.primary },
   thumb: { width: 160, height: 160, borderRadius: Radius.medium },
   error: { color: Accent.danger },
 });

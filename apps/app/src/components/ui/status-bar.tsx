@@ -4,10 +4,10 @@ import { StyleSheet, View } from 'react-native';
 import { Radius } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
-/** Opacité de la couleur du projet pour chaque colonne : plus c'est avancé, plus c'est plein. */
+/** Opacité de la couleur du projet pour chaque statut : plus c'est avancé, plus c'est plein. */
 export const STATUS_STRENGTH: Record<TaskStatus, number> = { todo: 0, in_progress: 0.35, review: 0.65, done: 1 };
 
-/** Barre segmentée : une portion par colonne (Fini, À relire, En cours), le reste vide. */
+/** Barre segmentée : une portion par statut de chantier (Fini, À relire, En cours), le reste vide. */
 export function StatusBar({ counts, color, height = 8 }: { counts: Record<TaskStatus, number>; color: string; height?: number }) {
   const theme = useTheme();
   const total = TASK_STATUSES.reduce((n, s) => n + counts[s], 0);
@@ -16,7 +16,7 @@ export function StatusBar({ counts, color, height = 8 }: { counts: Record<TaskSt
   return (
     <View
       role="img"
-      aria-label={total ? `Parties : ${summary}` : 'Aucune partie'}
+      aria-label={total ? `Chantiers : ${summary}` : 'Aucun chantier'}
       style={[styles.track, { height, backgroundColor: theme.backgroundSelected }]}>
       {total > 0 &&
         order.map((s) =>

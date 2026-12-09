@@ -3,35 +3,19 @@ import { test } from 'node:test';
 
 import { buildProjectContext, buildTaskPrompt } from './context.ts';
 import type { Note, Project, Task } from './database.ts';
+import { fixtureProject, fixtureTask } from './fixtures.ts';
 
-const base = { owner_id: 'u', created_at: '2026-12-07T10:00:00Z', updated_at: '2026-12-07T10:00:00Z' };
-
-const project: Project = {
-  ...base,
-  id: 'p1',
+const project: Project = fixtureProject({
   name: 'Site vitrine',
   goal: 'Lancer le site avant janvier.',
   context_summary: '',
-  status: 'active',
-  color: 'ocre',
   repo_url: '',
-  claude_kit: true,
-};
+  created_at: '2026-12-07T10:00:00Z',
+  updated_at: '2026-12-07T10:00:00Z',
+});
 
 function task(id: string, title: string, status: Task['status'], kind: Task['kind'] = 'other'): Task {
-  return {
-    ...base,
-    id,
-    project_id: 'p1',
-    title,
-    description: '',
-    kind,
-    status,
-    position: 0,
-    recommended_model_id: null,
-    chosen_model_id: null,
-    channel: null,
-  };
+  return fixtureTask({ id, title, status, kind, created_at: '2026-12-07T10:00:00Z', updated_at: '2026-12-07T10:00:00Z' });
 }
 
 test('regroupe les tâches par statut dans l’ordre du flux', () => {
@@ -47,7 +31,8 @@ test('regroupe les tâches par statut dans l’ordre du flux', () => {
 
 test('n’inclut que les notes les plus récentes, tronquées', () => {
   const notes: Note[] = [1, 2, 3].map((i) => ({
-    ...base,
+    owner_id: 'u',
+    updated_at: '2026-12-07T10:00:00Z',
     id: `n${i}`,
     project_id: 'p1',
     task_id: null,

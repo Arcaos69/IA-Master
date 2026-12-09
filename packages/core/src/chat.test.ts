@@ -61,6 +61,20 @@ test('IA disponibles : profils prêts, moteurs en ligne d’abord, chaque compte
   );
 });
 
+test('IA disponibles : un serveur en ligne passe avant un PC plus récent, hors ligne il passe après', () => {
+  const server = { ...engine('serveur', 60, [claude('claude-1'), gemini]), kind: 'server' as const };
+  const pc = engine('pc', 5, [claude('claude-1')]);
+  assert.deepEqual(
+    listTargets([pc, server], now).map((t) => `${t.engineName}/${t.profile.id}`),
+    ['serveur/claude-1', 'serveur/antigravity'],
+  );
+  const offline = { ...server, last_seen_at: ago(900) };
+  assert.deepEqual(
+    listTargets([pc, offline], now).map((t) => `${t.engineName}/${t.profile.id}/${t.online}`),
+    ['pc/claude-1/true', 'serveur/antigravity/false'],
+  );
+});
+
 test('noms courts des comptes et des modèles', () => {
   assert.equal(shortProfileLabel('Claude (compte 1) · antoine@example.com'), 'Claude 1');
   assert.equal(shortProfileLabel('Claude (compte 2)'), 'Claude 2');

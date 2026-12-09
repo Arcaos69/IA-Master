@@ -34,8 +34,8 @@ import {
   rateRun,
   runTaskViaApi,
   saveManualRun,
-  updateTaskStatus,
 } from '@/lib/data';
+import { finishChantier } from '@/lib/chantiers';
 import { loadRecommendationContext, recommendFor } from '@/lib/recommendation';
 
 async function loadTaskBundle(taskId: string) {
@@ -66,7 +66,7 @@ export default function TacheScreen() {
   return (
     <Screen
       title={data ? `${data.task.title} : autres façons de travailler` : undefined}
-      back={data ? { href: `/projets/tache/${data.task.id}`, label: 'Pilotage de la partie' } : undefined}>
+      back={data ? { href: `/projets/tache/${data.task.id}`, label: 'Retour à la partie' } : undefined}>
       <Stack.Screen options={{ title: 'Autres façons de travailler' }} />
       {bundle.error && <ThemedText style={styles.error}>{bundle.error}</ThemedText>}
       {data && (
@@ -331,9 +331,9 @@ function Results({ task, runs, onChange }: { task: Task; runs: Run[]; onChange: 
   return (
     <View style={styles.section}>
       <ThemedText type="smallBold">Résultats · {runs.length}</ThemedText>
-      {task.status === 'review' && (
+      {task.run_state === 'draft' && (
         <View style={styles.actionsStart}>
-          <Button label="Marquer fini" onPress={() => updateTaskStatus(task.id, 'done').then(onChange)} />
+          <Button label="Marquer terminé" onPress={() => finishChantier(task).then(onChange)} />
         </View>
       )}
       {runs.map((run) => (

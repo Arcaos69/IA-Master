@@ -7,9 +7,10 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
-import { chatHref, createChat, listChats } from '@/lib/chat';
+import { chatHref, createChat, deleteChat, listChats } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 
 export default function DiscussionsScreen() {
@@ -52,17 +53,30 @@ export default function DiscussionsScreen() {
         </ThemedText>
       )}
       {chats.data?.map((chat) => (
-        <Link key={chat.id} href={chatHref(chat)} asChild>
-          <Pressable style={({ pressed }) => pressed && styles.pressed}>
-            <ThemedView type="backgroundElement" style={styles.card}>
-              <ThemedText type="smallBold">{chat.title}</ThemedText>
+        <ThemedView key={chat.id} type="backgroundElement" style={styles.card}>
+          <Link href={chatHref(chat)} asChild>
+            <Pressable style={({ pressed }) => [styles.cardText, pressed && styles.pressed]}>
+              <ThemedText type="smallBold" numberOfLines={2}>
+                {chat.title}
+              </ThemedText>
               <ThemedText type="small" themeColor="textSecondary">
                 {chat.projectName ? `${chat.projectName} · ` : ''}
                 {new Date(chat.updated_at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}
               </ThemedText>
-            </ThemedView>
-          </Pressable>
-        </Link>
+            </Pressable>
+          </Link>
+          <ConfirmDelete
+            aria-label={`Supprimer la discussion « ${chat.title} »`}
+            onConfirm={async () => {
+              try {
+                await deleteChat(chat.id);
+                chats.reload();
+              } catch (e) {
+                setError(errorMessage(e));
+              }
+            }}
+          />
+        </ThemedView>
       ))}
     </Screen>
   );
@@ -70,7 +84,15 @@ export default function DiscussionsScreen() {
 
 const styles = StyleSheet.create({
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingLeft: Spacing.three,
+    paddingRight: Spacing.two,
+    borderRadius: Radius.large,
+  },
+  cardText: { flex: 1, gap: Spacing.one, paddingVertical: Spacing.three },
   pressed: { opacity: 0.7 },
   error: { color: Accent.danger },
 });

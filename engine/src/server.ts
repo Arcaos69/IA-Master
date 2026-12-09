@@ -118,7 +118,7 @@ export async function runServer(): Promise<void> {
     .in('status', ['running', 'waiting_code', 'code_sent']);
 
   const redetect = async () => (profiles = await detectProfiles(cfg));
-  const engine = startEngine({ db, engineId, profiles: () => profiles, redetect, runTool: runOfficialTool, log });
+  const engine = startEngine({ db, engineId, profiles: () => profiles, redetect, runTool: runOfficialTool, log, kind: 'server' });
   const commands = startCommands({
     db,
     engineId,

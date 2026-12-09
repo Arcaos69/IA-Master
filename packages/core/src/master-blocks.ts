@@ -1,0 +1,199 @@
+// Actions du Master : des blocs de code balisés dans sa réponse, que le MOTEUR analyse une fois la réponse terminée.
+//
+//   ```chantier   {"titre": "…", "prompt": "…"}              créer et lancer un chantier
+//   ```corriger   {"chantier": "3f9a1c2b", "prompt": "…"}     relancer le chantier avec un prompt de correction
+//   ```fusionner  {"chantier": "3f9a1c2b"}                   fusionner la PR (après vérification côté serveur)
+//   ```fermer     {"chantier": "3f9a1c2b", "raison": "…"}     abandonner un chantier
+//   ```note       {"texte": "…"}                              ajouter une « prochaine étape »
+//   ```question   {"texte": "…"}                              demander une décision à Antoine
+//
+// L'analyse est stricte : un seul objet JSON par bloc, types vérifiés, aucune clé inconnue. Un bloc invalide n'est pas
+// exécuté : l'erreur est renvoyée au Master (et affichée à Antoine), jamais ignorée en silence.
+
+export const BLOCK_KINDS = ['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'question'] as const;
+export type BlockKind = (typeof BLOCK_KINDS)[number];
+
+export type MasterBlock =
+  | { kind: 'chantier'; titre: string; prompt: string }
+  | { kind: 'corriger'; chantier: string; prompt: string }
+  | { kind: 'fusionner'; chantier: string }
+  | { kind: 'fermer'; chantier: string; raison: string }
+  | { kind: 'note'; texte: string }
+  | { kind: 'question'; texte: string };
+
+/** Erreur d'un bloc dont la clôture manque : pendant que le Master écrit, ce n'est pas une faute, juste un bloc pas fini. */
+export const UNCLOSED_BLOCK_ERROR = 'bloc jamais fermé (réponse coupée ?).';
+
+/** Blocs exécutés par réponse : au-delà, les suivants sont refusés (garde-fou). */
+export const MAX_BLOCKS_PER_REPLY = 8;
+export const TITLE_MAX = 120;
+export const PROMPT_MIN = 20;
+export const PROMPT_MAX = 30_000;
+
+export type ParsedBlock =
+  | { ok: true; index: number; lang: BlockKind; block: MasterBlock }
+  | { ok: false; index: number; lang: BlockKind; error: string };
+
+/** Ce que le moteur écrit dans chat_messages.actions pour chaque bloc, dans l'ordre. */
+export type ActionResult = {
+  kind: BlockKind;
+  /** done : fait. queued : mis en file ou en attente de tests. refused : refusé avec une raison. invalid : bloc illisible. error : échec technique. */
+  status: 'done' | 'queued' | 'refused' | 'invalid' | 'error';
+  /** Phrase lisible : ce qui s'est passé, ou pourquoi c'est refusé. */
+  message: string;
+  chantier_id?: string;
+};
+
+export type MasterPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'code'; lang: string; text: string }
+  | { kind: 'action'; parsed: ParsedBlock };
+
+// ---------------------------------------------------------------------------
+// Découpage du message en texte, code et blocs d'action
+// ---------------------------------------------------------------------------
+
+const OPEN = /^(`{3,})[ \t]*([^\s`]*)[^`]*$/;
+
+/**
+ * Parcourt le message ligne à ligne. Une clôture compte au moins autant d'accents graves que l'ouverture : un bloc
+ * ouvert avec quatre accents graves peut donc contenir des blocs de trois (utile dans un prompt). Un bloc jamais fermé
+ * (message coupé) est signalé comme tel.
+ */
+function scan(message: string): { before: string; fence: number; lang: string; body: string; closed: boolean }[] {
+  const lines = message.split('\n');
+  const out: { before: string; fence: number; lang: string; body: string; closed: boolean }[] = [];
+  let pending: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const open = OPEN.exec(lines[i].replace(/\r$/, ''));
+    if (!open) {
+      pending.push(lines[i]);
+      continue;
+    }
+    const fence = open[1].length;
+    const body: string[] = [];
+    let closed = false;
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const close = /^(`{3,})[ \t]*$/.exec(lines[j].replace(/\r$/, ''));
+      if (close && close[1].length >= fence) {
+        closed = true;
+        break;
+      }
+      body.push(lines[j]);
+    }
+    out.push({ before: pending.join('\n'), fence, lang: open[2].toLowerCase(), body: body.join('\n'), closed });
+    pending = [];
+    i = j;
+  }
+  out.push({ before: pending.join('\n'), fence: 0, lang: '', body: '', closed: true });
+  return out;
+}
+
+function isBlockKind(lang: string): lang is BlockKind {
+  return (BLOCK_KINDS as readonly string[]).includes(lang);
+}
+
+// ---------------------------------------------------------------------------
+// Validation stricte
+// ---------------------------------------------------------------------------
+
+type Fields = Record<string, unknown>;
+
+class Invalid extends Error {}
+
+/** Texte attendu : chaîne, rognée, de `min` à `max` caractères. */
+function text(fields: Fields, key: string, min: number, max: number, optional = false): string {
+  const value = fields[key];
+  if (value === undefined && optional) return '';
+  if (typeof value !== 'string') throw new Invalid(`« ${key} » doit être un texte.`);
+  const trimmed = value.trim();
+  if (trimmed.length < min) throw new Invalid(min <= 1 ? `« ${key} » est vide.` : `« ${key} » est trop court (${min} caractères au moins).`);
+  if (trimmed.length > max) throw new Invalid(`« ${key} » est trop long (${max} caractères au plus).`);
+  return trimmed;
+}
+
+function onlyKeys(fields: Fields, allowed: readonly string[]): void {
+  const extra = Object.keys(fields).filter((k) => !allowed.includes(k));
+  if (extra.length) throw new Invalid(`clé inconnue : ${extra.map((k) => `« ${k} »`).join(', ')} (attendu : ${allowed.join(', ')}).`);
+}
+
+function validate(kind: BlockKind, fields: Fields): MasterBlock {
+  switch (kind) {
+    case 'chantier':
+      onlyKeys(fields, ['titre', 'prompt']);
+      return {
+        kind,
+        titre: text(fields, 'titre', 3, TITLE_MAX).replace(/\s+/g, ' '),
+        prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX),
+      };
+    case 'corriger':
+      onlyKeys(fields, ['chantier', 'prompt']);
+      return { kind, chantier: text(fields, 'chantier', 6, 36), prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX) };
+    case 'fusionner':
+      onlyKeys(fields, ['chantier']);
+      return { kind, chantier: text(fields, 'chantier', 6, 36) };
+    case 'fermer':
+      onlyKeys(fields, ['chantier', 'raison']);
+      return { kind, chantier: text(fields, 'chantier', 6, 36), raison: text(fields, 'raison', 0, 500, true) };
+    case 'note':
+      onlyKeys(fields, ['texte']);
+      return { kind, texte: text(fields, 'texte', 1, 2000) };
+    case 'question':
+      onlyKeys(fields, ['texte']);
+      return { kind, texte: text(fields, 'texte', 1, 1000) };
+  }
+}
+
+/** Un bloc : JSON → bloc validé, ou message d'erreur lisible (jamais d'exception). */
+export function parseBlock(lang: BlockKind, body: string): { ok: true; block: MasterBlock } | { ok: false; error: string } {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    return { ok: false, error: 'JSON illisible (un seul objet, guillemets doubles, retours à la ligne écrits \\n).' };
+  }
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) {
+    return { ok: false, error: 'le bloc doit contenir un seul objet JSON.' };
+  }
+  try {
+    return { ok: true, block: validate(lang, json as Fields) };
+  } catch (e) {
+    if (e instanceof Invalid) return { ok: false, error: e.message };
+    throw e;
+  }
+}
+
+/** Le message du Master en texte, blocs de code et blocs d'action (dans l'ordre, pour l'afficher et l'exécuter). */
+export function splitMasterMessage(message: string): MasterPart[] {
+  const parts: MasterPart[] = [];
+  const addText = (t: string) => {
+    const clean = t.replace(/^\n+|\n+$/g, '');
+    if (clean.trim()) parts.push({ kind: 'text', text: clean });
+  };
+  let index = 0;
+  for (const chunk of scan(message)) {
+    addText(chunk.before);
+    if (chunk.fence === 0) continue;
+    if (!isBlockKind(chunk.lang)) {
+      parts.push({ kind: 'code', lang: chunk.lang, text: chunk.body });
+      continue;
+    }
+    const lang = chunk.lang;
+    const i = index++;
+    if (!chunk.closed) {
+      parts.push({ kind: 'action', parsed: { ok: false, index: i, lang, error: UNCLOSED_BLOCK_ERROR } });
+    } else if (i >= MAX_BLOCKS_PER_REPLY) {
+      parts.push({ kind: 'action', parsed: { ok: false, index: i, lang, error: `trop de blocs (${MAX_BLOCKS_PER_REPLY} au plus par réponse).` } });
+    } else {
+      const r = parseBlock(lang, chunk.body);
+      parts.push({ kind: 'action', parsed: r.ok ? { ok: true, index: i, lang, block: r.block } : { ok: false, index: i, lang, error: r.error } });
+    }
+  }
+  return parts;
+}
+
+/** Les blocs d'action de la réponse, dans l'ordre. */
+export function parseMasterBlocks(message: string): ParsedBlock[] {
+  return splitMasterMessage(message).flatMap((p) => (p.kind === 'action' ? [p.parsed] : []));
+}

@@ -13,6 +13,10 @@ import {
   replyMessage,
   resetMessage,
   resolvePrefs,
+  failedMessage,
+  mergedMessage,
+  questionMessage,
+  reportMessage,
   reviewMessage,
   type StateChange,
   testMessage,
@@ -66,7 +70,16 @@ function run(states: Record<string, string>, changes: StateChange[]) {
 }
 
 test('réglages : tout est activé tant qu’on n’a rien changé', () => {
-  assert.deepEqual(resolvePrefs(null), { reply: true, review: true, down: true, limit: true, reset: true });
+  assert.deepEqual(resolvePrefs(null), {
+    reply: true,
+    review: true,
+    report: true,
+    merged: true,
+    failed: true,
+    down: true,
+    limit: true,
+    reset: true,
+  });
   const prefs = resolvePrefs([
     { type: 'review', enabled: false },
     { type: 'inconnu', enabled: false },
@@ -114,6 +127,34 @@ test('partie à relire', () => {
     tag: 'review-t1',
   });
   assert.equal(reviewMessage({ id: 't1', title: 'A' }, null).body, 'Cette partie est prête à être relue.');
+});
+
+test('chantier qui attend Antoine : le motif remplace le texte d’une ancienne partie', () => {
+  const m = reviewMessage({ id: 't1', title: 'Connexion' }, 'Site', 'Fusion automatique coupée : à fusionner par toi.');
+  assert.equal(m.type, 'review');
+  assert.equal(m.title, 'À toi de jouer : Connexion');
+  assert.equal(m.body, 'Fusion automatique coupée : à fusionner par toi.');
+  assert.equal(m.url, '/projets/tache/t1');
+});
+
+test('question du Master, rapport reçu, PR fusionnée et chantier en échec', () => {
+  const q = questionMessage('Un seul écran ou deux ?\n```x```', 'Recettes', 'p1');
+  assert.deepEqual([q.type, q.url, q.tag], ['review', '/projets/p1', 'question-p1']);
+  assert.equal(q.title, 'Le Master a besoin de toi : Recettes');
+  assert.doesNotMatch(q.body, /```/);
+
+  const r = reportMessage({ id: 't1', title: 'Connexion' }, 'Recettes');
+  assert.deepEqual([r.type, r.title, r.url, r.tag], ['report', 'Rapport reçu : Connexion', '/projets/tache/t1', 'report-t1']);
+
+  const merged = mergedMessage({ id: 't1', title: 'Connexion', pr_number: 12 }, 'Recettes');
+  assert.equal(merged.type, 'merged');
+  assert.equal(merged.body, 'La PR n° 12 est fusionnée dans « Recettes ».');
+  assert.equal(mergedMessage({ id: 't1', title: 'A', pr_number: null }, null).body, 'La PR est fusionnée.');
+
+  const failed = failedMessage({ id: 't1', title: 'Connexion' }, 'Claude Code n’a pas fini en 45 minutes.');
+  assert.deepEqual([failed.type, failed.title], ['failed', 'Chantier en échec : Connexion']);
+  assert.match(failed.body, /45 minutes/);
+  assert.equal(failedMessage({ id: 't1', title: 'A' }, '').body, 'Le travail de Claude Code a planté.');
 });
 
 test('notification de test : jamais filtrée par les interrupteurs', () => {

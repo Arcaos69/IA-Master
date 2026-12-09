@@ -1,14 +1,19 @@
-// Notifications web push : réception des événements de la base (réponse terminée, partie à relire,
-// vérification chaque minute) et des demandes de l'app (clé publique, notification de test).
+// Notifications web push : réception des événements de la base (réponse terminée, chantier qui attend Antoine,
+// rapport de chantier, PR fusionnée, question du Master, vérification chaque minute) et des demandes de l'app
+// (clé publique, notification de test).
 // Les décisions (que dire, qui prévenir, sans doublon) sont dans packages/core ; ici, la base et l'envoi.
 //
 // Aucun secret à fournir : la paire de clés VAPID est générée au premier appel et rangée dans push_config
 // (table réservée au service_role) ; le secret qui authentifie la base est généré par la migration.
 import {
   type Database,
+  failedMessage,
+  mergedMessage,
   planAlerts,
   type PushMessage,
+  questionMessage,
   replyMessage,
+  reportMessage,
   resolvePrefs,
   reviewMessage,
   testMessage,
@@ -179,28 +184,123 @@ async function onReply(deps: PushDeps, config: Config, id: string): Promise<Push
     .eq('id', message.chat_id)
     .limit(1);
   fail(chatError);
-  if (!chats[0]) return { status: 200, body: { skipped: 'discussion' } };
-  const result = await deliver(deps, config, message.owner_id, replyMessage(chats[0], message.content));
+  const chat = chats[0];
+  if (!chat) return { status: 200, body: { skipped: 'discussion' } };
+  // La session de travail d'un chantier n'écrit pas à Antoine : son rapport, lui, a sa propre notification.
+  if (chat.kind === 'worker') return { status: 200, body: { skipped: 'session de travail' } };
+  if (chat.kind === 'master' && (await answersAutomaticMessage(db, message.chat_id))) {
+    // Le Master qui relit un rapport tout seul ne dérange pas : fusion, question ou échec ont leurs notifications.
+    return { status: 200, body: { skipped: 'réponse automatique' } };
+  }
+  const result = await deliver(deps, config, message.owner_id, replyMessage(chat, message.content));
   return { status: 200, body: result };
 }
 
-async function onReview(deps: PushDeps, config: Config, id: string): Promise<PushResponse> {
-  const { db } = deps;
-  const { data: tasks, error } = await db
+/** Le dernier message envoyé à cette conversation vient-il du moteur (rapport, information) et non d'Antoine ? */
+async function answersAutomaticMessage(db: Db, chatId: string): Promise<boolean> {
+  const { data, error } = await db
+    .from('chat_messages')
+    .select('kind')
+    .eq('chat_id', chatId)
+    .eq('role', 'user')
+    .order('created_at', { ascending: false })
+    .limit(1);
+  fail(error);
+  const kind = data[0]?.kind;
+  return kind === 'report' || kind === 'event';
+}
+
+async function readTask(db: Db, id: string) {
+  const { data, error } = await db
     .from('tasks')
-    .select('id, owner_id, project_id, title, status')
+    .select('id, owner_id, project_id, title, status, run_state, attention, pr_number')
     .eq('id', id)
     .limit(1);
   fail(error);
-  const task = tasks[0];
-  if (!task || task.status !== 'review') return { status: 200, body: { skipped: 'partie' } };
+  const task = data[0];
+  if (!task) return null;
   const { data: projects, error: projectError } = await db
     .from('projects')
     .select('name')
     .eq('id', task.project_id)
     .limit(1);
   fail(projectError);
-  const result = await deliver(deps, config, task.owner_id, reviewMessage(task, projects[0]?.name ?? null));
+  return { task, projectName: projects[0]?.name ?? null };
+}
+
+/** Un chantier attend Antoine : échec du travail (« failed »), ou autre motif (fusion refusée…) / ancienne partie. */
+async function onReview(deps: PushDeps, config: Config, id: string): Promise<PushResponse> {
+  const found = await readTask(deps.db, id);
+  if (!found || found.task.status !== 'review') return { status: 200, body: { skipped: 'partie' } };
+  const { task, projectName } = found;
+  const message = task.run_state === 'failed'
+    ? failedMessage(task, task.attention)
+    : reviewMessage(task, projectName, task.attention);
+  const result = await deliver(deps, config, task.owner_id, message);
+  return { status: 200, body: result };
+}
+
+async function onMerged(deps: PushDeps, config: Config, id: string): Promise<PushResponse> {
+  const found = await readTask(deps.db, id);
+  if (!found || found.task.run_state !== 'merged') return { status: 200, body: { skipped: 'chantier' } };
+  const result = await deliver(deps, config, found.task.owner_id, mergedMessage(found.task, found.projectName));
+  return { status: 200, body: result };
+}
+
+/** Rapport de chantier arrivé dans la conversation du Master. */
+async function onReport(deps: PushDeps, config: Config, id: string): Promise<PushResponse> {
+  const { db } = deps;
+  const { data, error } = await db
+    .from('chat_messages')
+    .select('id, owner_id, kind, chantier_id')
+    .eq('id', id)
+    .limit(1);
+  fail(error);
+  const message = data[0];
+  if (!message || message.kind !== 'report' || !message.chantier_id) return { status: 200, body: { skipped: 'message' } };
+  const found = await readTask(db, message.chantier_id);
+  if (!found) return { status: 200, body: { skipped: 'chantier' } };
+  const result = await deliver(deps, config, message.owner_id, reportMessage(found.task, found.projectName));
+  return { status: 200, body: result };
+}
+
+/** Le Master a posé une question (bloc « question » exécuté) : Antoine doit répondre. */
+async function onQuestion(deps: PushDeps, config: Config, id: string): Promise<PushResponse> {
+  const { db } = deps;
+  const { data, error } = await db
+    .from('chat_messages')
+    .select('id, owner_id, chat_id, role, status, actions')
+    .eq('id', id)
+    .limit(1);
+  fail(error);
+  const message = data[0];
+  if (!message || message.role !== 'assistant' || message.status !== 'done') {
+    return { status: 200, body: { skipped: 'message' } };
+  }
+  const actions = Array.isArray(message.actions) ? (message.actions as { kind?: unknown; message?: unknown }[]) : [];
+  const question = actions.find((a) => a?.kind === 'question');
+  if (!question) return { status: 200, body: { skipped: 'question' } };
+  const { data: chats, error: chatError } = await db
+    .from('chats')
+    .select('kind, project_id')
+    .eq('id', message.chat_id)
+    .limit(1);
+  fail(chatError);
+  const chat = chats[0];
+  if (!chat || chat.kind !== 'master' || !chat.project_id) return { status: 200, body: { skipped: 'discussion' } };
+  const { data: projects, error: projectError } = await db
+    .from('projects')
+    .select('name')
+    .eq('id', chat.project_id)
+    .limit(1);
+  fail(projectError);
+  const text = typeof question.message === 'string' ? question.message : '';
+  const result = await deliver(
+    deps,
+    config,
+    message.owner_id,
+    questionMessage(text, projects[0]?.name ?? null, chat.project_id),
+  );
   return { status: 200, body: result };
 }
 
@@ -293,6 +393,9 @@ async function handleInternal(deps: PushDeps, secret: string | null, body: unkno
   const event = (body ?? {}) as { type?: unknown; id?: unknown; owner_id?: unknown };
   if (event.type === 'reply' && text(event.id, 64)) return onReply(deps, config, event.id as string);
   if (event.type === 'review' && text(event.id, 64)) return onReview(deps, config, event.id as string);
+  if (event.type === 'report' && text(event.id, 64)) return onReport(deps, config, event.id as string);
+  if (event.type === 'merged' && text(event.id, 64)) return onMerged(deps, config, event.id as string);
+  if (event.type === 'question' && text(event.id, 64)) return onQuestion(deps, config, event.id as string);
   if (event.type === 'tick') return onTick(deps, config, text(event.owner_id, 64));
   return { status: 400, body: { error: 'Événement inconnu.' } };
 }

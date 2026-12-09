@@ -116,3 +116,68 @@ Deno.test('Détection : comptes connectés ou non', async () => {
   assertEquals(ok.ready, true);
   assertEquals(ok.models.map((m) => m.id), ['', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
 });
+
+Deno.test('session de travail d’un chantier : environnement propre, permissions limitées, contexte hors du clone', async () => {
+  const dir = `${home}/chantier-env`;
+  Deno.mkdirSync(`${dir}/code`, { recursive: true });
+  Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude-env.sh`);
+  const secrets: Record<string, string> = {
+    IA_MASTER_TROUSSEAU: 'trousseau-secret-du-serveur',
+    GITHUB_TOKEN: 'gho_jeton_du_serveur_0123456789abcdef',
+    GH_TOKEN: 'gho_autre_jeton_0123456789abcdef',
+    IA_MASTER_SUPABASE_KEY: 'sb_publishable_xxx',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role-secret',
+  };
+  for (const [k, v] of Object.entries(secrets)) Deno.env.set(k, v);
+  try {
+    const events: ToolEvent[] = [];
+    const r = await runOfficialTool({
+      profile: claude,
+      model: 'sonnet',
+      effort: 'medium',
+      prompt: 'Fais le travail',
+      systemContext: 'Contexte du chantier : ne pousse pas.',
+      resume: null,
+      cwd: `${dir}/code`,
+      mode: 'worker',
+      signal: new AbortController().signal,
+      onEvent: (e) => events.push(e),
+    });
+    assertEquals(r, {});
+    assertEquals(events.some((e) => e.kind === 'final'), true);
+
+    const env = Deno.readTextFileSync(`${dir}/env-dump.txt`);
+    for (const [k, v] of Object.entries(secrets)) {
+      assertEquals(env.includes(k + '='), false, `${k} ne doit pas passer`);
+      assertEquals(env.includes(v), false);
+    }
+    assertEquals(env.includes('ANTHROPIC_API_KEY'), false);
+    assertStringIncludes(env, `CLAUDE_CONFIG_DIR=${home}/comptes/claude-2`);
+    assertStringIncludes(env, 'CLAUDE_CODE_EFFORT_LEVEL=medium');
+    assertStringIncludes(env, 'PATH=');
+
+    const args = Deno.readTextFileSync(`${dir}/args-dump.txt`);
+    assertStringIncludes(args, '--permission-mode dontAsk');
+    assertStringIncludes(args, '--model sonnet');
+    assertStringIncludes(args, '--allowedTools Read,Edit,Write');
+    assertStringIncludes(args, 'Bash(git commit:*)');
+    assertStringIncludes(args, '--disallowedTools WebFetch,WebSearch,Bash(git push:*)');
+    assertEquals(args.includes('--tools '), false, 'pas de liste d’outils restreinte (les règles font foi)');
+
+    // Le contexte est donné à Claude Code, mais écrit à côté du clone (jamais dedans : il serait committé), puis supprimé.
+    assertStringIncludes(Deno.readTextFileSync(`${dir}/system-dump.txt`), 'ne pousse pas');
+    assertStringIncludes(Deno.readTextFileSync(`${dir}/ls-dump.txt`), '.ia-master-contexte-');
+    assertEquals([...Deno.readDirSync(`${dir}/code`)].length, 0);
+    assertEquals([...Deno.readDirSync(dir)].filter((f) => f.name.startsWith('.ia-master-contexte')).length, 0);
+  } finally {
+    for (const k of Object.keys(secrets)) Deno.env.delete(k);
+    Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude.sh`);
+  }
+});
+
+Deno.test('discussion : la session reste en lecture seule (outils limités, pas d’écriture)', async () => {
+  const { log } = await run(claude);
+  assertStringIncludes(log, '--tools WebSearch,WebFetch,Read,Glob,Grep');
+  assertEquals(log.includes('Bash('), false);
+  assertEquals(log.includes('Edit'), false);
+});

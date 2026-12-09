@@ -11,6 +11,8 @@ import type {
   WorkChannel,
 } from './domain.ts';
 import type { Attachment } from './attachments.ts';
+import type { RunState } from './chantiers.ts';
+import type { ActionResult } from './master-blocks.ts';
 import type { NotificationType } from './notifications.ts';
 
 type Timestamps = { created_at: string; updated_at: string };
@@ -39,8 +41,14 @@ export type Project = {
   repo_url: string;
   /** Kit Claude Code (répartition Haiku / Sonnet / Opus) à installer dans le dépôt. */
   claude_kit: boolean;
+  /** Le Master peut fusionner lui-même les PR des chantiers (après relecture et tests réussis). Activé par défaut. */
+  auto_merge: boolean;
 } & Timestamps;
 
+/**
+ * Une tâche est un chantier du Master (migration 20261209150000_master_chantiers.sql) : une branche, une session
+ * Claude Code de travail, une PR. `status` suit `run_state` (voir statusFor dans chantiers.ts).
+ */
 export type Task = {
   id: string;
   owner_id: string;
@@ -53,6 +61,25 @@ export type Task = {
   recommended_model_id: string | null;
   chosen_model_id: string | null;
   channel: WorkChannel | null;
+  /** Prompt complet donné à Claude Code au lancement. */
+  prompt: string;
+  run_state: RunState;
+  /** Nombre de passages de Claude Code (1 au lancement, +1 à chaque correction). */
+  attempt: number;
+  /** « ia-master/<id court>-<titre> », ou chaîne vide tant que le chantier n'est pas lancé. */
+  branch: string;
+  pr_number: number | null;
+  pr_url: string;
+  /** Discussion de la session Claude Code de travail (chats.kind = « worker »). */
+  worker_chat_id: string | null;
+  /** Dernier rapport du chantier (le même texte est posté dans la conversation du Master). */
+  last_report: string;
+  /** Pourquoi ce chantier attend Antoine (fusion refusée, échec…), ou chaîne vide. */
+  attention: string;
+  /** Moteur qui exécute le chantier. */
+  engine_id: string | null;
+  /** Entrée dans la file d'attente (le plus ancien démarre en premier). */
+  queued_at: string | null;
 } & Timestamps;
 
 export type Run = {
@@ -117,13 +144,16 @@ export type Chat = {
   model: string | null;
   system_context: string;
   sessions: Record<string, string>;
-  /** free : discussion libre. pilot : conversation de pilotage d'une partie. */
+  /**
+   * free : discussion libre. master : le Master du projet (une par projet). worker : session Claude Code d'un
+   * chantier. pilot : ancienne conversation de pilotage d'une partie (conservée).
+   */
   kind: ChatKind;
   /** Niveau de réflexion demandé à Claude Code, ou null (réglage par défaut de l'outil). */
   effort: ChatEffort | null;
 } & Timestamps;
 
-export const CHAT_KINDS = ['free', 'pilot'] as const;
+export const CHAT_KINDS = ['free', 'pilot', 'master', 'worker'] as const;
 export type ChatKind = (typeof CHAT_KINDS)[number];
 export const CHAT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ChatEffort = (typeof CHAT_EFFORTS)[number];
@@ -158,7 +188,19 @@ export type ChatMessage = {
    * réponse faite avec Claude 2. » quand le moteur a changé de compte. null quand il n'y a rien à dire.
    */
   notice: string | null;
+  /**
+   * text : message normal. report : rapport d'un chantier, posté par le moteur. event : information automatique
+   * (échec, fusion refusée…). Les deux derniers sont écrits comme un message d'Antoine pour que le Master les lise.
+   */
+  kind: MessageKind;
+  /** Chantier concerné par un rapport ou un événement. */
+  chantier_id: string | null;
+  /** Résultat de chaque bloc d'action de la réponse du Master, dans l'ordre (écrit par le moteur). */
+  actions: ActionResult[];
 } & Timestamps;
+
+export const MESSAGE_KINDS = ['text', 'report', 'event'] as const;
+export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 export const QUOTA_STATUSES = ['allowed', 'allowed_warning', 'rejected'] as const;
 /** allowed : sous le seuil ; allowed_warning : proche de la limite ; rejected : limite atteinte. */
@@ -317,7 +359,7 @@ export type Database = {
           Partial<Pick<ProviderAccount, 'monthly_budget_usd'>>
       >;
       projects: TableDef<Project, InsertOf<Project, 'name'>>;
-      tasks: TableDef<Task, InsertOf<Task, 'project_id' | 'title'>>;
+      tasks: TableDef<Task, InsertOf<Task, 'project_id' | 'title'> & { id?: string }>;
       runs: TableDef<Run, InsertOf<Run, 'task_id' | 'model_id' | 'provider' | 'channel'>>;
       notes: TableDef<Note, InsertOf<Note, 'project_id'>>;
       engines: TableDef<Engine, InsertOf<Engine, 'name'>>;
@@ -371,6 +413,14 @@ export type Database = {
       consume_engine_pairing: { Args: { p_code: string }; Returns: string | null };
       /** Annule les scripts de serveur pas encore utilisés ; renvoie leur nombre. */
       revoke_engine_pairings: { Args: Record<never, never>; Returns: number };
+      /**
+       * Moteur : prépare la réponse du Master à un rapport ou un événement qu'il vient de poster. Renvoie l'id de la
+       * réponse en attente, ou null s'il y en a déjà une, ou si le dernier message n'est pas un message à traiter.
+       */
+      request_master_reply: {
+        Args: { p_chat_id: string; p_engine_id: string; p_profile_id: string; p_model: string };
+        Returns: string | null;
+      };
       /** Réservé au service_role (fonction engine-pair). */
       record_engine_report: { Args: { p_code: string; p_report: string }; Returns: boolean };
       /** Abonne cet appareil aux notifications ; renvoie l'id de l'abonnement. */

@@ -71,6 +71,16 @@ export type CiLine = { state: CiState; total: number; pending: number; failed: s
 export const getGithubCi = async (repos: string[]): Promise<Record<string, CiLine>> =>
   (await call<{ ci: Record<string, CiLine> }>({ action: 'ci', repos })).ci;
 
+/** Réponse de la fusion : le serveur relit tout sur GitHub (PR ouverte, sans conflit, tests réussis) avant de fusionner. */
+export type MergeResult = { merged: boolean; code?: string; message: string; retry?: boolean; already?: boolean };
+
+/** Fusionne la PR d'un chantier à la demande d'Antoine (« Fusion automatique » coupée ne le bloque pas). */
+export const mergePullRequest = (taskId: string) => call<MergeResult>({ action: 'merge', task_id: taskId, by: 'user' });
+
+/** Ferme la PR d'un chantier abandonné et supprime sa branche. */
+export const closePullRequest = (taskId: string) =>
+  call<{ closed: boolean; branch_deleted: boolean }>({ action: 'close_pr', task_id: taskId });
+
 /** Ouvre un lien : nouvel onglet sur le web, navigateur intégré sur mobile. */
 export function openUrl(url: string) {
   if (Platform.OS === 'web') Linking.openURL(url);

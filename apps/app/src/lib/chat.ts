@@ -4,7 +4,7 @@ import {
   attachmentPath,
   attachmentProblem,
   type Attachment,
-  buildPilotContext,
+  buildMasterContext,
   buildProjectContext,
   buildTaskPrompt,
   chatPath,
@@ -12,8 +12,9 @@ import {
   type Chat,
   type ChatMessage,
   type Engine,
-  PILOT_EFFORT,
-  PILOT_MODEL,
+  MASTER_EFFORT,
+  MASTER_MODEL,
+  masterTitle,
 } from '@ia-master/core';
 
 import { getProject, getTask, listNotes, listTasks } from '@/lib/data';
@@ -40,14 +41,15 @@ export async function deleteEngine(id: string): Promise<void> {
 
 export type ChatSummary = Chat & { projectName: string | null };
 
-/** Adresse d'une discussion : une conversation de pilotage s'ouvre sur la page de sa partie. */
-export function chatHref(chat: Pick<Chat, 'id' | 'kind' | 'task_id'>): `/${string}` {
+/** Adresse d'une discussion : le Master s'ouvre sur la page de son projet, une session de travail sur son chantier. */
+export function chatHref(chat: Pick<Chat, 'id' | 'kind' | 'task_id' | 'project_id'>): `/${string}` {
   return chatPath(chat);
 }
 
 export async function listChats(filter: { projectId?: string; taskId?: string } = {}): Promise<ChatSummary[]> {
   const db = client();
-  let query = db.from('chats').select('*').order('updated_at', { ascending: false }).limit(100);
+  // Les sessions de travail de Claude Code se lisent dans la page de leur chantier, pas dans la liste des discussions.
+  let query = db.from('chats').select('*').neq('kind', 'worker').order('updated_at', { ascending: false }).limit(100);
   if (filter.projectId) query = query.eq('project_id', filter.projectId);
   if (filter.taskId) query = query.eq('task_id', filter.taskId);
   const [chats, projects] = await Promise.all([query, db.from('projects').select('id, name')]);
@@ -100,19 +102,14 @@ export async function createChat(scope: { projectId?: string; taskId?: string } 
 }
 
 /**
- * Conversation de pilotage d'une partie (une seule par partie) : créée au premier passage,
- * contexte remis à jour à chaque ouverture (il ne sert qu'au début d'une session de l'outil).
+ * Le Master d'un projet (une seule conversation par projet) : créé au premier passage, contexte remis à jour à chaque
+ * ouverture (il ne sert qu'au début d'une session de l'outil). Opus, effort élevé, comme l'ancien pilotage.
  */
-export async function openPilotChat(taskId: string): Promise<Chat> {
+export async function getOrCreateMasterChat(projectId: string): Promise<Chat> {
   const db = client();
-  const task = await getTask(taskId);
-  const [project, tasks, notes] = await Promise.all([
-    getProject(task.project_id),
-    listTasks(task.project_id),
-    listNotes(task.project_id),
-  ]);
-  const systemContext = buildPilotContext({ project, tasks, notes, task });
-  const existing = await db.from('chats').select('*').eq('task_id', taskId).eq('kind', 'pilot').maybeSingle();
+  const [project, tasks, notes] = await Promise.all([getProject(projectId), listTasks(projectId), listNotes(projectId)]);
+  const systemContext = buildMasterContext({ project, tasks, notes });
+  const existing = await db.from('chats').select('*').eq('project_id', projectId).eq('kind', 'master').maybeSingle();
   if (existing.error) throw existing.error;
   if (existing.data) {
     if (existing.data.system_context === systemContext) return existing.data;
@@ -128,20 +125,29 @@ export async function openPilotChat(taskId: string): Promise<Chat> {
   const { data, error } = await db
     .from('chats')
     .insert({
-      project_id: task.project_id,
-      task_id: taskId,
-      kind: 'pilot',
-      effort: PILOT_EFFORT,
-      model: PILOT_MODEL,
-      title: chatTitleFrom(`Pilotage · ${task.title}`),
+      project_id: projectId,
+      kind: 'master',
+      effort: MASTER_EFFORT,
+      model: MASTER_MODEL,
+      title: masterTitle(project),
       system_context: systemContext,
     })
     .select('*')
     .single();
   // Ouverture simultanée sur deux appareils : l'autre a gagné, on relit sa conversation.
-  if (error?.code === '23505') return openPilotChat(taskId);
+  if (error?.code === '23505') return getOrCreateMasterChat(projectId);
   if (error) throw error;
   return data;
+}
+
+/**
+ * Conversation à montrer sur la page d'un chantier : la session Claude Code s'il y en a une, sinon l'ancienne
+ * conversation de pilotage d'une partie (conservée en lecture), sinon rien. Ne crée jamais de conversation.
+ */
+export async function findTaskChat(taskId: string): Promise<Chat | null> {
+  const { data, error } = await client().from('chats').select('*').eq('task_id', taskId).in('kind', ['worker', 'pilot']);
+  if (error) throw error;
+  return data.find((c) => c.kind === 'worker') ?? data.find((c) => c.kind === 'pilot') ?? null;
 }
 
 export async function renameChat(id: string, title: string): Promise<void> {

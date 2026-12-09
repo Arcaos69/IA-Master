@@ -43,7 +43,7 @@ export default function ProjetsScreen() {
         <ThemedView type="backgroundElement" style={styles.empty}>
           <ThemedText type="smallBold">Aucun projet pour l’instant</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Crée un projet, découpe-le en parties : chacune aura sa conversation et avancera de colonne en colonne.
+            Crée un projet : tu ouvres sa conversation avec le Master, qui découpe le travail en chantiers, lance Claude Code, relit et fusionne tout seul.
           </ThemedText>
         </ThemedView>
       )}
@@ -76,11 +76,11 @@ export default function ProjetsScreen() {
                     <StatusBar counts={project.byStatus} color={color} />
                     <ThemedText type="code" themeColor="textSecondary">
                       {project.totalTasks === 0
-                        ? 'Aucune partie'
+                        ? 'Aucun chantier'
                         : [
                             project.byStatus.in_progress && `${project.byStatus.in_progress} en cours`,
-                            project.byStatus.review && `${project.byStatus.review} à relire`,
-                            `${done}/${project.totalTasks} finies`,
+                            project.byStatus.review && `${project.byStatus.review} à toi de jouer`,
+                            `${done}/${project.totalTasks} terminés`,
                           ]
                             .filter(Boolean)
                             .join(' · ')}

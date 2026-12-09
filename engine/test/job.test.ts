@@ -25,6 +25,9 @@ function msg(id: string, role: 'user' | 'assistant', content: string, at: number
     usage: null,
     attachments: [],
     notice: null,
+    kind: 'text',
+    chantier_id: null,
+    actions: [],
     created_at: new Date(1_700_000_000_000 + at * 1000).toISOString(),
     updated_at: '',
     ...extra,
@@ -451,4 +454,95 @@ Deno.test('pilotage : une panne du code du dépôt ne bloque jamais la réponse'
   );
   assertEquals(calls[0].prompt, 'Bonjour');
   assertEquals(updates.at(-1)?.status, 'done');
+});
+
+Deno.test('Master : l’état des chantiers est joint à chaque message, les blocs sont exécutés une fois la réponse enregistrée', async () => {
+  const history = [msg('1', 'user', 'Lance la connexion', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
+  const { job, updates, store } = setup(history, {}, 'high', 'master');
+  const calls: ToolRequest[] = [];
+  const order: string[] = [];
+  const answer = 'Je lance.\n```chantier\n{"titre": "Connexion", "prompt": "Objectif : écran de connexion."}\n```';
+  const watched = { ...store, updateMessage: (id: string, patch: MessagePatch) => (order.push(`maj ${patch.status ?? 'texte'}`), store.updateMessage(id, patch)) };
+  const after: string[] = [];
+  await processJob(
+    job,
+    {
+      store: watched,
+      profiles: () => [claude],
+      runTool: fakeRunner([() => [{ kind: 'final', text: answer }]], calls),
+      workspace: () => '/tmp/x',
+      pilotCode: () => Promise.resolve('[Note] code'),
+      masterNote: () => Promise.resolve('[État] aucun chantier'),
+      afterReply: (_chat, replied, text) => {
+        order.push('actions');
+        after.push(replied.id, text);
+        return Promise.resolve();
+      },
+    },
+    new AbortController().signal,
+  );
+  assertEquals(calls[0].prompt, 'Lance la connexion\n\n[Note] code\n\n[État] aucun chantier');
+  assertEquals(calls[0].mode, 'chat');
+  assertEquals(updates.at(-1)?.status, 'done');
+  assertEquals(order.at(-2), 'maj done');
+  assertEquals(order.at(-1), 'actions', 'les blocs sont exécutés APRÈS l’enregistrement de la réponse');
+  assertEquals(after, [job.id, answer]);
+});
+
+Deno.test('Master : une erreur dans l’exécution des blocs ou dans l’état ne gâche pas la réponse ; pas d’exécution si la réponse a échoué', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
+  const { job, updates, store } = setup(history, {}, 'high', 'master');
+  const calls: ToolRequest[] = [];
+  await processJob(
+    job,
+    {
+      store,
+      profiles: () => [claude],
+      runTool: fakeRunner([() => [{ kind: 'final', text: 'Voilà' }]], calls),
+      workspace: () => '/tmp/x',
+      masterNote: () => Promise.reject(new Error('base indisponible')),
+      afterReply: () => Promise.reject(new Error('boum')),
+    },
+    new AbortController().signal,
+  );
+  assertEquals(calls[0].prompt, 'Bonjour');
+  assertEquals(updates.at(-1)?.status, 'done');
+
+  let ran = 0;
+  const failing = setup(history, {}, 'high', 'master');
+  await processJob(
+    failing.job,
+    {
+      store: failing.store,
+      profiles: () => [claude],
+      runTool: fakeRunner([() => [{ kind: 'final', text: '', error: 'boum' }]], []),
+      workspace: () => '/tmp/x',
+      afterReply: () => ((ran += 1), Promise.resolve()),
+    },
+    new AbortController().signal,
+  );
+  assertEquals(failing.updates.at(-1)?.status, 'error');
+  assertEquals(ran, 0, 'aucune action exécutée pour une réponse en erreur');
+});
+
+Deno.test('session de travail d’un chantier : mode « worker », pas d’état du Master, pas d’exécution de blocs', async () => {
+  const history = [msg('1', 'user', 'Objectif : …', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
+  const { job, store } = setup(history, {}, 'medium', 'worker');
+  const calls: ToolRequest[] = [];
+  let acted = 0;
+  await processJob(
+    job,
+    {
+      store,
+      profiles: () => [claude],
+      runTool: fakeRunner([() => [{ kind: 'final', text: '```chantier\n{}\n```' }]], calls),
+      workspace: () => '/tmp/x/code',
+      masterNote: () => Promise.resolve('[État]'),
+      afterReply: () => ((acted += 1), Promise.resolve()),
+    },
+    new AbortController().signal,
+  );
+  assertEquals(calls[0].mode, 'worker');
+  assertEquals(calls[0].prompt, 'Objectif : …');
+  assertEquals(acted, 0);
 });

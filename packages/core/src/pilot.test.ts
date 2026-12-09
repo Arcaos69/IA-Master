@@ -2,33 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Project, Task } from './database.ts';
+import { fixtureProject, fixtureTask } from './fixtures.ts';
 import { buildPilotContext, PROMPT_FENCE, splitCodeBlocks } from './pilot.ts';
 
-const base = { owner_id: 'u', created_at: '2026-12-09T10:00:00Z', updated_at: '2026-12-09T10:00:00Z' };
-const project: Project = {
-  ...base,
-  id: 'p1',
-  name: 'Appli de recettes',
-  goal: 'Gérer mes recettes',
-  context_summary: 'PWA Expo',
-  status: 'active',
-  color: 'ocre',
-  repo_url: 'https://github.com/antoine/recettes',
-  claude_kit: true,
-};
-const task: Task = {
-  ...base,
-  id: 't1',
-  project_id: 'p1',
-  title: 'Écran de connexion',
-  description: '',
-  kind: 'code',
-  status: 'in_progress',
-  position: 0,
-  recommended_model_id: null,
-  chosen_model_id: null,
-  channel: null,
-};
+const project: Project = fixtureProject();
+const task: Task = fixtureTask({ status: 'in_progress' });
 
 test('le contexte de pilotage donne le rôle, le format des prompts, le dépôt et la partie', () => {
   const text = buildPilotContext({ project, tasks: [task], task });

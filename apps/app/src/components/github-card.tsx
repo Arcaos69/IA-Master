@@ -112,13 +112,14 @@ export function GithubCard() {
           </View>
           {connected.expired ? (
             <ThemedText type="small">
-              La connexion à GitHub a expiré : reconnecte GitHub pour revoir tes projets et laisser le pilote lire ton
+              La connexion à GitHub a expiré : reconnecte GitHub pour revoir tes projets et laisser le Master lire ton
               code.
             </ThemedText>
           ) : (
             <ThemedText type="small" themeColor="textSecondary">
-              Tes projets peuvent afficher leurs commits, leurs PR et l’état des tests, et le pilote peut lire le code.
-              IA Master lit seulement : il ne modifie jamais ton code.
+              Tes projets peuvent afficher leurs commits, leurs PR et l’état des tests, et le Master peut lire le code.
+              Pour un chantier, IA Master pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne
+              touche jamais à tes autres branches.
             </ThemedText>
           )}
           {!connected.expired && !connected.has_repo_scope && (
@@ -138,9 +139,9 @@ export function GithubCard() {
       ) : (
         <>
           <ThemedText type="small" themeColor="textSecondary">
-            Relie ton GitHub pour voir l’avancement de chaque projet (commits, PR, tests) et laisser le pilote lire
-            ton code, même privé. Aucun mot de passe : GitHub te donne un code à taper. IA Master lit seulement, il ne
-            modifie jamais ton code.
+            Relie ton GitHub pour voir l’avancement de chaque projet (commits, PR, tests) et laisser le Master lire
+            ton code, même privé. Aucun mot de passe : GitHub te donne un code à taper. Pour un chantier, IA Master
+            pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne touche jamais à tes autres branches.
           </ThemedText>
           {status.loading && !status.error && (
             <ThemedText type="small" themeColor="textSecondary">
