@@ -1,0 +1,92 @@
+import { bestClaudeAccount, shortProfileLabel } from '@ia-master/core';
+import { Stack } from 'expo-router';
+import { StyleSheet, View } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
+
+import { QuotaGauge } from '@/components/quota-gauge';
+import { Screen } from '@/components/screen';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { Accent, Radius, Spacing } from '@/constants/theme';
+import { useEngines } from '@/hooks/use-engines';
+import { useQuotas } from '@/hooks/use-quotas';
+import { useTheme } from '@/hooks/use-theme';
+
+/** Ce qu'il reste sur chaque compte, d'après les outils officiels uniquement. */
+export default function QuotasScreen() {
+  const theme = useTheme();
+  const { targets } = useEngines();
+  const { readings, loading, error, now } = useQuotas();
+
+  // Un compte par profil connu (moteur) ou mesuré, Claude d'abord.
+  const ids = Array.from(new Set([...targets.map((t) => t.profile.id), ...readings.map((r) => r.profile_id)])).sort(
+    (a, b) => Number(a === 'antigravity') - Number(b === 'antigravity') || a.localeCompare(b),
+  );
+  const label = (id: string) =>
+    shortProfileLabel(targets.find((t) => t.profile.id === id)?.profile.label ?? (id === 'antigravity' ? 'Gemini' : id));
+  const claudeIds = ids.filter((id) => id !== 'antigravity');
+  const best = bestClaudeAccount(readings, claudeIds, now);
+
+  return (
+    <Screen title="Quotas">
+      <Stack.Screen options={{ title: 'Quotas' }} />
+      <ThemedText type="small" themeColor="textSecondary">
+        Chiffres lus dans Claude Code et Antigravity eux-mêmes, après chaque réponse, au hello de 6 h et toutes les 15
+        min pour Gemini. Quand un outil ne donne pas de pourcentage, seul l’état s’affiche.
+      </ThemedText>
+
+      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+
+      {best && (
+        <View style={[styles.best, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
+          <ThemedText type="label" style={{ color: theme.accentText }}>
+            À utiliser maintenant
+          </ThemedText>
+          <ThemedText type="heading">{label(best)}</ThemedText>
+        </View>
+      )}
+
+      {!loading && ids.length === 0 && (
+        <ThemedText themeColor="textSecondary">Aucun compte connecté pour l’instant. Va dans Réglages.</ThemedText>
+      )}
+
+      {ids.map((id, i) => {
+        const own = readings.filter((r) => r.profile_id === id);
+        return (
+          <Animated.View key={id} entering={FadeInDown.delay(70 * i).duration(300)}>
+            <ThemedView type="backgroundElement" style={styles.card}>
+              <View style={styles.cardHead}>
+                <ThemedText type="heading" style={styles.flex}>
+                  {label(id)}
+                </ThemedText>
+                {id === 'antigravity' && (
+                  <ThemedText type="label" themeColor="textSecondary">
+                    secours manuel
+                  </ThemedText>
+                )}
+              </View>
+              {own.length === 0 ? (
+                <ThemedText type="small" themeColor="textSecondary">
+                  Pas encore de mesure.{' '}
+                  {id === 'antigravity'
+                    ? 'La première arrive dans les 15 minutes après la mise à jour du serveur.'
+                    : 'La première arrive après ta prochaine réponse avec ce compte, ou au hello de 6 h en semaine.'}
+                </ThemedText>
+              ) : (
+                own.map((r) => <QuotaGauge key={r.id} reading={r} now={now} />)
+              )}
+            </ThemedView>
+          </Animated.View>
+        );
+      })}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  best: { borderLeftWidth: 4, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.one },
+  card: { borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.three },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  flex: { flex: 1 },
+  error: { color: Accent.danger },
+});

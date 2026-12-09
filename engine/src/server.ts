@@ -7,8 +7,10 @@ import { type EngineConfig, loadConfig, saveConfig } from './config.ts';
 import { say, time } from './console.ts';
 import { defaultLoginSpec, defaultLogout, startCommands } from './commands.ts';
 import { detectProfiles } from './detect.ts';
-import { registerEngine, startEngine } from './engine.ts';
+import { registerEngine, startEngine, supabaseStore } from './engine.ts';
+import { fileHelloState, startHello } from './hello.ts';
 import { resolveCommand, runTool } from './process.ts';
+import { startGeminiUsage } from './quotas.ts';
 import { runOfficialTool } from './runners.ts';
 import { createDb, type Db, supabaseSettings } from './supabase.ts';
 
@@ -133,12 +135,20 @@ export async function runServer(): Promise<void> {
       log,
     },
   });
+
+  // Quotas : mesures de Gemini toutes les 15 min ; « hello » de 06:00 (lun.-ven., Paris) pour démarrer les fenêtres de 5 h.
+  const quotaStore = supabaseStore(db, engineId);
+  const saveQuota = quotaStore.saveQuota.bind(quotaStore);
+  const gemini = startGeminiUsage({ profiles: () => profiles, save: saveQuota, log });
+  const hello = startHello({ profiles: () => profiles, runTool: runOfficialTool, saveQuota, log }, fileHelloState());
   log('✓ Serveur en ligne.');
 
   let stopping = false;
   const stop = async (code = 0) => {
     if (stopping) return;
     stopping = true;
+    gemini.stop();
+    hello.stop();
     await commands.stop().catch(() => {});
     await engine.stop().catch(() => {});
     Deno.exit(code);

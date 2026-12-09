@@ -152,7 +152,42 @@ export type ChatMessage = {
   usage: ChatUsage | null;
   /** Fichiers joints par Antoine (messages « user » seulement). */
   attachments: Attachment[];
+  /**
+   * Information sur la réponse, affichée sous la bulle : par exemple « Limite atteinte sur Claude 1 :
+   * réponse faite avec Claude 2. » quand le moteur a changé de compte. null quand il n'y a rien à dire.
+   */
+  notice: string | null;
 } & Timestamps;
+
+export const QUOTA_STATUSES = ['allowed', 'allowed_warning', 'rejected'] as const;
+/** allowed : sous le seuil ; allowed_warning : proche de la limite ; rejected : limite atteinte. */
+export type QuotaStatus = (typeof QUOTA_STATUSES)[number];
+
+/**
+ * Dernière mesure d'une limite d'abonnement (fenêtre de 5 h, de 7 jours…), relevée par le moteur
+ * dans la sortie de l'outil officiel. Une ligne par compte et par fenêtre : jamais de chiffre inventé,
+ * used_pct reste null quand l'outil ne le dit pas. Migration 20261209120000_quotas.sql.
+ */
+export type QuotaReading = {
+  id: string;
+  owner_id: string;
+  engine_id: string;
+  /** Compte concerné (« claude-1 », « claude-2 », « antigravity »). */
+  profile_id: string;
+  tool: EngineTool;
+  /** Clé de la fenêtre : « five_hour », « seven_day »… ou « gemini:<groupe>:5h ». */
+  window: string;
+  /** Libellé lisible pour l'écran : « 5 heures », « 7 jours », « Gemini Pro · semaine ». */
+  label: string;
+  status: QuotaStatus | null;
+  /** Part de la limite déjà utilisée, de 0 à 100, ou null si inconnue. */
+  used_pct: number | null;
+  /** Remise à zéro de la fenêtre, ou null si inconnue. */
+  resets_at: string | null;
+  /** Origine de la mesure : « officiel » = lue dans la sortie de l'outil officiel. */
+  source: string;
+  measured_at: string;
+};
 
 export const ENGINE_COMMAND_STATUSES = [
   'pending',
@@ -220,6 +255,10 @@ export type Database = {
       engines: TableDef<Engine, InsertOf<Engine, 'name'>>;
       chats: TableDef<Chat, Partial<Omit<Chat, Generated>>>;
       chat_messages: TableDef<ChatMessage, InsertOf<ChatMessage, 'chat_id' | 'role'>>;
+      quota_readings: TableDef<
+        QuotaReading,
+        InsertOf<QuotaReading, 'engine_id' | 'profile_id' | 'tool' | 'window' | 'label'>
+      >;
       engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
       engine_pairings: TableDef<EnginePairing, Record<never, never>>;
     };

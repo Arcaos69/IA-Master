@@ -38,4 +38,5 @@ trap 'exit 130' INT
 sleep "${FAKE_SLEEP:-0}" & wait $!
 echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"jour !"}},"parent_tool_use_id":null}'
 echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"(sous-agent)"}},"parent_tool_use_id":"toolu_1"}'
+echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796814000,"rateLimitType":"five_hour","utilization":0.3},"uuid":"u1","session_id":"sess-123"}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Bonjour !","session_id":"sess-123","total_cost_usd":0.012,"duration_ms":900,"usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":3}}'

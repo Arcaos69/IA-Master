@@ -1,7 +1,9 @@
 // Produire une réponse : préparer le message, lancer l'outil officiel, écrire la réponse au fil de l'eau.
-import { attachmentsInstruction, type ChatMessage, type EngineProfile, safeFileName } from '@ia-master/core';
+import { attachmentsInstruction, type ChatMessage, type EngineProfile, safeFileName, shortProfileLabel } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
+import { type QuotaWrite, quotaFromLimit } from './quotas.ts';
+import { isClaudeLimitError } from './tools/claude.ts';
 
 export type MessagePatch = Partial<Omit<ChatMessage, 'id' | 'owner_id' | 'created_at' | 'updated_at'>>;
 
@@ -20,6 +22,8 @@ export interface JobStore {
   loadHistory(chatId: string): Promise<ChatMessage[]>;
   updateMessage(id: string, patch: MessagePatch): Promise<void>;
   saveSession(chatId: string, profileId: string, session: string): Promise<void>;
+  /** Enregistre la dernière mesure d'une limite d'abonnement (une ligne par compte et par fenêtre). */
+  saveQuota(quota: QuotaWrite): Promise<void>;
   /** Contenu d'une pièce jointe rangée dans l'espace privé. */
   downloadAttachment(path: string): Promise<Uint8Array>;
 }
@@ -81,6 +85,16 @@ export function buildPrompt(history: ChatMessage[], hasSession: boolean): string
   return `Voici le début de notre discussion, pour contexte :\n\n${transcript}---\nNouveau message d’Antoine :\n${message}`;
 }
 
+/** Autre compte Claude prêt pour reprendre la demande quand la limite du compte choisi est atteinte (jamais Gemini). */
+export function pickFallbackProfile(profiles: EngineProfile[], current: EngineProfile): EngineProfile | null {
+  if (current.tool !== 'claude') return null;
+  return profiles.find((p) => p.tool === 'claude' && p.ready && p.id !== current.id) ?? null;
+}
+
+export function failoverNotice(from: EngineProfile, to: EngineProfile): string {
+  return `Limite atteinte sur ${shortProfileLabel(from.label)} : réponse faite avec ${shortProfileLabel(to.label)}.`;
+}
+
 export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortSignal): Promise<void> {
   const { store } = deps;
   const now = deps.now ?? (() => Date.now());
@@ -97,7 +111,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
 
   const chat = await store.loadChat(job.chat_id);
   const history = (await store.loadHistory(job.chat_id)).filter((m) => m.id !== job.id && m.created_at <= job.created_at);
-  let session: string | null = chat.sessions[profile.id] ?? null;
+  const session: string | null = chat.sessions[profile.id] ?? null;
   const cwd = deps.workspace(chat);
 
   // Pièces jointes du dernier message : déposées dans le dossier de travail pour que l'IA les ouvre.
@@ -132,6 +146,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   let finalText: string | null = null;
   let finalError: string | undefined;
   let usage: Usage | undefined;
+  /** Une limite d'abonnement « rejected » a été signalée par l'outil pendant la tentative en cours. */
+  let limitRejected = false;
   let lastFlush = 0;
   let flushed = '';
   let flushing: Promise<void> = Promise.resolve();
@@ -146,12 +162,15 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     flushing = flushing.then(() => store.updateMessage(job.id, { content: snapshot })).catch(() => {});
   };
 
-  const attempt = async (resume: string | null) => {
+  const attempt = async (who: EngineProfile, resume: string | null) => {
     content = '';
     finalText = null;
     finalError = undefined;
+    usage = undefined;
+    limitRejected = false;
+    let current = resume;
     const r = await deps.runTool({
-      profile,
+      profile: who,
       model: job.model,
       effort: chat.effort ?? null,
       prompt: [buildPrompt(history, Boolean(resume)), instruction].filter(Boolean).join('\n\n'),
@@ -161,13 +180,18 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       signal,
       onEvent: (e) => {
         if (e.kind === 'session') {
-          if (e.id !== session) {
-            session = e.id;
-            store.saveSession(chat.id, profile.id, e.id).catch(() => {});
+          if (e.id !== current) {
+            current = e.id;
+            store.saveSession(chat.id, who.id, e.id).catch(() => {});
           }
         } else if (e.kind === 'delta') {
           content += e.text;
           flush();
+        } else if (e.kind === 'limit') {
+          const quota = quotaFromLimit(who, e);
+          if (quota) store.saveQuota(quota).catch(() => {});
+          // Le crédit supplémentaire (« overage ») refusé ne bloque pas l'abonnement lui-même.
+          if (e.status === 'rejected' && e.window !== 'overage') limitRejected = true;
         } else {
           finalText = e.text;
           finalError = e.error;
@@ -178,12 +202,48 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     if (!finalError && finalText === null && r.error) finalError = r.error;
   };
 
+  /**
+   * La limite du compte Claude est atteinte : même demande, une seule fois, sur un autre compte Claude prêt.
+   * Sans session (l'historique part en transcript) mais avec le même modèle et le même effort.
+   * Renvoie le compte qui a répondu, ou null (pas d'autre compte, ou il a échoué aussi) : l'erreur d'origine est alors gardée.
+   */
+  const failover = async (): Promise<{ profile: EngineProfile; notice: string } | null> => {
+    const other = pickFallbackProfile(deps.profiles(), profile);
+    if (!other) return null;
+    const first = { content, error: finalError, usage };
+    const notice = failoverNotice(profile, other);
+    await flushing;
+    try {
+      await store.updateMessage(job.id, { profile_id: other.id, notice, content: '', error: null });
+    } catch {
+      return null;
+    }
+    try {
+      await attempt(other, null);
+    } catch (e) {
+      finalError = e instanceof Error ? e.message : String(e);
+    }
+    if (signal.aborted) return { profile: other, notice };
+    if (!finalError) return { profile: other, notice };
+    // L'autre compte n'a pas répondu non plus : retour à l'état d'origine.
+    await flushing;
+    content = first.content;
+    finalText = null;
+    finalError = first.error;
+    usage = first.usage;
+    await store.updateMessage(job.id, { profile_id: profile.id, notice: null, content: first.content }).catch(() => {});
+    return null;
+  };
+
+  let answeredBy: { profile: EngineProfile; notice: string } | null = null;
   try {
-    await attempt(session);
+    await attempt(profile, session);
     // Conversation inconnue de l'outil (autre PC, données effacées) : on repart avec l'historique.
     if (finalError === 'SESSION_INTROUVABLE' && !signal.aborted) {
-      session = null;
-      await attempt(null);
+      await attempt(profile, null);
+    }
+    if (finalError && !signal.aborted && (limitRejected || isClaudeLimitError(finalError))) {
+      answeredBy = await failover();
     }
   } catch (e) {
     finalError = e instanceof Error ? e.message : String(e);
@@ -209,5 +269,6 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     content: text || '(réponse vide)',
     error: null,
     usage: usage ?? null,
+    ...(answeredBy ? { profile_id: answeredBy.profile.id, notice: answeredBy.notice } : {}),
   });
 }

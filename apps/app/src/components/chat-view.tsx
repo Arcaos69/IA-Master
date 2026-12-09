@@ -397,6 +397,11 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
             {note}
           </ThemedText>
         )}
+        {message.notice && (
+          <ThemedText type="small" themeColor="textSecondary">
+            ↪ {message.notice}
+          </ThemedText>
+        )}
         {status === 'error' && <ThemedText style={styles.error}>{message.error ?? 'La réponse a échoué.'}</ThemedText>}
       </ThemedView>
     </View>

@@ -115,6 +115,14 @@ Deno.test({
       assert(live.some((x) => x.startsWith('done:')), 'l’app reçoit la fin de la réponse en direct');
       const sessions = (await app.from('chats').select('sessions').eq('id', chatId).single()).data!.sessions;
       assertEquals(sessions['claude-1'], 'sess-123');
+      // La limite lue dans la sortie de Claude Code est enregistrée (une ligne par compte et par fenêtre).
+      let quota: { window: string; label: string; used_pct: number | null; resets_at: string | null; status: string | null }[] = [];
+      for (let i = 0; i < 50 && quota.length === 0; i++) {
+        quota = (await app.from('quota_readings').select('*').eq('profile_id', 'claude-1')).data ?? [];
+        if (quota.length === 0) await new Promise((r) => setTimeout(r, 100));
+      }
+      assertEquals(quota.map((q) => [q.window, q.label, Number(q.used_pct), q.status]), [['five_hour', '5 heures', 30, 'allowed']]);
+      assertEquals(Date.parse(quota[0].resets_at ?? ''), 1796814000 * 1000);
       let fake = Deno.readTextFileSync(log);
       assertStringIncludes(fake, 'PROMPT:Bonjour');
       assertStringIncludes(fake, 'Projet : Site vitrine');
