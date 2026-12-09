@@ -19,6 +19,7 @@ function msg(id: string, role: 'user' | 'assistant', content: string, at: number
     model: null,
     error: null,
     usage: null,
+    attachments: [],
     created_at: new Date(1_700_000_000_000 + at * 1000).toISOString(),
     updated_at: '',
     ...extra,
@@ -35,6 +36,8 @@ function setup(history: ChatMessage[], sessions: Record<string, string> = {}) {
     loadHistory: () => Promise.resolve(history),
     updateMessage: (_id, patch) => (updates.push(patch), Promise.resolve()),
     saveSession: (_c, p, s) => ((saved[p] = s), Promise.resolve()),
+    downloadAttachment: (path) =>
+      path.includes('absent') ? Promise.reject(new Error('Object not found')) : Promise.resolve(new TextEncoder().encode(`contenu de ${path}`)),
   };
   return { job, updates, saved, store };
 }
@@ -136,4 +139,53 @@ Deno.test('arrêt demandé : réponse marquée arrêtée avec le texte déjà re
   }], []);
   await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x' }, ctrl.signal);
   assertEquals(updates.at(-1), { status: 'cancelled', content: 'Début' });
+});
+
+Deno.test('pièces jointes : déposées dans le dossier de travail et signalées à l’IA', async () => {
+  const photo = { path: 'u/c/1-photo.jpg', name: 'Ma photo.jpg', type: 'image/jpeg', size: 10 };
+  const history = [
+    msg('a1', 'user', 'Voici un devis', 1, { attachments: [{ path: 'u/c/0-devis.pdf', name: 'devis.pdf', type: 'application/pdf', size: 5 }] }),
+    msg('a2', 'assistant', 'Bien reçu', 2),
+    msg('a3abcdef99', 'user', '', 3, { attachments: [photo] }),
+    msg('a4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1' }),
+  ];
+  const { job, updates, store } = setup(history);
+  const written: Record<string, string> = {};
+  const calls: ToolRequest[] = [];
+  const runTool = fakeRunner([() => [{ kind: 'final', text: 'Jolie photo' }]], calls);
+  await processJob(
+    job,
+    {
+      store,
+      profiles: () => [claude],
+      runTool,
+      workspace: () => '/ws',
+      writeFile: (p, d) => ((written[p] = new TextDecoder().decode(d)), Promise.resolve()),
+      flushEveryMs: 0,
+    },
+    new AbortController().signal,
+  );
+  assertEquals(written, { '/ws/fichiers-joints/a3abcdef-1-Ma-photo.jpg': 'contenu de u/c/1-photo.jpg' });
+  assertStringIncludes(calls[0].prompt, 'Antoine : Voici un devis [fichiers joints : devis.pdf]');
+  assertStringIncludes(calls[0].prompt, 'fichiers-joints/a3abcdef-1-Ma-photo.jpg (image, nom d\'origine : Ma photo.jpg)');
+  assertStringIncludes(calls[0].prompt, 'outil de lecture');
+  assertEquals(calls[0].cwd, '/ws');
+  assertEquals(updates.at(-1)?.status, 'done');
+});
+
+Deno.test('pièces jointes : fichier introuvable, erreur claire sans lancer l’IA', async () => {
+  const history = [
+    msg('b1', 'user', 'Regarde', 1, { attachments: [{ path: 'u/c/absent.png', name: 'absent.png', type: 'image/png', size: 1 }] }),
+    msg('b2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' }),
+  ];
+  const { job, updates, store } = setup(history);
+  const calls: ToolRequest[] = [];
+  await processJob(
+    job,
+    { store, profiles: () => [claude], runTool: fakeRunner([], calls), workspace: () => '/ws', writeFile: () => Promise.resolve() },
+    new AbortController().signal,
+  );
+  assertEquals(calls.length, 0);
+  assertEquals(updates.at(-1)?.status, 'error');
+  assertStringIncludes(updates.at(-1)?.error ?? '', 'absent.png');
 });

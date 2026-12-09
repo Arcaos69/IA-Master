@@ -1,15 +1,25 @@
 import {
+  ACCEPTED_FILE_TYPES,
+  attachmentKind,
   defaultChoice,
   findModel,
+  formatSize,
+  MAX_ATTACHMENTS,
+  type Attachment,
   type Chat,
   type ChatMessage,
   type ChatTarget,
 } from '@ia-master/core';
+import * as DocumentPicker from 'expo-document-picker';
 import { Link } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -25,7 +35,7 @@ import { Chip } from '@/components/ui/chip';
 import { Accent, BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useTheme } from '@/hooks/use-theme';
-import { getChat, listMessages, sendMessage, stopReply, watchChat } from '@/lib/chat';
+import { attachmentUrl, getChat, listMessages, sendMessage, stopReply, uploadAttachment, watchChat } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 
 const isWeb = Platform.OS === 'web';
@@ -47,6 +57,8 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(0);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const reload = useCallback(async () => {
@@ -102,9 +114,44 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
     [engines],
   );
 
+  async function pickFiles() {
+    if (!chat) return;
+    setError(null);
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: isWeb ? ACCEPTED_FILE_TYPES : ['image/*', 'application/pdf', 'text/*'],
+        multiple: true,
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled) return;
+      const room = MAX_ATTACHMENTS - files.length;
+      if (res.assets.length > room) setError(`10 fichiers au plus par message : les ${res.assets.length - room} derniers sont ignorés.`);
+      const chosen = res.assets.slice(0, Math.max(0, room));
+      setUploading((n) => n + chosen.length);
+      for (const a of chosen) {
+        try {
+          const att = await uploadAttachment(chat.id, {
+            name: a.name,
+            type: a.mimeType ?? '',
+            size: a.size ?? a.file?.size ?? 0,
+            uri: a.uri,
+            file: a.file,
+          });
+          setFiles((list) => [...list, att]);
+        } catch (e) {
+          setError(errorMessage(e));
+        } finally {
+          setUploading((n) => n - 1);
+        }
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
   async function send() {
     const content = text.trim();
-    if (!content || !chat || !target || !choice) return;
+    if ((!content && files.length === 0) || uploading > 0 || !chat || !target || !choice) return;
     setSending(true);
     setError(null);
     try {
@@ -115,8 +162,10 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
         profileId: target.profile.id,
         model: choice.model,
         isFirst: messages.length === 0,
+        attachments: files,
       });
       setText('');
+      setFiles([]);
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -217,7 +266,31 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
               </ThemedText>
             </View>
           )}
+          {(files.length > 0 || uploading > 0) && (
+            <View style={styles.row}>
+              {files.map((f) => (
+                <Chip
+                  key={f.path}
+                  label={`${attachmentKind(f.name, f.type) === 'image' ? '🖼️' : '📄'} ${f.name} ✕`}
+                  aria-label={`Retirer ${f.name}`}
+                  onPress={() => setFiles((list) => list.filter((x) => x.path !== f.path))}
+                />
+              ))}
+              {uploading > 0 && (
+                <ThemedText type="small" themeColor="textSecondary">
+                  Envoi de {uploading > 1 ? `${uploading} fichiers` : 'ton fichier'}…
+                </ThemedText>
+              )}
+            </View>
+          )}
           <View style={styles.inputRow}>
+            <Button
+              variant="secondary"
+              label="📎"
+              aria-label="Joindre une photo ou un fichier"
+              onPress={pickFiles}
+              disabled={!chat || files.length >= MAX_ATTACHMENTS}
+            />
             <TextInput
               aria-label="Ton message"
               value={text}
@@ -234,7 +307,12 @@ export function ChatView({ chatId, recommendedModelId }: { chatId: string; recom
             {active ? (
               <Button variant="secondary" label="Arrêter" onPress={stop} />
             ) : (
-              <Button label="Envoyer" onPress={send} loading={sending} disabled={!text.trim() || !target} />
+              <Button
+                label="Envoyer"
+                onPress={send}
+                loading={sending}
+                disabled={(!text.trim() && files.length === 0) || uploading > 0 || !target}
+              />
             )}
           </View>
         </View>
@@ -264,6 +342,13 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
             {message.model ? ` · ${message.model}` : ''}
           </ThemedText>
         )}
+        {message.attachments?.length ? (
+          <View style={styles.row}>
+            {message.attachments.map((a) => (
+              <AttachmentView key={a.path} attachment={a} mine={mine} />
+            ))}
+          </View>
+        ) : null}
         {message.content ? (
           <ThemedText selectable style={mine ? styles.mineText : undefined}>
             {message.content}
@@ -278,6 +363,43 @@ function Bubble({ message, label, engineOnline }: { message: ChatMessage; label:
         {status === 'error' && <ThemedText style={styles.error}>{message.error ?? 'La réponse a échoué.'}</ThemedText>}
       </ThemedView>
     </View>
+  );
+}
+
+function openUrl(url: string) {
+  if (isWeb) Linking.openURL(url);
+  else WebBrowser.openBrowserAsync(url);
+}
+
+/** Pièce jointe dans la discussion : vignette pour une image, nom et taille sinon. Toucher l'ouvre. */
+function AttachmentView({ attachment, mine }: { attachment: Attachment; mine: boolean }) {
+  const isImage = attachmentKind(attachment.name, attachment.type) === 'image';
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isImage) return;
+    let live = true;
+    attachmentUrl(attachment.path)
+      .then((u) => live && setUrl(u))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [attachment.path, isImage]);
+
+  const open = () =>
+    attachmentUrl(attachment.path)
+      .then(openUrl)
+      .catch(() => {});
+  return (
+    <Pressable onPress={open} aria-label={`Ouvrir ${attachment.name}`} accessibilityRole="link">
+      {isImage && url ? (
+        <Image source={{ uri: url }} style={styles.thumb} resizeMode="cover" accessibilityLabel={attachment.name} />
+      ) : (
+        <ThemedText type="small" style={mine ? styles.mineText : undefined}>
+          📄 {attachment.name} · {formatSize(attachment.size)}
+        </ThemedText>
+      )}
+    </Pressable>
   );
 }
 
@@ -317,5 +439,6 @@ const styles = StyleSheet.create({
   bubble: { maxWidth: '88%', padding: Spacing.three, borderRadius: Spacing.three, gap: Spacing.one },
   mine: { backgroundColor: Accent.primary },
   mineText: { color: Accent.onPrimary },
+  thumb: { width: 160, height: 160, borderRadius: Spacing.two },
   error: { color: Accent.danger },
 });

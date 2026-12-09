@@ -10,6 +10,7 @@ import type {
   TaskStatus,
   WorkChannel,
 } from './domain.ts';
+import type { Attachment } from './attachments.ts';
 
 type Timestamps = { created_at: string; updated_at: string };
 
@@ -134,6 +135,8 @@ export type ChatMessage = {
   model: string | null;
   error: string | null;
   usage: ChatUsage | null;
+  /** Fichiers joints par Antoine (messages « user » seulement). */
+  attachments: Attachment[];
 } & Timestamps;
 
 export const ENGINE_COMMAND_STATUSES = [
@@ -218,6 +221,7 @@ export type Database = {
           p_engine_id: string | null;
           p_profile_id: string | null;
           p_model: string | null;
+          p_attachments?: Attachment[];
         };
         Returns: string;
       };

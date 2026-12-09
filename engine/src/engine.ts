@@ -1,5 +1,5 @@
 // Boucle du moteur : présence, réservation des réponses à produire, arrêt à la demande.
-import type { ChatMessage, EngineProfile } from '@ia-master/core';
+import { ATTACHMENTS_BUCKET, type ChatMessage, type EngineProfile } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
 import { type EngineConfig, saveConfig, workspaceDir } from './config.ts';
@@ -42,6 +42,11 @@ export function supabaseStore(db: Db): JobStore {
       const { data } = await db.from('chats').select('sessions').eq('id', chatId).single();
       const sessions = { ...((data?.sessions as Record<string, string>) ?? {}), [profileId]: session };
       await db.from('chats').update({ sessions }).eq('id', chatId);
+    },
+    async downloadAttachment(path) {
+      const { data, error } = await db.storage.from(ATTACHMENTS_BUCKET).download(path);
+      if (error || !data) throw new Error(error?.message ?? 'fichier introuvable');
+      return new Uint8Array(await data.arrayBuffer());
     },
   };
 }

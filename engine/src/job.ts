@@ -1,5 +1,5 @@
 // Produire une réponse : préparer le message, lancer l'outil officiel, écrire la réponse au fil de l'eau.
-import type { ChatMessage, EngineProfile } from '@ia-master/core';
+import { attachmentsInstruction, type ChatMessage, type EngineProfile, safeFileName } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
 
@@ -13,6 +13,8 @@ export interface JobStore {
   loadHistory(chatId: string): Promise<ChatMessage[]>;
   updateMessage(id: string, patch: MessagePatch): Promise<void>;
   saveSession(chatId: string, profileId: string, session: string): Promise<void>;
+  /** Contenu d'une pièce jointe rangée dans l'espace privé. */
+  downloadAttachment(path: string): Promise<Uint8Array>;
 }
 
 export type ToolRequest = {
@@ -35,22 +37,35 @@ export type JobDeps = {
   profiles: () => EngineProfile[];
   runTool: ToolRunner;
   workspace: (chat: ChatInfo) => string;
+  /** Écrit un fichier (par défaut sur le disque ; remplaçable dans les tests). */
+  writeFile?: (path: string, data: Uint8Array) => Promise<void>;
   flushEveryMs?: number;
   now?: () => number;
 };
 
 const MAX_TRANSCRIPT = 60_000;
+/** Dossier, relatif au dossier de travail de l'IA, où le moteur dépose les pièces jointes. */
+export const ATTACHMENTS_DIR = 'fichiers-joints';
+
+function withAttachmentNames(m: ChatMessage): string {
+  const names = (m.attachments ?? []).map((a) => a.name);
+  const text = m.content.trim();
+  if (names.length === 0) return text;
+  return `${text}${text ? ' ' : ''}[fichiers joints : ${names.join(', ')}]`;
+}
 
 export function buildPrompt(history: ChatMessage[], hasSession: boolean): string {
   const lastUser = [...history].reverse().find((m) => m.role === 'user');
   const message = lastUser?.content ?? '';
   if (hasSession || !lastUser) return message;
-  const earlier = history.slice(0, history.lastIndexOf(lastUser)).filter((m) => m.content.trim());
+  const earlier = history
+    .slice(0, history.lastIndexOf(lastUser))
+    .filter((m) => m.content.trim() || (m.attachments ?? []).length);
   if (earlier.length === 0) return message;
   let transcript = '';
   for (let i = earlier.length - 1; i >= 0; i--) {
     const m = earlier[i];
-    const block = `${m.role === 'user' ? 'Antoine' : 'IA'} : ${m.content.trim()}\n\n`;
+    const block = `${m.role === 'user' ? 'Antoine' : 'IA'} : ${withAttachmentNames(m)}\n\n`;
     if (transcript.length + block.length > MAX_TRANSCRIPT) break;
     transcript = block + transcript;
   }
@@ -74,6 +89,35 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   const chat = await store.loadChat(job.chat_id);
   const history = (await store.loadHistory(job.chat_id)).filter((m) => m.id !== job.id && m.created_at <= job.created_at);
   let session: string | null = chat.sessions[profile.id] ?? null;
+  const cwd = deps.workspace(chat);
+
+  // Pièces jointes du dernier message : déposées dans le dossier de travail pour que l'IA les ouvre.
+  let instruction = '';
+  const lastUser = [...history].reverse().find((m) => m.role === 'user');
+  const attachments = lastUser?.attachments ?? [];
+  if (attachments.length) {
+    const write =
+      deps.writeFile ??
+      (async (path: string, data: Uint8Array) => {
+        await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+        await Deno.writeFile(path, data);
+      });
+    const files: { localPath: string; name: string; type: string }[] = [];
+    for (const [i, a] of attachments.entries()) {
+      const localPath = `${ATTACHMENTS_DIR}/${lastUser!.id.slice(0, 8)}-${i + 1}-${safeFileName(a.name)}`;
+      try {
+        await write(`${cwd}/${localPath}`, await store.downloadAttachment(a.path));
+      } catch (e) {
+        await store.updateMessage(job.id, {
+          status: 'error',
+          error: `Impossible de récupérer « ${a.name} » : ${e instanceof Error ? e.message : e}`,
+        });
+        return;
+      }
+      files.push({ localPath, name: a.name, type: a.type });
+    }
+    instruction = attachmentsInstruction(files);
+  }
 
   let content = '';
   let finalText: string | null = null;
@@ -100,10 +144,10 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     const r = await deps.runTool({
       profile,
       model: job.model,
-      prompt: buildPrompt(history, Boolean(resume)),
+      prompt: [buildPrompt(history, Boolean(resume)), instruction].filter(Boolean).join('\n\n'),
       systemContext: resume ? null : chat.system_context || null,
       resume,
-      cwd: deps.workspace(chat),
+      cwd,
       signal,
       onEvent: (e) => {
         if (e.kind === 'session') {

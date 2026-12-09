@@ -1,5 +1,9 @@
 // Discussions avec les IA via le moteur local (programme IA Master sur le PC d'Antoine).
 import {
+  ATTACHMENTS_BUCKET,
+  attachmentPath,
+  attachmentProblem,
+  type Attachment,
   buildProjectContext,
   buildTaskPrompt,
   chatTitleFrom,
@@ -92,8 +96,45 @@ export async function renameChat(id: string, title: string): Promise<void> {
 }
 
 export async function deleteChat(id: string): Promise<void> {
-  const { error } = await client().from('chats').delete().eq('id', id);
+  const db = client();
+  const { error } = await db.from('chats').delete().eq('id', id);
   if (error) throw error;
+  // Fichiers joints de la discussion : supprimés aussi (sans bloquer si ça échoue).
+  try {
+    const { data: user } = await db.auth.getUser();
+    if (user.user) {
+      const folder = `${user.user.id}/${id}`;
+      const { data: files } = await db.storage.from(ATTACHMENTS_BUCKET).list(folder, { limit: 1000 });
+      if (files?.length) await db.storage.from(ATTACHMENTS_BUCKET).remove(files.map((f) => `${folder}/${f.name}`));
+    }
+  } catch {
+    // Fichiers orphelins sans conséquence : ils restent privés.
+  }
+}
+
+/** Fichier choisi par Antoine (sélecteur de fichiers du téléphone, du PC ou du navigateur). */
+export type PickedFile = { name: string; type: string; size: number; uri: string; file?: Blob };
+
+/** Range un fichier dans l'espace privé et renvoie sa description pour le message. */
+export async function uploadAttachment(chatId: string, f: PickedFile): Promise<Attachment> {
+  const problem = attachmentProblem(f.name, f.type, f.size);
+  if (problem) throw new Error(problem);
+  const db = client();
+  const { data: user, error: userError } = await db.auth.getUser();
+  if (userError || !user.user) throw new Error('Session expirée : reconnecte-toi.');
+  const body = f.file ?? (await (await fetch(f.uri)).arrayBuffer());
+  const type = f.type || 'application/octet-stream';
+  const path = attachmentPath(user.user.id, chatId, f.name, `${Date.now()}${Math.floor(Math.random() * 1000)}`);
+  const { error } = await db.storage.from(ATTACHMENTS_BUCKET).upload(path, body, { contentType: type, upsert: false });
+  if (error) throw new Error(`Envoi de « ${f.name} » impossible : ${error.message}`);
+  return { path, name: f.name, type, size: f.size };
+}
+
+/** Lien temporaire (1 h) pour afficher ou ouvrir une pièce jointe. */
+export async function attachmentUrl(path: string): Promise<string> {
+  const { data, error } = await client().storage.from(ATTACHMENTS_BUCKET).createSignedUrl(path, 3600);
+  if (error || !data) throw new Error(error?.message ?? 'Fichier introuvable');
+  return data.signedUrl;
 }
 
 export async function sendMessage(input: {
@@ -103,6 +144,7 @@ export async function sendMessage(input: {
   profileId: string;
   model: string;
   isFirst: boolean;
+  attachments?: Attachment[];
 }): Promise<void> {
   const db = client();
   const { error } = await db.rpc('send_chat_message', {
@@ -111,10 +153,12 @@ export async function sendMessage(input: {
     p_engine_id: input.engineId,
     p_profile_id: input.profileId,
     p_model: input.model,
+    p_attachments: input.attachments ?? [],
   });
   if (error) throw error;
   if (input.isFirst && input.chat.title === 'Nouvelle discussion') {
-    await db.from('chats').update({ title: chatTitleFrom(input.content) }).eq('id', input.chat.id);
+    const title = input.content || input.attachments?.[0]?.name || '';
+    if (title) await db.from('chats').update({ title: chatTitleFrom(title) }).eq('id', input.chat.id);
   }
 }
 
