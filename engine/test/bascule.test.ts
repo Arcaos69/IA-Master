@@ -298,7 +298,7 @@ function memoryResumes(rows: Partial<ScheduledResume>[]) {
   const store: ResumeStore = {
     schedule: (r) => {
       if (all.some((x) => x.chat_id === r.chat_id && x.etat === 'a_faire')) return Promise.resolve(false);
-      all.push({ id: `r${all.length + 1}`, owner_id: 'u', engine_id: 'engine-1', task_id: null, etat: 'a_faire', created_at: '', updated_at: '', ...r });
+      all.push({ id: `r${all.length + 1}`, owner_id: 'u', engine_id: 'engine-1', etat: 'a_faire', created_at: '', updated_at: '', ...r });
       return Promise.resolve(true);
     },
     due: (nowIso) => Promise.resolve(all.filter((r) => r.etat === 'a_faire' && r.prevue_a <= nowIso).sort((a, b) => a.prevue_a.localeCompare(b.prevue_a))),
