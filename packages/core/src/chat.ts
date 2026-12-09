@@ -107,3 +107,48 @@ export function chatTitleFrom(text: string, max = 60): string {
   if (!line) return 'Nouvelle discussion';
   return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
 }
+
+const FINISHED_STATUSES: readonly string[] = ['done', 'error', 'cancelled'];
+
+type Mergeable = { id: string; created_at: string; updated_at?: string | null; status?: string | null };
+
+/**
+ * Ajoute ou met à jour un message dans la liste affichée, sans jamais revenir en arrière : le temps réel et la relecture
+ * de secours peuvent arriver dans le désordre, et une version plus ancienne (texte plus court, réponse encore « en cours »
+ * alors qu'elle est finie) faisait reculer puis ré-avancer le texte à l'écran.
+ */
+export function mergeMessage<T extends Mergeable>(list: readonly T[], message: T): T[] {
+  const i = list.findIndex((m) => m.id === message.id);
+  if (i >= 0 && isOlder(message, list[i])) return list as T[];
+  const next = i >= 0 ? list.map((m, j) => (j === i ? { ...m, ...message } : m)) : [...list, message];
+  return next.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/** Fusionne une relecture complète de la conversation avec ce qui est déjà affiché. */
+export function mergeMessages<T extends Mergeable>(list: readonly T[], fresh: readonly T[]): T[] {
+  const ids = new Set(fresh.map((m) => m.id));
+  // Un message absent de la relecture a été supprimé.
+  let next = list.filter((m) => ids.has(m.id));
+  for (const m of fresh) next = mergeMessage(next, m);
+  return next;
+}
+
+function isOlder(incoming: Mergeable, current: Mergeable): boolean {
+  if (current.status && FINISHED_STATUSES.includes(current.status) && incoming.status && !FINISHED_STATUSES.includes(incoming.status)) {
+    return true;
+  }
+  const a = incoming.updated_at ? Date.parse(incoming.updated_at) : NaN;
+  const b = current.updated_at ? Date.parse(current.updated_at) : NaN;
+  return Number.isFinite(a) && Number.isFinite(b) && a < b;
+}
+
+/**
+ * Nombre de caractères à afficher à l'image suivante pendant qu'une réponse s'écrit : le texte arrive par paquets
+ * (toutes les 250 ms environ) et s'affiche lettre par lettre, en rattrapant le retard en 300 ms environ.
+ */
+export function revealStep(shown: number, total: number, elapsedMs: number): number {
+  if (shown >= total) return total;
+  const backlog = total - shown;
+  const step = Math.max(1, Math.ceil((backlog * Math.max(0, elapsedMs)) / 300));
+  return Math.min(total, shown + step);
+}

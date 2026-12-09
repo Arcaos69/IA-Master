@@ -82,7 +82,10 @@ export function parseClaudeLine(line: string): ToolEvent[] {
   } else if (type === 'stream_event' && !o.parent_tool_use_id) {
     const ev = o.event as Record<string, unknown> | undefined;
     const delta = ev?.delta as Record<string, unknown> | undefined;
-    if (ev?.type === 'content_block_delta' && delta?.type === 'text_delta') {
+    const block = ev?.content_block as Record<string, unknown> | undefined;
+    if (ev?.type === 'content_block_start' && block?.type === 'text') {
+      events.push({ kind: 'break' });
+    } else if (ev?.type === 'content_block_delta' && delta?.type === 'text_delta') {
       const text = typeof delta.text === 'string' ? delta.text : '';
       if (text) events.push({ kind: 'delta', text });
     }
