@@ -144,6 +144,20 @@ export function claudeFiveHourPct(readings: QuotaReading[], id: string, now: num
 }
 
 /**
+ * « 5 h : 42 % · 7 j : 18 % » pour un compte Claude. Une fenêtre sans pourcentage valable est omise ;
+ * null si aucune des deux n'en a.
+ */
+export function claudeUsageLine(readings: QuotaReading[], id: string, now: number = Date.now()): string | null {
+  const parts: string[] = [];
+  for (const [window, name] of [['five_hour', '5 h'], ['seven_day', '7 j']]) {
+    const r = readings.find((x) => x.profile_id === id && x.tool === 'claude' && x.window === window);
+    const pct = r ? viewQuota(r, now).usedPct : null;
+    if (pct !== null) parts.push(`${name} : ${Math.round(pct)} %`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/**
  * Compte à utiliser pour démarrer : `picked` (choisi par ailleurs : session, charge…) sauf si la mesure dit qu'il est
  * presque plein et qu'un autre compte prêt est libre. Sans mesure, rien ne change.
  */
