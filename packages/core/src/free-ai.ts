@@ -28,7 +28,7 @@ export const FREE_AI_CATALOG: readonly FreeAi[] = [
   {
     id: 'openrouter',
     name: 'OpenRouter',
-    specialty: 'Le choix de modèles gratuits : DeepSeek pour raisonner, Qwen pour le code, Llama polyvalent.',
+    specialty: 'Le choix : plusieurs modèles gratuits (Nemotron pour réfléchir, Gemma pour rédiger). La liste change souvent.',
     freeAccess: 'Clé gratuite, sans carte bancaire : environ 50 demandes par jour, modèles « :free » seulement.',
     url: 'https://openrouter.ai/keys',
     status: 'disponible',

@@ -66,7 +66,7 @@ async function ask(
     tool,
     key: KEY,
     model: null,
-    models: [{ id: tool === 'groq' ? 'openai/gpt-oss-120b' : 'deepseek/deepseek-r1:free' }],
+    models: [{ id: tool === 'groq' ? 'openai/gpt-oss-120b' : 'nvidia/nemotron-3-ultra-550b-a55b:free' }],
     system: 'Consignes',
     history: [{ role: 'user', content: 'Avant' }, { role: 'assistant', content: 'Réponse d’avant' }],
     prompt: 'Maintenant',
@@ -131,33 +131,56 @@ Deno.test('autre erreur : le détail est repris sans la clé', async () => {
 Deno.test('OpenRouter : jamais un modèle sans « :free », même demandé', async () => {
   const asked = await ask('openrouter', sse(delta('ok'), stop, '[DONE]'), {
     model: 'openai/gpt-5',
-    models: [{ id: 'openai/gpt-5' }, { id: 'qwen/qwen3-coder:free' }],
+    models: [{ id: 'openai/gpt-5' }, { id: 'google/gemma-4-31b-it:free' }],
   });
-  assertEquals(JSON.parse(String(asked.calls[0].init.body)).model, 'qwen/qwen3-coder:free');
+  assertEquals(JSON.parse(String(asked.calls[0].init.body)).model, 'google/gemma-4-31b-it:free');
 
   const none = await ask('openrouter', sse(), { model: 'openai/gpt-5', models: [{ id: 'openai/gpt-5' }] });
   assert(none.result.error);
   assertEquals(none.calls.length, 0);
 });
 
-Deno.test('modèles proposés : seulement ceux que le service annonce, et « :free » chez OpenRouter', () => {
-  const ids = (list: { id: string }[]) => list.map((m) => m.id);
-  assertEquals(ids(pickModels('groq', ['openai/gpt-oss-120b', 'llama-3.1-8b-instant', 'whisper'])), [
-    'openai/gpt-oss-120b',
-    'llama-3.1-8b-instant',
-  ]);
-  // Plus de Llama chez Groq : le petit GPT-OSS prend la place du modèle rapide.
-  assertEquals(ids(pickModels('groq', ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'meta-llama/llama-guard-4'])), [
-    'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b',
-  ]);
-  assertEquals(
-    ids(pickModels('openrouter', ['deepseek/deepseek-r1', 'deepseek/deepseek-v9:free', 'qwen/qwen3-coder:free', 'openai/gpt-5'])),
-    ['deepseek/deepseek-v9:free', 'qwen/qwen3-coder:free'],
-  );
-  assertEquals(ids(pickModels('openrouter', ['autre/modele:free', 'openai/gpt-5'])), ['autre/modele:free']);
-  assertEquals(pickModels('openrouter', ['openai/gpt-5']), []);
-  for (const m of pickModels('openrouter', null)) assert(m.id.endsWith(':free'), m.id);
+const ids = (list: { id: string }[]) => list.map((m) => m.id);
+
+const OPENROUTER_PREFERRED = [
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
+];
+
+Deno.test('modèles préférés : dans l’ordre, avec un libellé lisible, seulement ceux annoncés', () => {
+  assertEquals(ids(pickModels('groq', null)), ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+  assertEquals(ids(pickModels('openrouter', null)), OPENROUTER_PREFERRED);
+  assertEquals(ids(pickModels('openrouter', [...OPENROUTER_PREFERRED].reverse().concat('autre/modele:free'))), OPENROUTER_PREFERRED);
+  assertEquals(ids(pickModels('groq', ['openai/gpt-oss-20b', 'autre/modele'])), ['openai/gpt-oss-20b']);
+  assertEquals(pickModels('openrouter', null)[1].label, 'Gemma 4 31B (rédaction)');
+});
+
+Deno.test('remplacement : seulement des modèles de discussion, et « :free » chez OpenRouter', () => {
+  const others = ['embed', 'rerank', 'whisper', 'guard', 'safeguard', 'decider', 'orpheus', 'lyria'].map((w) => `x/${w}-1:free`);
+  assertEquals(ids(pickModels('openrouter', [...others, 'openai/gpt-5', 'autre/modele:free'])), ['autre/modele:free']);
+  assertEquals(ids(pickModels('groq', [...others, 'autre/modele'])), ['autre/modele']);
+  assertEquals(pickModels('openrouter', [...others, 'openai/gpt-5']), []);
+  assertEquals(pickModels('groq', others), []);
+});
+
+Deno.test('aucun modèle de discussion gratuit : IA pas prête, message clair', () =>
+  inHome(async () => {
+    saveKey('openrouter', 'sk-or-v1-0123456789abcdef');
+    const f = fakeFetch((url) => (url.endsWith('/key') ? Response.json({}) : Response.json({ data: [{ id: 'openai/gpt-5' }] })));
+    const cfg = { engineName: 'x', claudeProfiles: [], antigravity: false, setupDone: true, auth: {} };
+    const [profile] = await detectProfiles(cfg, f.fetchImpl);
+    assertEquals(profile.ready, false);
+    assertStringIncludes(profile.detail!, 'aucun modèle gratuit de discussion');
+  }));
+
+Deno.test('429 avec une attente courte : « réessaie dans X », sans relance ; sinon quota du jour', async () => {
+  const limited = (retryAfter: string) => new Response('{}', { status: 429, headers: { 'retry-after': retryAfter } });
+  const seconds = await ask('groq', limited('42'));
+  assertEquals(seconds.result.error, 'Limite gratuite atteinte, réessaie dans 42 secondes.');
+  assertEquals(seconds.calls.length, 1);
+  assertEquals((await ask('groq', limited('125'))).result.error, 'Limite gratuite atteinte, réessaie dans 3 minutes.');
+  for (const long of ['600', '86400', 'bientôt']) assertEquals((await ask('openrouter', limited(long))).result.error, QUOTA_MESSAGE);
 });
 
 Deno.test('longue discussion : seule la fin part, en commençant par un message d’Antoine', () => {
@@ -235,7 +258,7 @@ function commandDeps(store: CommandStore, fetchImpl: typeof fetch) {
 }
 
 const groqApi = (url: string) =>
-  url.endsWith('/models') ? Response.json({ data: [{ id: 'openai/gpt-oss-120b' }, { id: 'llama-3.1-8b-instant' }] }) : new Response('', { status: 404 });
+  url.endsWith('/models') ? Response.json({ data: [{ id: 'openai/gpt-oss-120b' }, { id: 'openai/gpt-oss-20b' }] }) : new Response('', { status: 404 });
 
 Deno.test('ajout : clé effacée de la commande, rangée en 600, jamais journalisée ; puis retrait', () =>
   inHome(async () => {

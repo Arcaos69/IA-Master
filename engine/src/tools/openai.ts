@@ -8,17 +8,17 @@ import { redactSecrets } from '../redact.ts';
 
 export type ChatTurn = { role: 'user' | 'assistant'; content: string };
 
-type Slot = { preferred: string[]; family?: RegExp };
+type Model = { id: string; label: string };
 
-const SERVICES: Record<ApiTool, { name: string; base: string; checkPath: string; slots: Slot[] }> = {
+/** `models` : les modèles préférés, le principal en premier (vérifiés le 10/12/2026). */
+const SERVICES: Record<ApiTool, { name: string; base: string; checkPath: string; models: Model[] }> = {
   groq: {
     name: 'Groq',
     base: 'https://api.groq.com/openai/v1',
     checkPath: '/models',
-    slots: [
-      { preferred: ['openai/gpt-oss-120b'] },
-      // Un modèle rapide : Llama, sinon le petit GPT-OSS si Groq n'a plus de Llama.
-      { preferred: ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'], family: /llama(?!.*guard)/i },
+    models: [
+      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (principal)' },
+      { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (rapide)' },
     ],
   },
   openrouter: {
@@ -26,13 +26,18 @@ const SERVICES: Record<ApiTool, { name: string; base: string; checkPath: string;
     base: 'https://openrouter.ai/api/v1',
     // GET /models est public chez OpenRouter : seul GET /key vérifie vraiment la clé.
     checkPath: '/key',
-    slots: [
-      { preferred: ['deepseek/deepseek-r1:free'], family: /^deepseek\// },
-      { preferred: ['qwen/qwen3-coder:free'], family: /^qwen\// },
-      { preferred: ['meta-llama/llama-3.3-70b-instruct:free'], family: /^meta-llama\/(?!.*guard)/ },
+    models: [
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', label: 'Nemotron 3 Ultra (polyvalent)' },
+      { id: 'google/gemma-4-31b-it:free', label: 'Gemma 4 31B (rédaction)' },
+      { id: 'nvidia/nemotron-3.5-lightning:free', label: 'Nemotron 3.5 Lightning (rapide)' },
     ],
   },
 };
+
+/** Modèles annoncés par un service mais qui ne servent pas à discuter. */
+const NOT_CHAT = /embed|rerank|whisper|guard|safeguard|decider|orpheus|lyria/i;
+/** En dessous, un 429 est une limite passagère (par minute), pas le quota du jour. */
+const SHORT_WAIT_S = 10 * 60;
 
 const TIMEOUT_MS = 5 * 60_000;
 const CHECK_TIMEOUT_MS = 20_000;
@@ -50,20 +55,20 @@ function modelLabel(id: string): string {
   return id.slice(id.lastIndexOf('/') + 1).replace(/:free$/, '');
 }
 
-/** Modèles proposés. `available` = liste annoncée par le service, ou null si elle n'a pas pu être lue. */
-export function pickModels(tool: ApiTool, available: string[] | null): { id: string; label: string }[] {
-  const allowed = available?.filter((id) => isAllowedModel(tool, id)).sort() ?? null;
-  const picked: string[] = [];
-  const free = (id: string) => !picked.includes(id);
-  for (const slot of SERVICES[tool].slots) {
-    const found = allowed === null
-      ? slot.preferred.find(free)
-      : slot.preferred.find((id) => free(id) && allowed.includes(id)) ?? allowed.find((id) => free(id) && slot.family?.test(id));
-    if (found) picked.push(found);
-  }
-  // Offre gratuite d'OpenRouter entièrement renouvelée : quelques modèles « :free » du moment.
-  if (!picked.length && tool === 'openrouter' && allowed) picked.push(...allowed.slice(0, 3));
-  return picked.map((id) => ({ id, label: modelLabel(id) }));
+/**
+ * Modèles proposés. `available` = liste annoncée par le service, ou null si elle n'a pas pu être lue.
+ * Si aucun modèle préféré n'est annoncé, on prend jusqu'à trois modèles de discussion du moment.
+ */
+export function pickModels(tool: ApiTool, available: string[] | null): Model[] {
+  const { models } = SERVICES[tool];
+  if (available === null) return [...models];
+  const preferred = models.filter((m) => available.includes(m.id));
+  if (preferred.length) return preferred;
+  return available
+    .filter((id) => isAllowedModel(tool, id) && !NOT_CHAT.test(id))
+    .sort()
+    .slice(0, 3)
+    .map((id) => ({ id, label: modelLabel(id) }));
 }
 
 function headers(key: string): Record<string, string> {
@@ -111,7 +116,10 @@ export async function detectApiProfile(tool: ApiTool, key: string, fetchImpl: ty
   if (check.refused) return { ...base, models: [], ready: false, detail: `${check.message} Retire cette IA puis ajoute-la à nouveau.` };
   // Service injoignable un instant : l'IA reste proposée, avec les modèles habituels.
   const models = pickModels(tool, check.ok ? await listModelIds(tool, key, fetchImpl) : null);
-  if (!models.length) return { ...base, models, ready: false, detail: `${base.label} n’annonce aucun modèle gratuit connu pour le moment.` };
+  if (!models.length) {
+    const detail = `${base.label} n’annonce aucun modèle gratuit de discussion pour le moment. Réessaie plus tard ou choisis une autre IA.`;
+    return { ...base, models, ready: false, detail };
+  }
   return { ...base, models, ready: true };
 }
 
@@ -128,8 +136,23 @@ export function trimHistory(history: ChatTurn[], max = MAX_HISTORY_CHARS): ChatT
   return kept;
 }
 
-function explainError(name: string, status: number, detail: string): string {
-  if (status === 429) return QUOTA_MESSAGE;
+/** Attente demandée par l'en-tête « retry-after » (secondes ou date), ou null. */
+function retryAfterSeconds(header: string | null): number | null {
+  if (!header?.trim()) return null;
+  const seconds = Number(header);
+  const wait = Number.isFinite(seconds) ? seconds : (Date.parse(header) - Date.now()) / 1000;
+  return wait > 0 ? Math.ceil(wait) : null;
+}
+
+function quotaMessage(wait: number | null): string {
+  if (wait === null || wait >= SHORT_WAIT_S) return QUOTA_MESSAGE;
+  const minutes = Math.ceil(wait / 60);
+  const delay = wait < 60 ? `${wait} seconde${wait > 1 ? 's' : ''}` : `${minutes} minute${minutes > 1 ? 's' : ''}`;
+  return `Limite gratuite atteinte, réessaie dans ${delay}.`;
+}
+
+function explainError(name: string, status: number, detail: string, wait: number | null): string {
+  if (status === 429) return quotaMessage(wait);
   if (status === 401 || status === 403) return `${name} refuse la clé enregistrée. Retire cette IA dans Réglages puis ajoute-la à nouveau.`;
   if (status === 402) return `${name} demande un paiement pour cette demande : rien n’a été envoyé à un modèle payant. Choisis une autre IA.`;
   if (status === 413) return `Discussion trop longue pour l’offre gratuite de ${name}. Commence une nouvelle discussion ou choisis une autre IA.`;
@@ -163,8 +186,8 @@ export async function runOpenAi(r: OpenAiRequest): Promise<{ error?: string }> {
   const allowed = r.models.map((m) => m.id).filter((id) => isAllowedModel(r.tool, id));
   const model = r.model && allowed.includes(r.model) ? r.model : allowed[0];
   if (!model) return { error: `Aucun modèle gratuit de ${s.name} n’est disponible.` };
-  const fail = (status: number, detail = '') => ({
-    error: explainError(s.name, status, redactSecrets(detail, [r.key]).replace(/\s+/g, ' ').trim().slice(0, 300)),
+  const fail = (status: number, detail = '', wait: number | null = null) => ({
+    error: explainError(s.name, status, redactSecrets(detail, [r.key]).replace(/\s+/g, ' ').trim().slice(0, 300), wait),
   });
   const started = Date.now();
   const timeout = AbortSignal.timeout(r.timeoutMs ?? TIMEOUT_MS);
@@ -213,7 +236,7 @@ export async function runOpenAi(r: OpenAiRequest): Promise<{ error?: string }> {
     });
     if (!res.ok || !res.body) {
       const body = parseJsonLine((await res.text().catch(() => '')).replace(/\s*\n\s*/g, ' '));
-      return fail(res.status, errorDetail(body?.error).detail);
+      return fail(res.status, errorDetail(body?.error).detail, retryAfterSeconds(res.headers.get('retry-after')));
     }
     let buffer = '';
     for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {

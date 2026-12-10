@@ -182,15 +182,30 @@ function runApi(req: ToolRequest, tool: ApiTool, fetchImpl: typeof fetch): Promi
   });
 }
 
+/** Lancements Claude en cours par compte (discussions, chantiers, « hello »). */
+const claudeRuns = new Map<string, number>();
+
+/** Un travail Claude tourne-t-il sur ce compte ? */
+export function claudeBusy(profileId: string): boolean {
+  return (claudeRuns.get(profileId) ?? 0) > 0;
+}
+
 export function createToolRunner(
   devTools: DevTools = ensureDevTools,
   browser: Browser = serverBrowser,
   fetchImpl: typeof fetch = fetch,
 ): ToolRunner {
-  return (req) => {
+  return async (req) => {
     const tool = req.profile.tool;
-    if (isApiTool(tool)) return runApi(req, tool, fetchImpl);
-    return tool === 'claude' ? runClaude(req, devTools, browser) : runAntigravity(req);
+    if (isApiTool(tool)) return await runApi(req, tool, fetchImpl);
+    if (tool !== 'claude') return await runAntigravity(req);
+    const id = req.profile.id;
+    claudeRuns.set(id, (claudeRuns.get(id) ?? 0) + 1);
+    try {
+      return await runClaude(req, devTools, browser);
+    } finally {
+      claudeRuns.set(id, claudeRuns.get(id)! - 1);
+    }
   };
 }
 
