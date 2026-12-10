@@ -9,6 +9,8 @@ import {
   formatSize,
   messageCopyText,
   MAX_ATTACHMENTS,
+  mergeMessage,
+  mergeMessages,
   type Attachment,
   type Chat,
   type ChatMessage,
@@ -38,6 +40,7 @@ import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
+import { useRevealedText } from '@/hooks/use-reveal';
 import { useTheme } from '@/hooks/use-theme';
 import {
   attachmentUrl,
@@ -80,12 +83,6 @@ function writeDraft(chatId: string, text: string) {
   }
 }
 const ACTIVE = ['pending', 'running', 'cancel_requested'];
-
-function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
-  const i = list.findIndex((m) => m.id === message.id);
-  const next = i >= 0 ? list.map((m, j) => (j === i ? { ...m, ...message } : m)) : [...list, message];
-  return next.sort((a, b) => a.created_at.localeCompare(b.created_at));
-}
 
 type ChatViewProps = {
   chatId: string;
@@ -147,6 +144,8 @@ export function ChatView({
   // Aperçus locaux des images jointes (avant l'envoi), par chemin de fichier.
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  /** Antoine est en bas de la conversation : la réponse qui s'écrit reste visible. S'il remonte lire, on ne le dérange pas. */
+  const atEnd = useRef(true);
   const root = useRef<ComponentRef<typeof View>>(null);
 
   // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
@@ -178,7 +177,7 @@ export function ChatView({
     try {
       const [c, m] = await Promise.all([getChat(chatId), listMessages(chatId)]);
       setChat(c);
-      setMessages(m);
+      setMessages((list) => mergeMessages(list, m));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -186,7 +185,7 @@ export function ChatView({
 
   useEffect(() => {
     const first = setTimeout(reload, 0);
-    const stop = watchChat(chatId, (m) => setMessages((list) => upsert(list, m)));
+    const stop = watchChat(chatId, (m) => setMessages((list) => mergeMessage(list, m)));
     return () => {
       clearTimeout(first);
       stop();
@@ -206,7 +205,7 @@ export function ChatView({
   // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit.
   useEffect(() => {
     if (!active) return;
-    const timer = setInterval(() => listMessages(chatId).then(setMessages).catch(() => {}), 4000);
+    const timer = setInterval(() => listMessages(chatId).then((m) => setMessages((list) => mergeMessages(list, m))).catch(() => {}), 4000);
     return () => clearInterval(timer);
   }, [active, chatId]);
 
@@ -316,9 +315,21 @@ export function ChatView({
           ref={scroll}
           style={styles.flex}
           contentContainerStyle={[styles.messages, compactTop && styles.messagesCompact]}
+          scrollEventThrottle={64}
+          onScroll={(e) => {
+            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            atEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
+          }}
           onContentSizeChange={() => {
-            // Seulement quand la conversation a avancé : replier ou déplier un en-tête ne fait pas défiler.
-            if (!stickToEnd || !wantEnd.current) return;
+            if (!stickToEnd) return;
+            // Une réponse s'écrit : on suit le texte sans animation (pas d'à-coups), si Antoine est resté en bas.
+            if (active && atEnd.current) {
+              wantEnd.current = false;
+              scroll.current?.scrollToEnd({ animated: false });
+              return;
+            }
+            // Sinon, seulement quand la conversation a avancé : replier ou déplier un en-tête ne fait pas défiler.
+            if (!wantEnd.current) return;
             wantEnd.current = false;
             scroll.current?.scrollToEnd({ animated: true });
           }}
@@ -458,6 +469,7 @@ function Bubble({
   const copyText = messageCopyText(message);
   const mine = message.role === 'user';
   const status = message.status;
+  const content = useRevealedText(message.content ?? '', !mine && status === 'running');
   let note: string | null = null;
   if (status === 'pending') {
     note = engineOnline ? 'Préparation de la réponse…' : 'En attente de ton serveur IA (hors ligne).';
@@ -496,15 +508,15 @@ function Bubble({
             {userLabel}
           </ThemedText>
         ) : null}
-        {message.content ? (
+        {content ? (
           mine ? (
             <ThemedText selectable style={styles.mineText}>
               {message.content}
             </ThemedText>
           ) : master ? (
-            <MasterContent message={message} writing={status === 'running'} />
+            <MasterContent message={{ ...message, content }} writing={status === 'running'} />
           ) : (
-            <MessageContent text={message.content} writing={status === 'running'} />
+            <MessageContent text={content} writing={status === 'running'} />
           )
         ) : null}
         {note && (

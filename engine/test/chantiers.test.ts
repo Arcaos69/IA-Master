@@ -153,7 +153,8 @@ Deno.test('chantier de bout en bout : clone, travail de Claude Code, commit, pou
     assertEquals(master.map((m) => [m.role, m.kind, m.status]), [['user', 'report', 'done'], ['assistant', 'text', 'pending']]);
     assertEquals(master[0].chantier_id, ID1);
     assertEquals(master[0].content, done.last_report);
-    assertEquals([master[1].profile_id, master[1].model, master[1].engine_id], ['claude-1', 'opus', 'engine-1']);
+    // Réaction automatique au rapport : Sonnet (Opus seulement quand Antoine écrit).
+    assertEquals([master[1].profile_id, master[1].model, master[1].engine_id], ['claude-1', 'sonnet', 'engine-1']);
 
     // Le jeton : demandé deux fois (clone, poussée), jamais écrit nulle part.
     assertEquals(h.github.filter((g) => g.action === 'push_token').length, 2);
@@ -168,13 +169,14 @@ Deno.test('chantier de bout en bout : clone, travail de Claude Code, commit, pou
   }
 });
 
-Deno.test('file à 2 : jamais plus de 2 chantiers en même temps, le plus ancien d’abord, le suivant part dès qu’une place se libère', async () => {
+Deno.test('file à 2 (réglage maxParallel) : jamais plus de 2 chantiers en même temps, le plus ancien d’abord, le suivant part dès qu’une place se libère', async () => {
   // Une « porte » par chantier : lequel démarre en premier dépend de la vitesse du clonage, pas de l'ancienneté.
   const gates = new Map<string, () => void>();
   let live = 0;
   let peak = 0;
   const order: string[] = [];
   const h = await harness({
+    maxParallel: 2,
     script: async (req) => {
       const id = req.cwd.split('/').at(-2)!;
       order.push(id);
@@ -433,6 +435,94 @@ Deno.test('correction : même session Claude Code, même dossier, même branche,
   }
 });
 
+/** Fait avancer main sur le « GitHub », comme une autre PR fusionnée entre deux passages. */
+async function advanceMain(h: { root: string; remote: string }, file: string, content: string) {
+  const other = `${h.root}/autre`;
+  await sh(h.root, 'clone', h.remote, other);
+  Deno.writeTextFileSync(`${other}/${file}`, content);
+  await sh(other, 'add', '-A');
+  await sh(other, 'commit', '-m', 'Avance');
+  await sh(other, 'push', 'origin', 'main');
+}
+
+Deno.test('reprise, fusion propre : main est intégrée avant Claude Code, le prompt le dit', async () => {
+  const h = await harness({
+    script: (req, call) => Deno.writeTextFileSync(`${req.cwd}/${call === 1 ? 'connexion' : 'suite'}.ts`, `export const n = ${call};\n`),
+  });
+  try {
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    const { branch } = h.mem.tasks.get(ID1)!;
+    await advanceMain(h, 'autre.md', 'x\n');
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertStringIncludes(h.requests[1].prompt, 'fusionnée dans ta branche, sans conflit');
+    assertStringIncludes(h.requests[1].prompt, 'Reprends le chantier');
+    assertStringIncludes(await sh(h.remote, 'ls-tree', '--name-only', branch), 'autre.md');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('reprise, conflit : consigne en tête du prompt, puis le moteur termine la fusion une fois résolue', async () => {
+  const h = await harness({
+    script: async (req, call) => {
+      Deno.writeTextFileSync(`${req.cwd}/README.md`, call === 1 ? '# Chantier\n' : '# Chantier et main\n');
+      if (call === 2) await sh(req.cwd, 'add', 'README.md');
+    },
+  });
+  try {
+    h.queue(ID1, 'Titre du projet');
+    await h.run();
+    const { branch } = h.mem.tasks.get(ID1)!;
+    await advanceMain(h, 'README.md', '# Main\n');
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+
+    const prompt = h.requests[1].prompt;
+    assert(prompt.startsWith('Note d’IA Master : la fusion de origin/main'), prompt);
+    assertStringIncludes(prompt, '- README.md');
+    assertStringIncludes(prompt, 'Ne committe pas');
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertEquals((await sh(h.remote, 'log', '-1', '--format=%P', branch)).trim().split(' ').length, 2, 'commit de fusion');
+    assertEquals(await sh(h.remote, 'show', `${branch}:README.md`), '# Chantier et main\n');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('reprise, conflit non résolu : tentative en échec avec les fichiers, rien n’est committé ni poussé', async () => {
+  // 'rien' : les marqueurs restent, sans « git add » ; 'indexe' : « git add » avec les marqueurs.
+  for (const mode of ['rien', 'indexe']) {
+    const h = await harness({
+      script: async (req, call) => {
+        if (call === 1) Deno.writeTextFileSync(`${req.cwd}/README.md`, '# Chantier\n');
+        else if (mode === 'indexe') await sh(req.cwd, 'add', 'README.md');
+      },
+    });
+    try {
+      h.queue(ID1, 'Titre du projet');
+      await h.run();
+      const { branch } = h.mem.tasks.get(ID1)!;
+      const pushed = await sh(h.remote, 'rev-parse', branch);
+      await advanceMain(h, 'README.md', '# Main\n');
+      await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+      await h.run();
+
+      const task = h.mem.tasks.get(ID1)!;
+      assertEquals(task.run_state, 'failed', mode);
+      assertStringIncludes(task.attention, 'README.md');
+      assertStringIncludes(task.attention, 'Rien n’a été committé ni poussé');
+      assertEquals(await sh(h.remote, 'rev-parse', branch), pushed);
+      assertEquals(h.github.filter((g) => g.action === 'pr').length, 1);
+    } finally {
+      await h.clean();
+    }
+  }
+});
+
 Deno.test('relance sans nouvelle consigne : « Reprends le chantier là où il s’est arrêté »', async () => {
   const h = await harness();
   try {
@@ -572,7 +662,8 @@ Deno.test('fusion : refus, attente des tests puis fusion tardive annoncée au Ma
     const events = late.mem.messagesOf(late.masterId);
     assertEquals(events[0].kind, 'event');
     assertStringIncludes(events[0].content, 'la PR est fusionnée');
-    assertEquals(events[1].status, 'pending', 'le Master répond pour enchaîner');
+    // Simple information : le Master n'est pas réveillé (économie de crédits), il la lira à son prochain message.
+    assertEquals(events.length, 1, 'pas de réponse du Master pour une PR fusionnée');
   } finally {
     await late.clean();
   }

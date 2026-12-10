@@ -7,7 +7,7 @@
 import {
   buildChantierEvent,
   type EngineProfile,
-  MASTER_MODEL,
+  MASTER_AUTO_MODEL,
   MAX_PARALLEL_CHANTIERS,
   pickToStart,
   type Task,
@@ -53,7 +53,7 @@ export type ChantierManager = {
   /** Supprime le dossier de travail d'un chantier terminé. */
   cleanup(taskId: string): Promise<void>;
   /** Poste un message automatique dans la conversation du Master puis lui demande de répondre. */
-  announce(task: Pick<Task, 'id' | 'title' | 'project_id'>, text: string, kind: 'report' | 'event'): Promise<void>;
+  announce(task: Pick<Task, 'id' | 'title' | 'project_id'>, text: string, kind: 'report' | 'event', wake?: boolean): Promise<void>;
   /** Demande au Master de répondre s'il reste un message sans réponse (rapport arrivé pendant qu'il répondait). */
   requestReply(projectId: string): Promise<string | null>;
   runningIds(): string[];
@@ -107,10 +107,12 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       log('↳ Le Master ne peut pas répondre : aucun compte Claude prêt sur ce moteur.');
       return null;
     }
-    return await store.requestMasterReply(master.id, deps.engineId, profile.id, MASTER_MODEL);
+    // Réaction sans message d'Antoine : Sonnet (Opus seulement quand Antoine écrit lui-même).
+    return await store.requestMasterReply(master.id, deps.engineId, profile.id, MASTER_AUTO_MODEL);
   }
 
-  async function announce(task: Pick<Task, 'id' | 'title' | 'project_id'>, text: string, kind: 'report' | 'event') {
+  /** wake = false : simple information (PR fusionnée), écrite dans la conversation sans faire répondre le Master. */
+  async function announce(task: Pick<Task, 'id' | 'title' | 'project_id'>, text: string, kind: 'report' | 'event', wake = true) {
     const master = await store.masterChat(task.project_id);
     if (!master) {
       log(`↳ Pas de conversation Master pour ce projet : ${kind === 'report' ? 'rapport' : 'événement'} non transmis.`);
@@ -122,7 +124,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       kind,
       chantier_id: task.id,
     });
-    await requestReply(task.project_id, master);
+    if (wake) await requestReply(task.project_id, master);
   }
 
   // -------------------------------------------------------------------------
@@ -278,7 +280,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
         watches.delete(id);
         await store.moveTask(id, ['merging', 'reported'], { run_state: 'merged', attention: '' });
         await cleanup(id);
-        await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event');
+        await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event', false);
       } else if (result.status === 'refused') {
         watches.delete(id);
         await store.moveTask(id, ['merging'], { run_state: 'reported' });

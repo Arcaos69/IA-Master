@@ -13,7 +13,7 @@ import { isChantierBranch } from '@ia-master/core';
 
 import { join } from './config.ts';
 import { passthroughEnv, resolveCommand, runTool } from './process.ts';
-import { maskSecrets, redactSecrets } from './redact.ts';
+import { maskSecrets, redactSecrets, safeError } from './redact.ts';
 
 export type GitResult = { code: number; stdout: string; stderr: string };
 
@@ -139,10 +139,78 @@ export async function fetchDefault(git: GitRunner, dir: string, defaultBranch: s
   return r?.code === 0;
 }
 
-/** Commit de tout ce qui a changé (nouveaux fichiers compris). Renvoie faux s'il n'y avait rien à committer. */
+/** Résultat de la fusion de la branche par défaut dans la branche du chantier. */
+export type MergeResult =
+  | { status: 'up_to_date' }
+  | { status: 'merged' }
+  /** La fusion reste en cours : `files` sont les fichiers à résoudre (vide s'ils sont résolus mais pas committés). */
+  | { status: 'conflict'; files: string[] }
+  /** Pas de fusion : le chantier continue sur sa branche telle quelle. */
+  | { status: 'skipped'; reason: string };
+
+async function mergeInProgress(git: GitRunner, dir: string): Promise<boolean> {
+  return (await git(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: dir })).code === 0;
+}
+
+async function unmergedFiles(git: GitRunner, dir: string): Promise<string[]> {
+  const r = await ok(git, 'La liste des conflits', ['diff', '--name-only', '-z', '--diff-filter=U'], { cwd: dir });
+  return [...new Set(r.stdout.split('\0').filter(Boolean))];
+}
+
+async function head(git: GitRunner, dir: string): Promise<string> {
+  return (await ok(git, 'La lecture du dernier commit', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+}
+
+/**
+ * Fusionne `origin/<défaut>` dans la branche extraite, avec l'identité du moteur. En cas de conflit, la fusion reste en
+ * cours (marqueurs dans les fichiers) pour que Claude Code la résolve. Ne lève jamais d'erreur : voir « skipped ».
+ */
+export async function mergeDefault(git: GitRunner, dir: string, defaultBranch: string): Promise<MergeResult> {
+  try {
+    // Fusion laissée en cours par un passage précédent : on la garde telle quelle.
+    if (await mergeInProgress(git, dir)) return { status: 'conflict', files: await unmergedFiles(git, dir) };
+    const before = await head(git, dir);
+    const r = await git([...COMMIT_ARGS, 'merge', '--no-edit', '--no-verify', `origin/${defaultBranch}`], { cwd: dir });
+    if (r.code === 0) return { status: (await head(git, dir)) === before ? 'up_to_date' : 'merged' };
+    if (await mergeInProgress(git, dir)) {
+      const files = await unmergedFiles(git, dir);
+      if (files.length) return { status: 'conflict', files };
+      await git(['merge', '--abort'], { cwd: dir });
+    }
+    return { status: 'skipped', reason: gitError('La fusion de la branche par défaut', r).message };
+  } catch (e) {
+    return { status: 'skipped', reason: safeError(e) };
+  }
+}
+
+/**
+ * Ce qui empêche de committer après une fusion : les fichiers encore en conflit, sinon ceux où une ligne ajoutée par
+ * rapport à `origin/<défaut>` est un marqueur de conflit (<<<<<<<, ======= ou >>>>>>>). Indexe tout quand il n'y a plus
+ * de conflit (comme le fait ensuite commitAll).
+ */
+export async function conflictLeftovers(git: GitRunner, dir: string, defaultBranch: string): Promise<string[]> {
+  const unmerged = await unmergedFiles(git, dir);
+  if (unmerged.length) return unmerged;
+  await ok(git, 'L’ajout des fichiers', ['add', '-A'], { cwd: dir });
+  // « diff --check » repère les marqueurs ; les erreurs d'espaces, qu'il signale aussi, sont coupées.
+  const r = await git(
+    ['-c', 'core.quotePath=false', '-c', 'core.whitespace=-trailing-space,-space-before-tab', 'diff','--cached', '--check', '--no-color', `origin/${defaultBranch}`],
+    { cwd: dir },
+  );
+  // 0 : rien à signaler ; 2 : des lignes signalées ; autre : la commande elle-même a échoué.
+  if (r.code !== 0 && r.code !== 2) throw gitError('La recherche des marqueurs de conflit', r);
+  const files = [...r.stdout.matchAll(/^(.+):\d+: leftover conflict marker\r?$/gm)].map((m) => m[1]);
+  return [...new Set(files)];
+}
+
+/**
+ * Commit de tout ce qui a changé (nouveaux fichiers compris) ; termine aussi une fusion en cours. Renvoie faux s'il n'y
+ * avait rien à committer.
+ */
 export async function commitAll(git: GitRunner, dir: string, message: string): Promise<boolean> {
   const status = await ok(git, 'La lecture de l’état du dépôt', ['status', '--porcelain'], { cwd: dir });
-  if (!status.stdout.trim()) return false;
+  // Une fusion résolue entièrement « de notre côté » ne montre aucun changement, mais reste à committer.
+  if (!status.stdout.trim() && !(await mergeInProgress(git, dir))) return false;
   await ok(git, 'L’ajout des fichiers', ['add', '-A'], { cwd: dir });
   await ok(git, 'Le commit', [...COMMIT_ARGS, 'commit', '--no-verify', '-m', message], { cwd: dir });
   return true;

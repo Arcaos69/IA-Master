@@ -17,3 +17,4 @@ export * from './github.ts';
 export * from './chantiers.ts';
 export * from './master-blocks.ts';
 export * from './master.ts';
+export * from './agents.ts';

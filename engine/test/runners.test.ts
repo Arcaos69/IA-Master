@@ -4,7 +4,7 @@ import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { detectAntigravity, detectClaude } from '../src/detect.ts';
 import type { ToolEvent } from '../src/events.ts';
-import { runOfficialTool } from '../src/runners.ts';
+import { createToolRunner, runOfficialTool } from '../src/runners.ts';
 
 const here = new URL('.', import.meta.url).pathname;
 const home = Deno.makeTempDirSync();
@@ -131,7 +131,9 @@ Deno.test('session de travail d’un chantier : environnement propre, permission
   for (const [k, v] of Object.entries(secrets)) Deno.env.set(k, v);
   try {
     const events: ToolEvent[] = [];
-    const r = await runOfficialTool({
+    // Outils simulés : aucun test ne doit déclencher une vraie installation sur une machine sans Node.
+    const runWorker = createToolRunner(() => Promise.resolve(['/outils/node/bin', '/outils/deno/bin']));
+    const r = await runWorker({
       profile: claude,
       model: 'sonnet',
       effort: 'medium',
@@ -154,14 +156,22 @@ Deno.test('session de travail d’un chantier : environnement propre, permission
     assertEquals(env.includes('ANTHROPIC_API_KEY'), false);
     assertStringIncludes(env, `CLAUDE_CONFIG_DIR=${home}/comptes/claude-2`);
     assertStringIncludes(env, 'CLAUDE_CODE_EFFORT_LEVEL=medium');
-    assertStringIncludes(env, 'PATH=');
+    assertStringIncludes(env, 'PATH=/outils/node/bin:/outils/deno/bin:');
+    assertStringIncludes(env, 'NPM_CONFIG_UPDATE_NOTIFIER=false');
+    assertStringIncludes(env, 'DENO_NO_UPDATE_CHECK=1');
+    for (const role of ['AUTHOR', 'COMMITTER']) {
+      assertStringIncludes(env, `GIT_${role}_NAME=IA Master`);
+      assertStringIncludes(env, `GIT_${role}_EMAIL=ia-master@users.noreply.github.com`);
+    }
 
     const args = Deno.readTextFileSync(`${dir}/args-dump.txt`);
     assertStringIncludes(args, '--permission-mode dontAsk');
     assertStringIncludes(args, '--model sonnet');
     assertStringIncludes(args, '--allowedTools Read,Edit,Write');
     assertStringIncludes(args, 'Bash(git commit:*)');
-    assertStringIncludes(args, '--disallowedTools WebFetch,WebSearch,Bash(git push:*)');
+    assertStringIncludes(args, '--disallowedTools WebFetch,WebSearch,Task,Agent,Bash(git push:*)');
+    assertEquals(args.includes(',Agent,Bash(git status'), false, 'pas de sous-agents permis');
+    assertStringIncludes(env, 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1');
     assertEquals(args.includes('--tools '), false, 'pas de liste d’outils restreinte (les règles font foi)');
 
     // Le contexte est donné à Claude Code, mais écrit à côté du clone (jamais dedans : il serait committé), puis supprimé.
@@ -180,4 +190,21 @@ Deno.test('discussion : la session reste en lecture seule (outils limités, pas 
   assertStringIncludes(log, '--tools WebSearch,WebFetch,Read,Glob,Grep');
   assertEquals(log.includes('Bash('), false);
   assertEquals(log.includes('Edit'), false);
+});
+
+Deno.test('discussion : aucune identité git ajoutée à l’environnement', async () => {
+  const dir = `${home}/discussion-env`;
+  const names = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
+  // L'environnement d'une discussion n'est pas nettoyé : on écarte ce que la machine de test définirait déjà.
+  const before = names.map((n) => [n, Deno.env.get(n)] as const);
+  names.forEach((n) => Deno.env.delete(n));
+  Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude-env.sh`);
+  try {
+    await run(claude, { cwd: `${dir}/espace` });
+    const env = Deno.readTextFileSync(`${dir}/env-dump.txt`);
+    for (const n of names) assertEquals(env.includes(`${n}=`), false, `${n} réservé aux chantiers`);
+  } finally {
+    Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude.sh`);
+    for (const [n, v] of before) if (v !== undefined) Deno.env.set(n, v);
+  }
 });

@@ -25,6 +25,9 @@ export default function AppTabs() {
           <TabTrigger name="projets" href="/projets" asChild>
             <TabButton>Projets</TabButton>
           </TabTrigger>
+          <TabTrigger name="agents" href="/agents" asChild>
+            <TabButton>Agents</TabButton>
+          </TabTrigger>
           <TabTrigger name="quotas" href="/quotas" asChild>
             <TabButton>Quotas</TabButton>
           </TabTrigger>

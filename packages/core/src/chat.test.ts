@@ -6,7 +6,10 @@ import {
   defaultChoice,
   isEngineOnline,
   listTargets,
+  mergeMessage,
+  mergeMessages,
   profileDetail,
+  revealStep,
   shortModelLabel,
   shortProfileLabel,
 } from './chat.ts';
@@ -110,4 +113,33 @@ test('titre tiré du premier message', () => {
   assert.equal(chatTitleFrom('  Salut   toi \n ça va ? '), 'Salut toi ça va ?');
   assert.equal(chatTitleFrom(''), 'Nouvelle discussion');
   assert.equal(chatTitleFrom('a'.repeat(100)).length, 60);
+});
+
+test('mergeMessage : une version plus ancienne ne fait pas reculer le texte', () => {
+  const base = { id: 'a', created_at: '2026-12-09T10:00:00Z' };
+  let list = mergeMessage([], { ...base, status: 'running', content: 'Bonjour', updated_at: '2026-12-09T10:00:02.000Z' });
+  list = mergeMessage(list, { ...base, status: 'running', content: 'Bon', updated_at: '2026-12-09T10:00:01.000Z' });
+  assert.equal(list[0].content, 'Bonjour');
+  list = mergeMessage(list, { ...base, status: 'done', content: 'Bonjour !', updated_at: '2026-12-09T10:00:03.000Z' });
+  assert.equal(list[0].status, 'done');
+  // Réponse finie : une version « en cours » arrivée en retard est ignorée, même sans date lisible.
+  list = mergeMessage(list, { ...base, status: 'running', content: 'Bonjour', updated_at: '' });
+  assert.equal(list[0].content, 'Bonjour !');
+  list = mergeMessage(list, { id: 'b', created_at: '2026-12-09T09:00:00Z', status: 'done', content: 'avant', updated_at: '' });
+  assert.deepEqual(list.map((m) => m.id), ['b', 'a']);
+});
+
+test('mergeMessages : relecture fusionnée, messages supprimés retirés', () => {
+  const a = { id: 'a', created_at: '1', status: 'running', content: 'long texte', updated_at: '2026-12-09T10:00:02Z' };
+  const b = { id: 'b', created_at: '2', status: 'done', content: 'x', updated_at: '2026-12-09T10:00:00Z' };
+  const next = mergeMessages([a, b], [{ ...a, content: 'long', updated_at: '2026-12-09T10:00:01Z' }]);
+  assert.deepEqual(next, [a]);
+});
+
+test('revealStep : lettre par lettre, rattrape le retard, jamais au-delà', () => {
+  assert.equal(revealStep(0, 10, 16), 1);
+  assert.equal(revealStep(0, 3000, 16), 160);
+  assert.equal(revealStep(9, 10, 1000), 10);
+  assert.equal(revealStep(12, 10, 16), 10);
+  assert.equal(revealStep(0, 600, 300), 600);
 });

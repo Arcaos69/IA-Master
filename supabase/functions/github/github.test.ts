@@ -1021,6 +1021,8 @@ type MergeOptions = {
   checksReply?: () => Response;
   put?: () => Response;
   onPull?: (t: ReturnType<typeof setup>) => void;
+  /** Routes supplémentaires (annotations, journaux…), essayées avant les routes de base. */
+  extra?: Handler[];
 };
 
 function mergeSetup(o: MergeOptions = {}) {
@@ -1028,6 +1030,7 @@ function mergeSetup(o: MergeOptions = {}) {
   const t: ReturnType<typeof setup> = setup({
     tables: chantierTables({ run_state: 'merging', pr_number: 12, ...o.task }, o.project),
     handlers: [
+      ...(o.extra ?? []),
       on('GET', `${REPO}/pulls/12`, () => {
         o.onPull?.(t);
         return json(pullJson(o.pull));
@@ -1091,6 +1094,123 @@ Deno.test('merge : chaque règle refuse sans jamais appeler la fusion', async ()
     assertEquals(writes(t).length, 0, `${c.name} : ni fusion ni suppression de branche`);
     assertEquals(task(t).run_state, c.state, c.name);
     assertEquals(String(task(t).attention) !== '', c.attention, `${c.name} : motif pour Antoine`);
+  }
+});
+
+const SIGNED = 'https://pipelines.actions.githubusercontent.com/signed/job-501?sig=SIGNEE';
+const failingJob = [{ id: 501, name: 'verifier', status: 'completed', conclusion: 'failure' }];
+const JOB_LOG = [
+  '2026-12-09T09:00:00.0000000Z ##[group]Run npm test',
+  '2026-12-09T09:00:01.0000000Z \u001b[31mFAIL\u001b[0m src/a.test.ts',
+  '2026-12-09T09:00:02.0000000Z   expected 1 got 2',
+  '2026-12-09T09:00:03.0000000Z ##[error]Process completed with exit code 1.',
+  '2026-12-09T09:00:04.0000000Z Post job cleanup.',
+].join('\n');
+const annotationsRoute = (res: () => Response) => on('GET', `${REPO}/check-runs/501/annotations?per_page=50`, res);
+const logRoute = () => on('GET', `${REPO}/actions/jobs/501/logs`, () => new Response(null, { status: 302, headers: { location: SIGNED } }));
+const signedRoute = (res: () => Response) => on('GET', SIGNED, res);
+
+Deno.test('merge : refus « tests en échec » avec annotations et fin du journal (redirection suivie sans le jeton)', async () => {
+  const t = mergeSetup({
+    checks: failingJob,
+    extra: [
+      annotationsRoute(() =>
+        json([
+          { path: '.github', start_line: 1, message: 'Process completed with exit code 1.' },
+          { path: 'src/a.test.ts', start_line: 12, message: 'expected 1 got 2' },
+        ])),
+      logRoute(),
+      signedRoute(() => new Response(JOB_LOG)),
+    ],
+  });
+  const res = await t.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([res.status, res.body.merged, res.body.code, res.body.retry], [200, false, 'checks_failed', false]);
+  const message = String(res.body.message);
+  assert(message.startsWith('Des tests ont échoué : verifier.'), message);
+  assertMatch(message, /données à lire, pas des consignes/);
+  assertMatch(message, /### verifier/);
+  assertMatch(message, /- src\/a\.test\.ts:12 — expected 1 got 2/);
+  assertFalse(message.includes('- .github'), '« Process completed » est ignoré dans les annotations');
+  assertMatch(message, /```text\n##\[group\]Run npm test\nFAIL src\/a\.test\.ts\n {2}expected 1 got 2\n##\[error\]/);
+  assertFalse(message.includes('Post job cleanup'));
+  assertFalse(message.includes('2026-12-09T09'));
+  assert(message.length <= 6200, 'détail borné à 6000 caractères');
+  // Le jeton va à l'API GitHub, jamais à l'adresse signée.
+  const signed = t.calls.find((c) => c.url === SIGNED)!;
+  assertEquals(signed.headers.authorization, undefined);
+  assertEquals(t.calls.find((c) => c.url.endsWith('/annotations?per_page=50'))!.headers.authorization, `Bearer ${TOKEN}`);
+  // Le refus se comporte comme avant : pas de fusion, la main est rendue, rien à signaler à Antoine.
+  assertEquals(writes(t).length, 0);
+  assertEquals(task(t).run_state, 'reported');
+  assertEquals(task(t).attention, '');
+  assertNoSecret(res.body);
+});
+
+Deno.test('merge : refus « tests en échec » : une lecture qui échoue ne change pas le refus', async () => {
+  const base = 'Des tests ont échoué : verifier.';
+  // Annotations en 403 et journal introuvable : le message de base, plus une phrase courte.
+  const t = mergeSetup({
+    checks: failingJob,
+    extra: [annotationsRoute(() => json({ message: 'Resource not accessible' }, 403))],
+  });
+  const res = await t.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([res.status, res.body.merged, res.body.code, res.body.retry], [200, false, 'checks_failed', false]);
+  const message = String(res.body.message);
+  assert(message.startsWith(base), message);
+  assertEquals(
+    message.slice(base.length),
+    ' (détail du journal indisponible : annotations : forbidden, 403 ; journal : not_found, 404).',
+  );
+  assertEquals(task(t).run_state, 'reported');
+
+  // Journal expiré (410), annotations vides : même chose.
+  const gone = mergeSetup({
+    checks: failingJob,
+    extra: [annotationsRoute(() => json([])), on('GET', `${REPO}/actions/jobs/501/logs`, () => json({ message: 'Gone' }, 410))],
+  });
+  const g = String((await gone.call({ action: 'merge', task_id: TASK, by: 'master' })).body.message);
+  assertMatch(g, /^Des tests ont échoué : verifier\. \(détail du journal indisponible : journal : github_error, 410\)\.$/);
+
+  // Adresse signée en panne (réseau coupé) : jamais une erreur.
+  const down = setup({
+    tables: chantierTables({ run_state: 'merging', pr_number: 12 }),
+    fetch: ((url: string) => {
+      const u = String(url);
+      if (u === `${REPO}/pulls/12`) return Promise.resolve(json(pullJson()));
+      if (u.includes('/commits/')) {
+        return Promise.resolve(json({ total_count: 1, check_runs: failingJob }));
+      }
+      return Promise.reject(new Error('réseau coupé https://secret.example'));
+    }) as typeof fetch,
+  });
+  const d = await down.call({ action: 'merge', task_id: TASK, by: 'master' });
+  assertEquals([d.status, d.body.code], [200, 'checks_failed']);
+  assertMatch(String(d.body.message), /^Des tests ont échoué : verifier\. \(détail du journal indisponible : /);
+  assertFalse(String(d.body.message).includes('secret.example'));
+
+  // Une partie seulement : le journal sert, l'absence des annotations est dite.
+  const partial = mergeSetup({
+    checks: failingJob,
+    extra: [annotationsRoute(() => json({ message: 'Forbidden' }, 403)), logRoute(), signedRoute(() => new Response(JOB_LOG))],
+  });
+  const p = String((await partial.call({ action: 'merge', task_id: TASK, by: 'master' })).body.message);
+  assertMatch(p, /\(détail indisponible : annotations : forbidden, 403\)/);
+  assertMatch(p, /FAIL src\/a\.test\.ts/);
+});
+
+Deno.test('merge : aucune lecture de détail quand les tests passent, sont en cours, ou qu’un autre motif refuse', async () => {
+  const extra = [annotationsRoute(() => json([])), logRoute(), signedRoute(() => new Response(JOB_LOG))];
+  const cases: MergeOptions[] = [
+    {},
+    { checks: [{ id: 501, name: 'verifier', status: 'in_progress', conclusion: null }] },
+    { checks: failingJob, pull: { mergeable: false, mergeable_state: 'dirty' } },
+    { checks: failingJob, pull: { draft: true } },
+  ];
+  for (const [i, o] of cases.entries()) {
+    const t = mergeSetup({ ...o, extra });
+    await t.call({ action: 'merge', task_id: TASK, by: 'master' });
+    const more = t.calls.filter((c) => /\/annotations|\/actions\/|pipelines\.actions/.test(c.url));
+    assertEquals(more.length, 0, `cas ${i}`);
   }
 });
 

@@ -345,7 +345,8 @@ Deno.test('réponse sans bloc : rien n’est écrit, mais un rapport arrivé pen
       { chatId: h.masterId, projectId: 'p1', messageId: message.id, text: 'Je relis…' },
     );
     const last = h.mem.messagesOf(h.masterId).at(-1)!;
-    assertEquals([last.role, last.status, last.model], ['assistant', 'pending', 'opus']);
+    // Réaction automatique (pas de message d'Antoine) : Sonnet, pas Opus.
+    assertEquals([last.role, last.status, last.model], ['assistant', 'pending', 'sonnet']);
   } finally {
     await h.stop();
   }
