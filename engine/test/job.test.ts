@@ -720,3 +720,39 @@ Deno.test('buildPrompt : session reprise sans message manqué = message seul', (
   const h = [msg('1', 'user', 'A', 1), masterReply('2', 2, null), msg('3', 'user', 'B', 3)];
   assertEquals(buildPrompt(h, true, 1), 'B');
 });
+
+Deno.test('texte qui s’arrête pendant que l’IA travaille : la fin de la phrase s’affiche sans attendre la suite', async () => {
+  const history = [msg('1', 'user', 'Ajoute un bouton', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model: 'opus' })];
+  const { job, updates, store } = setup(history);
+  let seenWhileWorking = '';
+  const runTool = async (req: ToolRequest) => {
+    req.onEvent({ kind: 'delta', text: 'Je vérifie qu' });
+    req.onEvent({ kind: 'delta', text: 'e le code.' });
+    // L'IA lit des fichiers : plus aucun texte pendant un moment.
+    await new Promise((r) => setTimeout(r, 200));
+    seenWhileWorking = updates.filter((u) => u.content !== undefined).at(-1)?.content ?? '';
+    req.onEvent({ kind: 'break' });
+    req.onEvent({ kind: 'delta', text: 'C’est fait.' });
+    req.onEvent({ kind: 'final', text: 'C’est fait.' });
+    return {};
+  };
+  await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x', flushEveryMs: 50 }, new AbortController().signal);
+  assertEquals(seenWhileWorking, 'Je vérifie que le code.');
+  assertEquals(updates.at(-1)?.status, 'done');
+  assertEquals(updates.at(-1)?.content, 'Je vérifie que le code.\n\nC’est fait.');
+});
+
+Deno.test('pas d’envoi différé après la fin de la réponse', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model: 'sonnet' })];
+  const { job, updates, store } = setup(history);
+  const runTool = fakeRunner([() => [
+    { kind: 'delta', text: 'Sal' },
+    { kind: 'delta', text: 'ut' },
+    { kind: 'final', text: 'Salut' },
+  ]], []);
+  await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x', flushEveryMs: 10_000 }, new AbortController().signal);
+  const count = updates.length;
+  await new Promise((r) => setTimeout(r, 50));
+  assertEquals(updates.length, count);
+  assertEquals(updates.at(-1)?.status, 'done');
+});

@@ -285,9 +285,30 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   let flushing: Promise<void> = Promise.resolve();
   const flushEvery = deps.flushEveryMs ?? 250;
 
+  /** Envoi différé de la fin d'un paquet de texte (voir flush). */
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  const stopTrailing = () => {
+    if (trailing !== undefined) clearTimeout(trailing);
+    trailing = undefined;
+  };
+
+  /**
+   * Enregistre le texte écrit jusqu'ici (au plus toutes les `flushEvery` ms). Un morceau arrivé trop tôt n'est pas perdu :
+   * il part dès que le délai est écoulé. Sans cela, quand l'IA s'arrête d'écrire pour travailler (lire des fichiers,
+   * chercher), la fin de sa phrase restait en attente jusqu'au texte suivant, parfois plusieurs minutes, et l'écran restait
+   * figé au milieu d'un mot (« Je vérifie qu ▌ »).
+   */
   const flush = (force = false) => {
     if (content === flushed) return;
-    if (!force && now() - lastFlush < flushEvery) return;
+    const wait = flushEvery - (now() - lastFlush);
+    if (!force && wait > 0) {
+      trailing ??= setTimeout(() => {
+        trailing = undefined;
+        flush(true);
+      }, wait);
+      return;
+    }
+    stopTrailing();
     lastFlush = now();
     flushed = content;
     const snapshot = content;
@@ -514,6 +535,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             context = e.tokens;
           } else if (e.kind === 'break') {
             newBlock = content.length > 0;
+            // L'IA passe au travail (outil, réflexion) : tout ce qu'elle a écrit s'affiche tout de suite.
+            flush(true);
           } else if (e.kind === 'delta') {
             // Plusieurs blocs de texte (le Master écrit, lit un fichier, puis reprend) : une ligne vide entre eux.
             if (newBlock && e.text) {
@@ -542,6 +565,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       });
     } finally {
       running = false;
+      // Les envois de fin de tentative (bascule, réponse finale) écrivent eux-mêmes le texte : plus d'envoi différé.
+      stopTrailing();
       signal.removeEventListener('abort', relay);
       lastSession = who.id === profile.id ? sessionId : null;
     }
