@@ -32,6 +32,7 @@ import {
 
 import { targetKey } from '@/components/ai-picker';
 import { CodeBlock } from '@/components/code-block';
+import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, ReportCard } from '@/components/master-parts';
@@ -548,10 +549,7 @@ function MessageContent({ text, writing }: { text: string; writing: boolean }) {
     <>
       {parts.map((p, i) =>
         p.kind === 'text' ? (
-          <ThemedText key={i} selectable>
-            {p.text}
-            {writing && i === parts.length - 1 ? ' ▍' : ''}
-          </ThemedText>
+          <MarkdownView key={i} text={p.text} cursor={writing && i === parts.length - 1} />
         ) : (
           <CodeBlock key={i} lang={p.lang} code={p.text} />
         ),
