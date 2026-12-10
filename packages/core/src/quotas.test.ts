@@ -11,7 +11,9 @@ import {
   formatParisClock,
   resumeNotice,
   steerClaudeAccount,
+  summarizeUsage,
   switchNotice,
+  usageSource,
   viewQuota,
 } from './quotas.ts';
 
@@ -143,4 +145,27 @@ test('bascule : choix du compte au départ, textes', () => {
   // L'heure est celle de Paris : 13:32 UTC = 14 h 32 en hiver (UTC+1), 12:05 UTC = 14 h 05 en été (UTC+2).
   assert.equal(resumeNotice('Claude 1', new Date('2026-12-09T13:32:00Z')), 'Reprise programmée à 14 h 32 sur Claude 1');
   assert.equal(formatParisClock(new Date('2026-07-09T12:05:00Z')), '14 h 05');
+});
+
+test('summarizeUsage : totaux par source, la plus gourmande d’abord, période respectée', () => {
+  const at = '2026-12-09T10:00:00Z';
+  const { lines, totalUsd } = summarizeUsage(
+    [
+      { created_at: at, model: 'opus', chat_kind: 'master', usage: { input_tokens: 100, output_tokens: 10, cost_usd: 2 } },
+      { created_at: at, model: 'sonnet', chat_kind: 'master', usage: { cost_usd: 0.5 } },
+      { created_at: at, model: 'sonnet', chat_kind: 'worker', usage: { output_tokens: 5, cost_usd: 1.5 } },
+      { created_at: at, model: 'sonnet', chat_kind: 'worker', usage: { cost_usd: 4 } },
+      { created_at: at, model: 'haiku', chat_kind: 'free', usage: null },
+      { created_at: '2026-12-01T10:00:00Z', model: 'opus', chat_kind: 'master', usage: { cost_usd: 100 } },
+    ],
+    Date.parse('2026-12-08T00:00:00Z'),
+  );
+  assert.equal(totalUsd, 8);
+  assert.deepEqual(lines.map((l) => [l.source, l.replies, l.costUsd, l.share]), [
+    ['chantier', 2, 5.5, 0.6875],
+    ['master', 1, 2, 0.25],
+    ['master_auto', 1, 0.5, 0.0625],
+  ]);
+  assert.equal(lines[1].inputTokens, 100);
+  assert.equal(usageSource({ model: 'opus', chat_kind: 'pilot' }), 'discussion');
 });

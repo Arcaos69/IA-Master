@@ -2,7 +2,7 @@ import type { ChatMessage, EngineProfile } from '@ia-master/core';
 import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import type { ToolEvent } from '../src/events.ts';
-import { buildPrompt, type ChatInfo, type JobStore, type MessagePatch, processJob, type ToolRequest } from '../src/job.ts';
+import { buildPrompt, type ChatInfo, finalReply, masterSessionTooBig, type JobStore, type MessagePatch, processJob, type ToolRequest } from '../src/job.ts';
 import type { QuotaWrite } from '../src/quotas.ts';
 import { explainClaudeError } from '../src/tools/claude.ts';
 
@@ -545,4 +545,55 @@ Deno.test('session de travail d’un chantier : mode « worker », pas d’état
   assertEquals(calls[0].mode, 'worker');
   assertEquals(calls[0].prompt, 'Objectif : …');
   assertEquals(acted, 0);
+});
+
+Deno.test('réponse en plusieurs blocs (texte, outil, texte) : rien n’est coupé à la fin', async () => {
+  const history = [msg('1', 'user', 'Où en est le projet ?', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model: 'opus' })];
+  const { job, updates, store } = setup(history);
+  const runTool = fakeRunner([() => [
+    { kind: 'break' },
+    { kind: 'delta', text: 'Je lis le dépôt.' },
+    { kind: 'break' },
+    { kind: 'delta', text: 'Voici le point complet.' },
+    // Claude Code ne renvoie que le dernier bloc dans « result ».
+    { kind: 'final', text: 'Voici le point complet.' },
+  ]], []);
+  await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x', flushEveryMs: 0 }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.content, 'Je lis le dépôt.\n\nVoici le point complet.');
+});
+
+Deno.test('finalReply : texte diffusé gardé s’il contient la réponse finale, sinon la réponse finale', () => {
+  assertEquals(finalReply('A\n\nB', 'B'), 'A\n\nB');
+  assertEquals(finalReply('', 'B'), 'B');
+  assertEquals(finalReply('A', null), 'A');
+  assertEquals(finalReply('Déb', 'Réponse complète'), 'Réponse complète');
+});
+
+Deno.test('Master : Opus effort élevé pour Antoine, Sonnet effort moyen pour une réaction automatique', async () => {
+  for (const [model, effort] of [['opus', 'high'], ['sonnet', 'medium']]) {
+    const history = [msg('1', 'user', 'Rapport', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model })];
+    const { job, store } = setup(history, {}, 'high', 'master');
+    const calls: ToolRequest[] = [];
+    await processJob(job, { store, profiles: () => [claude], runTool: fakeRunner([() => [{ kind: 'final', text: 'ok' }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+    assertEquals([calls[0].model, calls[0].effort], [model, effort]);
+  }
+});
+
+Deno.test('Master : la session repart propre quand la dernière réponse a relu trop de jetons', async () => {
+  const big = (n: number) => [
+    msg('1', 'user', 'Bonjour', 1),
+    msg('2', 'assistant', 'Salut', 2, { usage: { input_tokens: n } }),
+    msg('3', 'user', 'Et maintenant ?', 3),
+    msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1', model: 'opus' }),
+  ];
+  assertEquals(masterSessionTooBig({ kind: 'master' }, big(400_000)), true);
+  assertEquals(masterSessionTooBig({ kind: 'master' }, big(20_000)), false);
+  assertEquals(masterSessionTooBig({ kind: 'free' }, big(400_000)), false);
+
+  const { job, store } = setup(big(400_000), { 'claude-1': 's1' }, 'high', 'master');
+  const calls: ToolRequest[] = [];
+  await processJob(job, { store, profiles: () => [claude], runTool: fakeRunner([() => [{ kind: 'final', text: 'ok' }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls[0].resume, null);
+  assertEquals(calls[0].systemContext, 'Projet : Site vitrine');
+  assertStringIncludes(calls[0].prompt, 'Voici le début de notre discussion');
 });

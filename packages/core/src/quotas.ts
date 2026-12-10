@@ -196,3 +196,67 @@ export function bestClaudeAccount(readings: QuotaReading[], profileIds: string[]
   usable.sort((a, b) => a.worst - b.worst || a.five - b.five);
   return usable[0].id;
 }
+
+// ---------------------------------------------------------------------------
+// Consommation par source : qui mange les crédits (Master, chantiers, discussions)
+// ---------------------------------------------------------------------------
+
+export type UsageSource = 'master' | 'master_auto' | 'chantier' | 'discussion';
+
+export const USAGE_SOURCE_LABELS: Record<UsageSource, string> = {
+  master: 'Master en Opus (tes messages)',
+  master_auto: 'Master en Sonnet (réactions auto)',
+  chantier: 'Chantiers (Claude Code)',
+  discussion: 'Discussions et pilotage',
+};
+
+export type UsageRow = {
+  created_at: string;
+  model: string | null;
+  usage: { input_tokens?: number; output_tokens?: number; cost_usd?: number } | null;
+  /** Genre de la conversation (chats.kind). */
+  chat_kind: string | null;
+};
+
+export type UsageLine = {
+  source: UsageSource;
+  label: string;
+  replies: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Équivalent au prix de l'API donné par Claude Code (l'abonnement ne facture rien en plus) : sert à comparer. */
+  costUsd: number;
+  /** Part du total (0 à 1), d'après costUsd. */
+  share: number;
+};
+
+export function usageSource(row: Pick<UsageRow, 'model' | 'chat_kind'>): UsageSource {
+  if (row.chat_kind === 'worker') return 'chantier';
+  if (row.chat_kind === 'master') return row.model === 'opus' ? 'master' : 'master_auto';
+  return 'discussion';
+}
+
+/** Totaux par source depuis `sinceMs`, la plus gourmande d'abord ; les sources sans réponse sont omises. */
+export function summarizeUsage(rows: readonly UsageRow[], sinceMs: number): { lines: UsageLine[]; totalUsd: number } {
+  const acc = new Map<UsageSource, Omit<UsageLine, 'share'>>();
+  for (const r of rows) {
+    const at = Date.parse(r.created_at);
+    if (!Number.isFinite(at) || at < sinceMs || !r.usage) continue;
+    const source = usageSource(r);
+    const line = acc.get(source) ?? { source, label: USAGE_SOURCE_LABELS[source], replies: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    line.replies += 1;
+    line.inputTokens += positive(r.usage.input_tokens);
+    line.outputTokens += positive(r.usage.output_tokens);
+    line.costUsd += positive(r.usage.cost_usd);
+    acc.set(source, line);
+  }
+  const totalUsd = [...acc.values()].reduce((s, l) => s + l.costUsd, 0);
+  const lines = [...acc.values()]
+    .map((l) => ({ ...l, share: totalUsd > 0 ? l.costUsd / totalUsd : 0 }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.outputTokens - a.outputTokens);
+  return { lines, totalUsd };
+}
+
+function positive(n: number | undefined): number {
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
+}

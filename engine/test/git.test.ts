@@ -8,11 +8,13 @@ import {
   cloneForChantier,
   commitAll,
   commitsAhead,
+  conflictLeftovers,
   createGit,
   diffStat,
   diffText,
   fetchDefault,
   findSecrets,
+  mergeDefault,
   pushBranch,
 } from '../src/git.ts';
 import { filesContaining, makeRemote, sh } from './helpers.ts';
@@ -111,6 +113,87 @@ Deno.test('fetchDefault : met origin/<défaut> à jour (pour fusionner la branch
     assert((await sh(dir, 'rev-parse', 'origin/main')).trim() !== before);
     assertFalse(await fetchDefault(t.git, dir, 'inexistante', TOKEN));
     assertEquals(filesContaining(t.root + '/code', [TOKEN, B64]), []);
+  } finally {
+    t.clean();
+  }
+});
+
+/** Un chantier cloné, et de quoi faire avancer main sur le « distant » (puis le récupérer). */
+async function setupMerge(t: ReturnType<typeof setup>) {
+  const remote = await makeRemote(t.root);
+  const dir = `${t.root}/code`;
+  await cloneForChantier(t.git, { remote, dir, defaultBranch: 'main', branch: BRANCH, token: TOKEN, parent: t.root });
+  const other = `${t.root}/autre`;
+  await sh(t.root, 'clone', remote, other);
+  const advanceMain = async (file: string, content: string) => {
+    Deno.writeTextFileSync(`${other}/${file}`, content);
+    await sh(other, 'add', '-A');
+    await sh(other, 'commit', '-m', `Avance ${file}`);
+    await sh(other, 'push', 'origin', 'main');
+    assert(await fetchDefault(t.git, dir, 'main', TOKEN));
+  };
+  return { dir, advanceMain };
+}
+
+const parents = async (dir: string) => (await sh(dir, 'log', '-1', '--format=%P')).trim().split(' ').length;
+
+Deno.test('mergeDefault : à jour, puis fusion propre avec un commit du moteur', async () => {
+  const t = setup();
+  try {
+    const { dir, advanceMain } = await setupMerge(t);
+    assertEquals(await mergeDefault(t.git, dir, 'main'), { status: 'up_to_date' });
+    Deno.writeTextFileSync(`${dir}/chantier.ts`, 'export {};\n');
+    await commitAll(t.git, dir, 'Travail');
+    await advanceMain('nouveau.md', 'x\n');
+    assertEquals(await mergeDefault(t.git, dir, 'main'), { status: 'merged' });
+    assertEquals(await parents(dir), 2);
+    assertEquals((await sh(dir, 'log', '-1', '--format=%an <%ae>')).trim(), 'IA Master <ia-master@users.noreply.github.com>');
+    assertEquals(await conflictLeftovers(t.git, dir, 'main'), []);
+    assertEquals((await mergeDefault(t.git, dir, 'inexistante')).status, 'skipped');
+  } finally {
+    t.clean();
+  }
+});
+
+Deno.test('mergeDefault : conflit laissé en cours, signalé tant qu’il reste des marqueurs, terminé par commitAll', async () => {
+  const t = setup();
+  try {
+    const { dir, advanceMain } = await setupMerge(t);
+    Deno.writeTextFileSync(`${dir}/README.md`, '# Chantier\n');
+    await commitAll(t.git, dir, 'Travail');
+    await advanceMain('README.md', '# Main\n');
+    assertEquals(await mergeDefault(t.git, dir, 'main'), { status: 'conflict', files: ['README.md'] });
+    assertStringIncludes(Deno.readTextFileSync(`${dir}/README.md`), '<'.repeat(7));
+    // Un 2e passage ne relance pas de fusion : il retrouve celle en cours.
+    assertEquals(await mergeDefault(t.git, dir, 'main'), { status: 'conflict', files: ['README.md'] });
+    assertEquals(await conflictLeftovers(t.git, dir, 'main'), ['README.md']);
+
+    // « git add » sans avoir retiré les marqueurs : toujours bloqué.
+    await sh(dir, 'add', 'README.md');
+    assertEquals(await conflictLeftovers(t.git, dir, 'main'), ['README.md']);
+    assertEquals(await mergeDefault(t.git, dir, 'main'), { status: 'conflict', files: [] });
+
+    // Résolu entièrement « de notre côté » : aucun changement visible, mais la fusion doit quand même se terminer.
+    Deno.writeTextFileSync(`${dir}/README.md`, '# Chantier\n');
+    assertEquals(await conflictLeftovers(t.git, dir, 'main'), []);
+    assert(await commitAll(t.git, dir, 'Fin de la fusion'));
+    assertEquals(await parents(dir), 2);
+    assertEquals(await mergeDefault(t.git, dir, 'main'), { status: 'up_to_date' });
+  } finally {
+    t.clean();
+  }
+});
+
+Deno.test('conflictLeftovers : marqueurs dans un nouveau fichier ; les espaces en fin de ligne ne comptent pas', async () => {
+  const t = setup();
+  try {
+    const { dir } = await setupMerge(t);
+    Deno.writeTextFileSync(`${dir}/espaces.ts`, 'const a = 1;   \n');
+    assertEquals(await conflictLeftovers(t.git, dir, 'main'), []);
+    for (const [i, marker] of [`${'<'.repeat(7)} HEAD`, '='.repeat(7), `${'>'.repeat(7)} origin/main`].entries()) {
+      Deno.writeTextFileSync(`${dir}/reste-${i}.ts`, `a\n${marker}\nb\n`);
+    }
+    assertEquals((await conflictLeftovers(t.git, dir, 'main')).sort(), ['reste-0.ts', 'reste-1.ts', 'reste-2.ts']);
   } finally {
     t.clean();
   }

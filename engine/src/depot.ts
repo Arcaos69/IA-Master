@@ -264,12 +264,19 @@ const NOT_CONNECTED = new Set(['not_connected', 'reconnect']);
  * où est le code (lecture seule), l'activité récente (commits, PR, CI), ou pourquoi il n'est pas là.
  * Renvoie null quand il n'y a rien à dire (autre discussion, outil autre que Claude Code, projet sans dépôt GitHub).
  */
+/** Note du Master quand le projet n'a pas (ou pas encore) de dépôt GitHub relié. */
+export const MASTER_NO_REPO_NOTE =
+  '## Code du projet\nAucun dépôt GitHub n’est relié à ce projet : le dossier depot/ est vide et aucun chantier ne peut ' +
+  'être lancé. Demande à Antoine de choisir le dépôt dans les infos du projet (carte « GitHub »), et de connecter GitHub ' +
+  'dans Réglages si ce n’est pas fait.';
+
 export async function preparePilotCode(o: PilotCodeDeps): Promise<string | null> {
   // Seul Claude Code reçoit le code : ses outils sont limités à la lecture (Read, Grep, Glob).
   const master = o.chat.kind === 'master';
   if ((o.chat.kind !== 'pilot' && !master) || o.profile.tool !== 'claude' || !o.chat.project_id) return null;
   const ref = parseRepoUrl(await o.loadRepoUrl(o.chat.project_id).catch(() => ''));
-  if (!ref) return null;
+  // Le Master doit savoir pourquoi il n'a pas le code, pour le dire à Antoine au lieu de chercher ailleurs.
+  if (!ref) return master ? MASTER_NO_REPO_NOTE : null;
   const repo = repoFullName(ref);
   const now = o.now?.() ?? new Date();
   const note = (state: PilotCodeState) =>

@@ -30,12 +30,15 @@ import {
   cloneForChantier,
   commitAll,
   commitsAhead,
+  conflictLeftovers,
   currentBranch,
   diffStat,
   diffText,
   fetchDefault,
   findSecrets,
   type GitRunner,
+  mergeDefault,
+  type MergeResult,
   pushBranch,
 } from './git.ts';
 import { type JobDeps, type JobStore, type MessagePatch, processJob, type ToolRunner } from './job.ts';
@@ -149,6 +152,23 @@ function prBody(task: Task, summary: string): string {
   ].join('\n');
 }
 
+/** Consigne placée en tête du prompt quand le moteur vient de fusionner (ou n'a pas pu finir) la branche par défaut. */
+function mergeNote(merge: MergeResult | null, defaultBranch: string): string {
+  if (merge?.status === 'merged') {
+    return `Note d’IA Master : origin/${defaultBranch} vient d’être fusionnée dans ta branche, sans conflit.`;
+  }
+  if (merge?.status !== 'conflict') return '';
+  const what = merge.files.length
+    ? [`Fichiers en conflit :`, ...merge.files.map((f) => `- ${f}`)]
+    : ['Aucun fichier n’est signalé en conflit : vérifie qu’il ne reste aucun marqueur.'];
+  return [
+    `Note d’IA Master : la fusion de origin/${defaultBranch} dans ta branche est en cours, à terminer avant le reste.`,
+    ...what,
+    'Résous les conflits en gardant les deux intentions, retire tous les marqueurs, puis fais « git add » des fichiers résolus.',
+    'Ne committe pas : le moteur termine la fusion.',
+  ].join('\n');
+}
+
 // ---------------------------------------------------------------------------
 // Un passage complet
 // ---------------------------------------------------------------------------
@@ -165,6 +185,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
 
   // 1. Le code : cloné au premier passage, remis à jour ensuite (le jeton ne sert que le temps de ces commandes).
   let defaultBranch = '';
+  let merge: MergeResult | null = null;
   {
     const credentials = await github({ action: 'push_token', task_id: task.id });
     if (!credentials.ok) return failed(`GitHub : ${credentials.message}`);
@@ -178,6 +199,9 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
           const r = await git(['checkout', task.branch], { cwd: code });
           if (r.code !== 0) throw new Error('la branche du chantier est introuvable dans le dossier de travail');
         }
+        // Reprise ou correction : la branche par défaut a pu avancer. Une PR en conflit n'aurait même pas sa CI.
+        merge = await mergeDefault(git, code, defaultBranch);
+        if (merge.status === 'skipped') deps.log(`↳ Branche par défaut non fusionnée : ${redact(merge.reason)}`);
       } else {
         await Deno.remove(code, { recursive: true }).catch(() => {});
         await Deno.mkdir(dir, { recursive: true });
@@ -241,6 +265,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       profiles: deps.profiles,
       runTool: deps.runTool,
       workspace: () => code,
+      promptPrefix: mergeNote(merge, defaultBranch),
       flushEveryMs: deps.flushEveryMs,
       quotas: deps.quotas,
       refreshQuotas: deps.refreshQuotas,
@@ -261,7 +286,15 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   let prNumber: number | null = null;
   let prUrl = '';
   try {
-    await commitAll(git, code, `${task.title}\n\nChantier IA Master ${shortId(task.id)}`);
+    // Garde-fou : ni fusion à moitié résolue, ni marqueur de conflit ne sont committés ou poussés.
+    const leftovers = await conflictLeftovers(git, code, defaultBranch);
+    if (leftovers.length) {
+      return failed(
+        `Conflits non résolus (fichiers en conflit ou marqueurs) dans : ${leftovers.slice(0, 20).join(', ')}` +
+          `${leftovers.length > 20 ? ` et ${leftovers.length - 20} autres` : ''}. Rien n’a été committé ni poussé.`,
+      );
+    }
+    await commitAll(git, code,`${task.title}\n\nChantier IA Master ${shortId(task.id)}`);
     const ahead = await commitsAhead(git, code, defaultBranch);
     if (ahead === 0) {
       problems.push('Claude Code n’a rien changé dans le dépôt : aucune branche poussée, aucune PR.');

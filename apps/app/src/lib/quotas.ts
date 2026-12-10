@@ -1,4 +1,4 @@
-import type { QuotaReading, ScheduledResume } from '@ia-master/core';
+import type { QuotaReading, ScheduledResume, UsageRow } from '@ia-master/core';
 
 import { supabase } from '@/lib/supabase';
 
@@ -48,4 +48,30 @@ export function watchQuotas(onChange: () => void): () => void {
   return () => {
     db.removeChannel(channel);
   };
+}
+
+/**
+ * Réponses des IA depuis `sinceIso`, avec leur consommation et le genre de leur conversation (Master, chantier…).
+ * Lu par pages de 1 000 (limite de l'API), 10 000 réponses au plus.
+ */
+export async function listUsageRows(sinceIso: string): Promise<UsageRow[]> {
+  const db = client();
+  const { data: chats, error: chatsError } = await db.from('chats').select('id, kind');
+  if (chatsError) throw chatsError;
+  const kindOf = new Map(chats.map((c) => [c.id, c.kind as string]));
+  const rows: UsageRow[] = [];
+  for (let page = 0; page < 10; page++) {
+    const { data, error } = await db
+      .from('chat_messages')
+      .select('chat_id, created_at, model, usage')
+      .eq('role', 'assistant')
+      .not('usage', 'is', null)
+      .gte('created_at', sinceIso)
+      .order('created_at')
+      .range(page * 1000, page * 1000 + 999);
+    if (error) throw error;
+    for (const m of data) rows.push({ created_at: m.created_at, model: m.model, usage: m.usage, chat_kind: kindOf.get(m.chat_id) ?? null });
+    if (data.length < 1000) break;
+  }
+  return rows;
 }

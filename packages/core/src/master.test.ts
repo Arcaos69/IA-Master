@@ -30,7 +30,8 @@ test('le contexte du Master donne le rôle, le format exact des six blocs et les
   assert.match(text, /LANCER toi-même/);
   for (const kind of BLOCK_KINDS) assert.match(text, new RegExp('```' + kind + '\\n'), `exemple du bloc ${kind}`);
   // Règles demandées par Antoine.
-  assert.match(text, /2 chantiers travaillent en même temps au maximum/);
+  assert.match(text, /Un seul chantier travaille en même temps/);
+  assert.match(text, /consomme les crédits d’Antoine/);
   assert.match(text, /SEULEMENT après avoir relu le rapport/);
   assert.match(text, /chantiers INDÉPENDANTS/);
   assert.match(text, /complet et autonome/);
@@ -42,6 +43,7 @@ test('le contexte du Master donne le rôle, le format exact des six blocs et les
   assert.match(text, /github\.com\/antoine\/recettes/);
   assert.match(text, /dossier « depot\/ »/);
   assert.match(text, /kit Claude Code d’Antoine/);
+  assert.match(text, /sans advisor Opus ni sous-agents/);
   assert.match(text, /# Projet : Appli de recettes/);
   assert.match(text, /Gérer mes recettes/);
   assert.doesNotMatch(buildMasterContext({ project: fixtureProject({ claude_kit: false }), tasks: [] }), /kit Claude Code d’Antoine/);
@@ -72,7 +74,7 @@ test('l’état des chantiers dit exactement où en est chacun', () => {
   const note = buildMasterStateNote({ project: fixtureProject(), chantiers, notes: [fixtureNote({ body: 'Brancher les notifications' })] });
   assert.match(note, /^\[État automatique d’IA Master/);
   assert.match(note, /Fusion automatique : activée/);
-  assert.match(note, /Chantiers ouverts \(2, 2 en même temps au maximum\)/);
+  assert.match(note, /Chantiers ouverts \(2, 1 en même temps au maximum\)/);
   assert.match(note, /- \[3f9a1c2b\] « Connexion » : En cours · tentative 1/);
   assert.match(note, /- \[4a0b2d3c\] « Accueil » : Rapport reçu · tentative 2 · PR #12 · attend Antoine : Fusion refusée : tests en échec/);
   assert.match(note, /Derniers chantiers terminés :\n- \[5b1c3e4d\] « Ancien » : Fusionné · PR #3/);
