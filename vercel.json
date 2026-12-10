@@ -8,19 +8,19 @@
   "rewrites": [
     {
       "source": "/atelier/discussions/:id",
-      "destination": "/atelier/discussions/[id].html"
+      "destination": "/atelier/discussions/[id]"
     },
     {
       "source": "/projets/tache/:taskId/outils",
-      "destination": "/projets/tache/[taskId]/outils.html"
+      "destination": "/projets/tache/[taskId]/outils"
     },
     {
       "source": "/projets/tache/:taskId",
-      "destination": "/projets/tache/[taskId].html"
+      "destination": "/projets/tache/[taskId]"
     },
     {
       "source": "/projets/:id",
-      "destination": "/projets/[id].html"
+      "destination": "/projets/[id]"
     }
   ],
   "headers": [
