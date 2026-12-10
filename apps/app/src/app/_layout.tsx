@@ -87,7 +87,7 @@ function LoadingScreen() {
   return (
     <ThemedView style={styles.loading}>
       <Animated.View entering={FadeIn.duration(400)} style={styles.brand}>
-        <Image source={require('@/assets/images/splash-icon.png')}style={styles.logo} accessible={false} />
+        <Image source={require('@/assets/images/splash-icon.png')} style={styles.logo} accessible={false} />
         <ThemedText style={styles.name}>IA Master</ThemedText>
       </Animated.View>
     </ThemedView>
