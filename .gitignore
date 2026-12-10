@@ -11,3 +11,4 @@ supabase/.temp/
 # Moteur local
 engine/dist/
 e2e/captures/
+.venv-icones/

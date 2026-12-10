@@ -11,14 +11,18 @@ import {
   useFonts as useDisplayFonts,
 } from '@expo-google-fonts/space-grotesk';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, type Theme } from 'expo-router';
+import { Image } from 'expo-image';
 import * as SplashScreen from 'expo-splash-screen';
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Platform, useColorScheme, View } from 'react-native';
+import { Platform, StyleSheet, useColorScheme } from 'react-native';
+import Animated, { FadeIn } from 'react-native-reanimated';
 
-import { Accent, Colors } from '@/constants/theme';
+import { Accent, Colors, Fonts, Spacing } from '@/constants/theme';
 import { HideSplashScreen } from '@/components/splash';
 import { SetupRequiredScreen } from '@/components/setup-required-screen';
 import { SignInScreen } from '@/components/sign-in-screen';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
@@ -73,13 +77,27 @@ export default function RootLayout() {
 function AuthGate({ children }: { children: ReactNode }) {
   const { session, loading } = useAuth();
   if (!isSupabaseConfigured) return <SetupRequiredScreen />;
-  if (loading) {
-    return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator />
-      </View>
-    );
-  }
+  if (loading) return <LoadingScreen />;
   if (!session) return <SignInScreen />;
   return children;
 }
+
+/** Affiché le temps de retrouver la session : le logo et le nom, rien d'autre. */
+function LoadingScreen() {
+  return (
+    <ThemedView style={styles.loading}>
+      <Animated.View entering={FadeIn.duration(400)} style={styles.brand}>
+        <Image source={require('@/assets/images/splash-icon.png')} style={styles.logo} accessible={false} />
+        <ThemedText style={styles.name}>IA Master</ThemedText>
+      </Animated.View>
+    </ThemedView>
+  );
+}
+
+const styles = StyleSheet.create({
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  brand: { alignItems: 'center', gap: Spacing.three },
+  // Le motif occupe environ 85 % de l'image : 112 px donnent un logo d'environ 96 px.
+  logo: { width: 112, height: 112 },
+  name: { fontFamily: Fonts.display, fontSize: 22, lineHeight: 28 },
+});
