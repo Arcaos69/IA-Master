@@ -17,13 +17,15 @@ type Props = {
   targets: ChatTarget[];
   choice: Choice | null;
   onChange: (choice: Choice) => void;
+  /** Dans une rangée d'outils (zone de saisie) : la liste s'ouvre au-dessus du bouton sans pousser le reste. */
+  compact?: boolean;
 };
 
 /**
  * Choix de l'IA en un seul bouton compact (« Claude 1 · Opus ▾ »).
  * Le toucher ouvre la liste des comptes puis, pour le compte choisi, ses modèles.
  */
-export function AiPicker({ targets, choice, onChange }: Props) {
+export function AiPicker({ targets, choice, onChange, compact }: Props) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
   const current = targets.find((t) => targetKey(t) === choice?.key);
@@ -41,12 +43,16 @@ export function AiPicker({ targets, choice, onChange }: Props) {
   }
 
   return (
-    <View style={styles.wrapper}>
+    <View style={[styles.wrapper, compact && styles.wrapperCompact]}>
       {open && (
         <Animated.View
           entering={FadeIn.duration(150)}
           exiting={FadeOut.duration(100)}
-          style={[styles.panel, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+          style={[
+            styles.panel,
+            compact && styles.panelCompact,
+            { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+          ]}>
           <ThemedText type="label" themeColor="textSecondary">
             Compte
           </ThemedText>
@@ -120,6 +126,9 @@ export function AiPicker({ targets, choice, onChange }: Props) {
 
 const styles = StyleSheet.create({
   wrapper: { gap: Spacing.two, alignItems: 'flex-start' },
+  wrapperCompact: { position: 'relative', flexShrink: 1, minWidth: 0 },
+  // Largeur fixe (pas de maxWidth en %, qui se mesurerait sur le petit bouton) : elle tient sur un téléphone.
+  panelCompact: { position: 'absolute', bottom: '100%', left: 0, width: 270, marginBottom: Spacing.two, zIndex: 20 },
   panel: {
     alignSelf: 'stretch',
     borderWidth: 1,
