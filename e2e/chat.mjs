@@ -26,6 +26,18 @@ const engine = spawn('deno', ['run', '--allow-all', 'test/e2e-engine.ts'], {
 });
 
 // Faux micro (onde réelle) et fausse reconnaissance vocale : le navigateur de test n'a pas celle de Google.
+/** Attend que le champ contienne exactement `attendu` (le message d'erreur donne la dernière valeur vue). */
+async function valeurAttendue(champ, attendu, delai = 10_000) {
+  const fin = Date.now() + delai;
+  let vu = '';
+  while (Date.now() < fin) {
+    vu = await champ.inputValue();
+    if (vu === attendu) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Champ : « ${vu} » au lieu de « ${attendu} »`);
+}
+
 const browser = await chromium.launch({
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
 });
@@ -96,13 +108,11 @@ try {
   await saisie.fill('Note :');
   await page.getByRole('button', { name: 'Dicter un message' }).click();
   await page.getByRole('button', { name: 'Arrêter la dictée' }).waitFor();
-  await page.waitForFunction(() => document.querySelector('[aria-label="Ton message"]')?.value === 'Note : Bonjour tout');
+  await valeurAttendue(saisie, 'Note : Bonjour tout');
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${out}3-dictee.png` });
   await page.getByRole('button', { name: 'Arrêter la dictée' }).click();
-  await page.waitForFunction(
-    () => document.querySelector('[aria-label="Ton message"]')?.value === 'Note : Bonjour tout le monde',
-  );
+  await valeurAttendue(saisie, 'Note : Bonjour tout le monde');
   await page.getByRole('button', { name: 'Dicter un message' }).waitFor();
   await page.getByRole('button', { name: 'Dicter un message' }).click();
   await page.getByRole('button', { name: 'Annuler la dictée' }).click();
