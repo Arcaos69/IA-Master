@@ -46,7 +46,7 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
     : 'Choisir une IA';
 
   const { readings, now } = useQuotas();
-  /** Compte Claude choisi à la main alors qu'un autre est nettement meilleur : on explique avant de changer. */
+  /** Compte Claude choisi à la main alors qu'un autre est conseillé : on explique avant de changer. */
   const [warning, setWarning] = useState<{ picked: ChatTarget; best: ChatTarget; reason: string } | null>(null);
 
   function tryAccount(t: ChatTarget) {
@@ -56,8 +56,11 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
       const ids = [...new Set(claude.map((x) => x.profile.id))];
       const label = (id: string) => shortProfileLabel(claude.find((x) => x.profile.id === id)?.profile.label ?? id);
       const advice = adviseClaudeAccount(readings, ids, t.profile.id, label, now);
-      const best = advice?.reason ? (claude.find((x) => x.profile.id === advice.best && x.engineId === t.engineId) ?? claude.find((x) => x.profile.id === advice.best)) : undefined;
-      if (advice?.reason && best) return setWarning({ picked: t, best, reason: advice.reason });
+      // Tout choix autre que le compte conseillé est expliqué (Antoine peut quand même le garder).
+      const best = advice?.explain
+        ? (claude.find((x) => x.profile.id === advice.best && x.engineId === t.engineId) ?? claude.find((x) => x.profile.id === advice.best))
+        : undefined;
+      if (advice?.explain && best) return setWarning({ picked: t, best, reason: advice.explain });
     }
     pickAccount(t);
   }
