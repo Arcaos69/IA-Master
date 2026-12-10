@@ -74,6 +74,7 @@ begin
   end;
 
   -- La discussion, le chantier et le moteur doivent être à Antoine.
+  -- (c2 a déjà une reprise à faire : les cas qui la visent sont en « faite » pour que seule la clé étrangère refuse.)
   begin
     insert into public.reprises_programmees (chat_id, profile_id, prevue_a)
       values ('00000000-0000-0000-0000-0000000000c9', 'claude-1', '2026-12-10 20:00+00');
@@ -81,9 +82,15 @@ begin
   exception when foreign_key_violation then null;
   end;
   begin
-    insert into public.reprises_programmees (engine_id, chat_id, profile_id, prevue_a)
-      values ('00000000-0000-0000-0000-0000000000f9', '00000000-0000-0000-0000-0000000000c2', 'claude-1', '2026-12-10 20:00+00');
+    insert into public.reprises_programmees (engine_id, chat_id, profile_id, prevue_a, etat)
+      values ('00000000-0000-0000-0000-0000000000f9', '00000000-0000-0000-0000-0000000000c2', 'claude-1', '2026-12-10 20:00+00', 'faite');
     raise exception 'un moteur inconnu aurait dû être refusé';
+  exception when foreign_key_violation then null;
+  end;
+  begin
+    insert into public.reprises_programmees (task_id, chat_id, profile_id, prevue_a, etat)
+      values ('00000000-0000-0000-0000-00000000b009', '00000000-0000-0000-0000-0000000000c2', 'claude-1', '2026-12-10 20:00+00', 'faite');
+    raise exception 'un chantier inconnu aurait dû être refusé';
   exception when foreign_key_violation then null;
   end;
 
@@ -137,11 +144,14 @@ reset role;
 do $$
 begin
   assert exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'reprises_programmees'), 'publiée en temps réel';
+  -- Le chantier d'abord : seule sa reprise (a1) part, les deux autres de c1 restent.
+  delete from public.tasks where id = '00000000-0000-0000-0000-00000000b001';
+  assert not exists (select 1 from public.reprises_programmees where id = '00000000-0000-0000-0000-0000000000a1'), 'reprise supprimée avec son chantier';
+  assert (select count(*) from public.reprises_programmees where chat_id = '00000000-0000-0000-0000-0000000000c1') = 2, 'les autres reprises de la discussion restent';
   delete from public.chats where id = '00000000-0000-0000-0000-0000000000c2';
   assert (select count(*) from public.reprises_programmees where chat_id = '00000000-0000-0000-0000-0000000000c2') = 0, 'reprises supprimées avec la discussion';
   delete from public.chats where id = '00000000-0000-0000-0000-0000000000c1';
-  delete from public.tasks where id = '00000000-0000-0000-0000-00000000b001';
-  assert (select count(*) from public.reprises_programmees) = 0, 'reprises supprimées avec leur discussion et leur chantier';
+  assert (select count(*) from public.reprises_programmees) = 0, 'plus aucune reprise une fois les discussions supprimées';
 end;
 $$;
 rollback;

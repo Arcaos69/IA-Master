@@ -30,8 +30,9 @@ create table public.reprises_programmees (
   foreign key (task_id, owner_id) references public.tasks (id, owner_id) on delete cascade
 );
 
--- Pas de doublon : une seule reprise à faire par discussion.
-create unique index reprises_une_a_faire_par_discussion on public.reprises_programmees (chat_id) where etat = 'a_faire';
+-- Pas de doublon : une seule reprise à faire par discussion. Le propriétaire fait partie de l'index : un autre
+-- utilisateur est ainsi refusé par la clé étrangère, sans rien apprendre sur les reprises de la discussion.
+create unique index reprises_une_a_faire_par_discussion on public.reprises_programmees (owner_id, chat_id) where etat = 'a_faire';
 create index reprises_dues_idx on public.reprises_programmees (engine_id, prevue_a) where etat = 'a_faire';
 
 create trigger reprises_programmees_updated_at before update on public.reprises_programmees
