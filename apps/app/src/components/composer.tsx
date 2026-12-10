@@ -1,5 +1,5 @@
 // Zone de saisie d'une discussion, façon claude.ai : un seul cadre arrondi (pièces jointes, texte, puis la rangée
-// « + », choix de l'IA, Envoyer/Arrêter).
+// « + », choix de l'IA, micro, Envoyer/Arrêter). Pendant la dictée, la rangée devient ✕, onde + chrono, ✓.
 import {
   ACCEPTED_FILE_TYPES,
   attachmentKind,
@@ -25,11 +25,13 @@ import {
 } from 'react-native';
 
 import { AiPicker } from '@/components/ai-picker';
+import { DictationWave, MicIcon } from '@/components/dictation-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { PickedFile } from '@/lib/chat';
+import { useDictation } from '@/lib/dictation';
 import { errorMessage } from '@/lib/errors';
 import { useFilePaste } from '@/lib/web-files';
 
@@ -86,6 +88,7 @@ export function Composer({ inputRef, ...p }: Props) {
   const maxHeight = Math.round(screenHeight * MAX_HEIGHT_RATIO);
   const full = p.files.length + p.pending.length >= MAX_ATTACHMENTS;
   useFilePaste(inputRef, !p.disabled, p.onFiles);
+  const dictation = useDictation({ text: p.text, onChangeText: p.onChangeText, onError: p.onError });
 
   // Web : le champ prend la hauteur de son texte (le navigateur ne le fait pas tout seul), avec défilement au-delà du maximum.
   useEffect(() => {
@@ -124,8 +127,14 @@ export function Composer({ inputRef, ...p }: Props) {
     const ev = e.nativeEvent as TextInputKeyPressEvent['nativeEvent'] & { shiftKey?: boolean };
     if (isWeb && ev.key === 'Enter' && !ev.shiftKey) {
       e.preventDefault();
-      p.onSend();
+      send();
     }
+  }
+
+  function send() {
+    // Le texte affiché part tel quel ; les derniers mots en route ne doivent pas réécrire la zone vidée.
+    if (dictation.listening) dictation.detach();
+    p.onSend();
   }
 
   const noTarget = !p.enginesLoading && p.targets.length === 0;
@@ -169,62 +178,95 @@ export function Composer({ inputRef, ...p }: Props) {
           multiline
           style={[styles.input, { color: theme.text, maxHeight }, !isWeb && { minHeight: MIN_INPUT_HEIGHT }]}
         />
-        <View style={styles.toolbar}>
-          <View style={styles.tools}>
+        {dictation.listening ? (
+          <View style={styles.toolbar}>
             <Pressable
               role="button"
-              aria-label="Joindre une photo ou un fichier"
-              onPress={pickFiles}
-              disabled={p.disabled || full}
-              style={({ pressed }) => [
-                styles.round,
-                { borderColor: theme.border },
-                (p.disabled || full) && styles.off,
-                pressed && styles.pressed,
-              ]}>
-              <ThemedText type="heading" themeColor="textSecondary" style={styles.plus}>
-                +
+              aria-label="Annuler la dictée"
+              onPress={dictation.cancel}
+              style={({ pressed }) => [styles.round, { borderColor: theme.border }, pressed && styles.pressed]}>
+              <ThemedText themeColor="textSecondary" style={styles.cross}>
+                ✕
               </ThemedText>
             </Pressable>
-            {noTarget ? (
-              <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
-                Aucune IA prête.{' '}
-                <Link href="/reglages">
-                  <ThemedText type="linkPrimary">Réglages →</ThemedText>
-                </Link>
-              </ThemedText>
-            ) : (
-              <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} />
-            )}
-            {p.effortLabel ? (
-              <ThemedText type="label" themeColor="textSecondary">
-                {p.effortLabel}
-              </ThemedText>
-            ) : null}
-          </View>
-          {p.active ? (
+            <DictationWave level={dictation.level} color={theme.text} />
             <Pressable
               role="button"
-              aria-label="Arrêter la réponse"
-              onPress={p.onStop}
+              aria-label="Arrêter la dictée"
+              onPress={dictation.stop}
               style={({ pressed }) => [styles.send, pressed && styles.pressed]}>
-              <View style={styles.stopSquare} />
+              <ThemedText style={styles.check}>✓</ThemedText>
             </Pressable>
-          ) : (
-            <Pressable
-              role="button"
-              aria-label="Envoyer le message"
-              onPress={p.onSend}
-              disabled={!p.canSend || p.sending}
-              style={({ pressed }) => [styles.send, (!p.canSend || p.sending) && styles.off, pressed && styles.pressed]}>
-              {p.sending ? (
-                <ActivityIndicator color={Accent.onPrimary} />
+          </View>
+        ) : (
+          <View style={styles.toolbar}>
+            <View style={styles.tools}>
+              <Pressable
+                role="button"
+                aria-label="Joindre une photo ou un fichier"
+                onPress={pickFiles}
+                disabled={p.disabled || full}
+                style={({ pressed }) => [
+                  styles.round,
+                  { borderColor: theme.border },
+                  (p.disabled || full) && styles.off,
+                  pressed && styles.pressed,
+                ]}>
+                <ThemedText type="heading" themeColor="textSecondary" style={styles.plus}>
+                  +
+                </ThemedText>
+              </Pressable>
+              {noTarget ? (
+                <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
+                  Aucune IA prête.{' '}
+                  <Link href="/reglages">
+                    <ThemedText type="linkPrimary">Réglages →</ThemedText>
+                  </Link>
+                </ThemedText>
               ) : (
-                <ThemedText style={styles.arrow}>↑</ThemedText>
+                <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} />
               )}
-            </Pressable>
-          )}
-        </View>
+              {p.effortLabel ? (
+                <ThemedText type="label" themeColor="textSecondary">
+                  {p.effortLabel}
+                </ThemedText>
+              ) : null}
+            </View>
+            <View style={styles.actions}>
+              {isWeb && (
+                <Pressable
+                  role="button"
+                  aria-label="Dicter un message"
+                  onPress={dictation.start}
+                  style={({ pressed }) => [styles.mic, !dictation.supported && styles.off, pressed && styles.pressed]}>
+                  <MicIcon color={theme.textSecondary} />
+                </Pressable>
+              )}
+              {p.active ? (
+                <Pressable
+                  role="button"
+                  aria-label="Arrêter la réponse"
+                  onPress={p.onStop}
+                  style={({ pressed }) => [styles.send, pressed && styles.pressed]}>
+                  <View style={styles.stopSquare} />
+                </Pressable>
+              ) : (
+                <Pressable
+                  role="button"
+                  aria-label="Envoyer le message"
+                  onPress={send}
+                  disabled={!p.canSend || p.sending}
+                  style={({ pressed }) => [styles.send, (!p.canSend || p.sending) && styles.off, pressed && styles.pressed]}>
+                  {p.sending ? (
+                    <ActivityIndicator color={Accent.onPrimary} />
+                  ) : (
+                    <ThemedText style={styles.arrow}>↑</ThemedText>
+                  )}
+                </Pressable>
+              )}
+            </View>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -328,6 +370,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   plus: { lineHeight: 24 },
+  cross: { fontSize: 16, lineHeight: 20 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one },
+  mic: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  check: { color: Accent.onPrimary, fontFamily: Fonts.bold, fontSize: 18, lineHeight: 22 },
   noAi: { flexShrink: 1 },
   send: {
     width: 36,
