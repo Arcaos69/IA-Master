@@ -9,9 +9,11 @@ import { githubCaller, preparePilotCode } from './depot.ts';
 import { createGit } from './git.ts';
 import { type ChatInfo, type JobStore, processJob, type ToolRunner } from './job.ts';
 import { type ClaudeUsage, createClaudeUsage } from './claude-usage.ts';
+import { createClaudeWake } from './claude-wake.ts';
 import { runMasterActions } from './master-actions.ts';
 import type { QuotaWrite } from './quotas.ts';
 import { createRelaunch, startResumes, supabaseResumeStore } from './resumes.ts';
+import { claudeBusy } from './runners.ts';
 import type { Db } from './supabase.ts';
 
 const HEARTBEAT_MS = 30_000;
@@ -121,7 +123,14 @@ export function startEngine(o: {
   // Claude Code ne l'effacent pas.
   let usage: ClaudeUsage | undefined;
   const store = supabaseStore(db, engineId, (q) => usage?.merge(q) ?? q);
-  usage = createClaudeUsage({ profiles: o.profiles, save: store.saveQuota, log });
+  // Jeton expiré faute d'utilisation : Claude Code est « réveillé » pour le renouveler (jamais pendant un travail).
+  usage = createClaudeUsage({
+    profiles: o.profiles,
+    save: store.saveQuota,
+    log,
+    wake: createClaudeWake({ save: store.saveQuota, log }),
+    busy: claudeBusy,
+  });
   // Fin de semaine : la marge gardée suit la plus forte hausse de la jauge semaine vue entre deux lectures.
   const weekPace = createWeekPace();
   const switchSettings = () => weekPace.settings();
