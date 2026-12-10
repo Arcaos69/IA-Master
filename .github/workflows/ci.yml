@@ -119,7 +119,7 @@ jobs:
       - run: deno run --allow-all e2e/cloud-init-extraire.ts /tmp/serveur
       - name: Préparer puis lancer le moteur dans ${{ matrix.image }} (${{ matrix.platform }})
         run: |
-          docker run --rm --platform ${{ matrix.platform }} -v /tmp/serveur:/serveur ${{ matrix.image }} bash -c '
+          docker run --rm --platform ${{ matrix.platform }} -v /tmp/serveur:/serveur -v "$PWD/engine:/moteur:ro" -v "$(command -v deno):/usr/local/bin/deno:ro" ${{ matrix.image }} bash -c '
             set -e
             (command -v useradd || (command -v dnf && dnf install -y shadow-utils)) > /dev/null
             useradd -m iamaster
@@ -133,4 +133,9 @@ jobs:
             out=$(su iamaster -s /bin/bash -c "export IA_MASTER_TROUSSEAU=$IA_MASTER_TROUSSEAU IA_MASTER_CLAUDE_COMPTES=1 IA_MASTER_GEMINI=oui IA_MASTER_CODE_APPAIRAGE=$IA_MASTER_CODE_APPAIRAGE; cd ~; timeout 300 bash /serveur/ia-master-lancer" 2>&1 || true)
             echo "$out" | tail -15
             echo "$out" | grep -q "Appairage refusé\|Code d’appairage inconnu"
+            # Navigateur des IA (Ubuntu seulement) : installé SANS droits d administrateur, puis page, clic, capture.
+            if command -v apt-get > /dev/null; then
+              cp -r /moteur /tmp/moteur && chown -R iamaster: /tmp/moteur
+              su iamaster -s /bin/bash -c "cd /tmp/moteur && timeout 900 deno run --allow-all scripts/essai-navigateur.ts"
+            fi
           '

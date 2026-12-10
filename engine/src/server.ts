@@ -11,6 +11,7 @@ import { registerEngine, startEngine } from './engine.ts';
 import { fileHelloState, startHello } from './hello.ts';
 import { resolveCommand, runTool } from './process.ts';
 import { startGeminiUsage } from './quotas.ts';
+import { browser } from './navigateur.ts';
 import { runOfficialTool } from './runners.ts';
 import { createDb, type Db, supabaseSettings } from './supabase.ts';
 
@@ -142,6 +143,9 @@ export async function runServer(): Promise<void> {
   const gemini = startGeminiUsage({ profiles: () => profiles, save: saveQuota, log });
   const hello = startHello({ profiles: () => profiles, runTool: runOfficialTool, saveQuota, log }, fileHelloState());
   log('✓ Serveur en ligne.');
+  // Navigateur des IA : installé en arrière-plan dès le démarrage, pour être prêt à la première demande.
+  browser.enable();
+  void browser.ensure();
 
   let stopping = false;
   const stop = async (code = 0) => {

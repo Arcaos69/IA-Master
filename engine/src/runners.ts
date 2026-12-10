@@ -3,6 +3,7 @@ import { claudeConfigDir, join } from './config.ts';
 import { ensureDevTools } from './dev-tools.ts';
 import { GIT_EMAIL, GIT_USER } from './git.ts';
 import type { ToolRequest, ToolRunner } from './job.ts';
+import { type Browser, browser as serverBrowser } from './navigateur.ts';
 import { IS_WINDOWS, passthroughEnv, resolveCommand, runTool } from './process.ts';
 import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
 import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
@@ -70,7 +71,7 @@ async function waitForTools(devTools: DevTools, signal: AbortSignal): Promise<st
 
 type DevTools = () => Promise<string[]>;
 
-async function runClaude(req: ToolRequest, devTools: DevTools): Promise<{ error?: string }> {
+async function runClaude(req: ToolRequest, devTools: DevTools, browser: Browser): Promise<{ error?: string }> {
   const tool = resolveCommand('claude');
   if (!tool) return { error: 'Claude Code n’est pas installé sur ton PC.' };
   Deno.mkdirSync(req.cwd, { recursive: true });
@@ -78,6 +79,8 @@ async function runClaude(req: ToolRequest, devTools: DevTools): Promise<{ error?
   const toolDirs = worker ? await waitForTools(devTools, req.signal) : [];
   // Arrêté pendant l'attente : on ne lance rien.
   if (worker && req.signal.aborted) return {};
+  // Navigateur (serveur Linux) : seulement s'il est déjà prêt ; sinon il s'installe en arrière-plan pour la suite.
+  const browserMcpConfig = browser.mcpConfigFile();
   // Le contexte est écrit à côté du dossier de travail d'un chantier (jamais dans le clone : il serait committé).
   const promptDir = worker ? join(req.cwd, '..') : req.cwd;
   const promptFile = join(promptDir, `.ia-master-contexte-${crypto.randomUUID()}.md`);
@@ -85,7 +88,7 @@ async function runClaude(req: ToolRequest, devTools: DevTools): Promise<{ error?
   try {
     const r = await runTool({
       tool,
-      args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile, mode: req.mode }),
+      args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile, mode: req.mode, browserMcpConfig }),
       // Un chantier ne reçoit RIEN de l'environnement du moteur (clés, trousseau, jetons éventuels du serveur).
       env: worker ? workerEnv(passthroughEnv(claudeEnv(req.profile.id, req.effort)), toolDirs) : claudeEnv(req.profile.id, req.effort),
       cleanEnv: worker,
@@ -150,8 +153,8 @@ async function runAntigravity(req: ToolRequest): Promise<{ error?: string }> {
   }
 }
 
-export function createToolRunner(devTools: DevTools = ensureDevTools): ToolRunner {
-  return (req) => (req.profile.tool === 'claude' ? runClaude(req, devTools) : runAntigravity(req));
+export function createToolRunner(devTools: DevTools = ensureDevTools, browser: Browser = serverBrowser): ToolRunner {
+  return (req) => (req.profile.tool === 'claude' ? runClaude(req, devTools, browser) : runAntigravity(req));
 }
 
 export const runOfficialTool: ToolRunner = createToolRunner();
