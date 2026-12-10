@@ -53,6 +53,15 @@ export function formatDuration(ms: number): string {
 export const CLAUDE_SWITCH_SETTINGS = {
   /** À partir de ce pourcentage utilisé sur la fenêtre de 5 h (90 = il reste 10 %), on change de compte. */
   switchAtUsedPct: 90,
+  /** Pareil sur la semaine (7 jours) : une semaine vide bloque le compte plusieurs jours, on garde 5 % de marge. */
+  weekSwitchAtUsedPct: 95,
+  /**
+   * Semaine qui se remet à zéro dans `weekEndHours` heures ou moins : ce qui reste serait perdu, on use le compte au plus
+   * près de 100 %, en gardant juste de quoi finir et passer le travail à l'autre compte. 99 % tant que rien n'est mesuré ;
+   * le moteur l'ajuste d'après la plus forte hausse de la jauge semaine vue entre deux relevés (voir createWeekPace).
+   */
+  weekEndSwitchAtUsedPct: 99,
+  weekEndHours: 24,
   /** Si la remise à zéro arrive dans ce délai (minutes), on attend plutôt que de changer de compte. */
   resetSoonMinutes: 30,
   /** Marge après la remise à zéro avant de reprendre (minutes). */
@@ -60,6 +69,86 @@ export const CLAUDE_SWITCH_SETTINGS = {
 };
 
 export type ClaudeSwitchSettings = typeof CLAUDE_SWITCH_SETTINGS;
+
+/**
+ * Pourcentage à partir duquel une fenêtre fait changer de compte : 90 % sur 5 h ; 95 % sur la semaine, ou 99 % si elle
+ * se remet à zéro dans 24 h ou moins. Null : cette fenêtre ne fait changer de compte qu'une fois pleine ou refusée.
+ */
+export function switchThreshold(window: string, resetsInMs: number | null, settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS): number | null {
+  if (window === 'five_hour') return settings.switchAtUsedPct;
+  if (window !== 'seven_day') return null;
+  const weekEnd = resetsInMs !== null && resetsInMs <= settings.weekEndHours * 3_600_000;
+  return weekEnd ? settings.weekEndSwitchAtUsedPct : settings.weekSwitchAtUsedPct;
+}
+
+/**
+ * Marge de fin de semaine mesurée : la plus forte hausse de la jauge semaine (en points) vue entre deux relevés d'un même
+ * compte, sur les `keep` dernières. C'est ce qu'il faut garder pour que le travail en cours finisse et passe à l'autre
+ * compte avant 100 %. Arrondie au point supérieur, au moins 1, au plus la marge normale de la semaine (5).
+ */
+export function createWeekPace(keep = 20, base: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS) {
+  const last = new Map<string, { pct: number; resetsAt: number }>();
+  const jumps: number[] = [];
+  const margin = () => {
+    const biggest = jumps.length > 0 ? Math.ceil(Math.max(...jumps)) : 100 - base.weekEndSwitchAtUsedPct;
+    return Math.min(100 - base.weekSwitchAtUsedPct, Math.max(1, biggest));
+  };
+  return {
+    /** À appeler avec chaque lot de mesures lues. */
+    observe(readings: QuotaReading[]): void {
+      for (const r of readings) {
+        if (r.tool !== 'claude' || r.window !== 'seven_day' || r.used_pct === null || r.used_pct === undefined) continue;
+        const pct = Number(r.used_pct);
+        const resetsAt = r.resets_at ? Date.parse(r.resets_at) : NaN;
+        if (!Number.isFinite(pct) || !Number.isFinite(resetsAt)) continue;
+        const prev = last.get(r.profile_id);
+        // Même semaine (remise à zéro à moins d'une heure près) et la jauge a monté : c'est une hausse à retenir.
+        if (prev && Math.abs(prev.resetsAt - resetsAt) < 3_600_000 && pct > prev.pct) {
+          jumps.push(pct - prev.pct);
+          if (jumps.length > keep) jumps.shift();
+        }
+        last.set(r.profile_id, { pct, resetsAt });
+      }
+    },
+    /** Points de marge gardés en fin de semaine. */
+    margin,
+    /** Réglages de bascule avec le seuil de fin de semaine mesuré. */
+    settings(): ClaudeSwitchSettings {
+      return { ...base, weekEndSwitchAtUsedPct: 100 - margin() };
+    },
+  };
+}
+
+export type WeekPace = ReturnType<typeof createWeekPace>;
+
+/** Fenêtres qui comptent pour la bascule : 5 h et semaine. */
+const SWITCH_WINDOWS = ['five_hour', 'seven_day'];
+
+/**
+ * Jauge la plus remplie d'un compte Claude (5 h ou semaine), avec son nom court (« 5 h », « 7 j ») et si elle a passé
+ * son seuil de bascule. Null si aucune n'a de pourcentage valable.
+ */
+export function claudeFullestWindow(
+  readings: QuotaReading[],
+  id: string,
+  now: number = Date.now(),
+  settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+): { usedPct: number; name: string; low: boolean } | null {
+  let best: { usedPct: number; name: string; low: boolean } | null = null;
+  for (const window of SWITCH_WINDOWS) {
+    const r = readings.find((x) => x.profile_id === id && x.tool === 'claude' && x.window === window);
+    if (!r) continue;
+    const v = viewQuota(r, now);
+    if (v.usedPct === null) continue;
+    const limit = switchThreshold(window, v.resetsInMs, settings);
+    const low = limit !== null && v.usedPct >= limit;
+    // Une jauge qui a passé son seuil passe devant, même moins remplie (99 % sur 5 h < seuil, 96 % semaine > seuil).
+    if (!best || (low && !best.low) || (low === best.low && v.usedPct > best.usedPct)) {
+      best = { usedPct: v.usedPct, name: window === 'five_hour' ? '5 h' : '7 j', low };
+    }
+  }
+  return best;
+}
 
 export type ClaudeDecision =
   | { action: 'continuer' }
@@ -69,9 +158,9 @@ export type ClaudeDecision =
 type AccountState = {
   /** Le compte n'a aucune mesure Claude valable. */
   unknown: boolean;
-  /** Fenêtre de 5 h presque pleine, ou une limite refusée. */
+  /** Fenêtre de 5 h ou semaine presque pleine, ou une limite refusée. */
   blocked: boolean;
-  /** Pourcentage utilisé sur 5 h (null si inconnu). */
+  /** Pourcentage de la jauge la plus remplie, 5 h ou semaine (null si inconnu). */
   usedPct: number | null;
   /** Temps avant que le compte soit de nouveau utilisable, en millisecondes (null si inconnu). */
   freeInMs: number | null;
@@ -88,8 +177,9 @@ function accountState(readings: QuotaReading[], id: string, now: number, setting
     // Une mesure dont la remise à zéro est passée ne dit plus rien ; le crédit supplémentaire ne bloque pas l'abonnement.
     if (v.state === 'reset' || r.window === 'overage') continue;
     measured = true;
-    const low = r.window === 'five_hour' && v.usedPct !== null && v.usedPct >= settings.switchAtUsedPct;
-    if (r.window === 'five_hour') usedPct = v.usedPct;
+    const limit = switchThreshold(r.window, v.resetsInMs, settings);
+    const low = limit !== null && v.usedPct !== null && v.usedPct >= limit;
+    if (SWITCH_WINDOWS.includes(r.window) && v.usedPct !== null) usedPct = Math.max(usedPct ?? 0, v.usedPct);
     if (low || r.status === 'rejected' || (v.usedPct !== null && v.usedPct >= 100)) {
       blocked = true;
       // Le compte est libre quand TOUTES les limites atteintes sont remises à zéro ; une remise à zéro inconnue = inconnu.
@@ -101,10 +191,11 @@ function accountState(readings: QuotaReading[], id: string, now: number, setting
 
 /**
  * Quel compte Claude pour la suite ? (jamais Gemini)
- *  - le compte actuel a plus de 10 % de marge, ou aucune mesure : on continue (sur refus, le filet de sécurité est le
+ *  - le compte actuel a de la marge (moins de 90 % sur 5 h, moins de 95 % sur la semaine, 99 % si elle se remet à zéro
+ *    dans 24 h), ou aucune mesure : on continue (sur refus, le filet de sécurité est le
  *    changement de compte après coup de processJob) ;
  *  - sinon, si sa remise à zéro arrive dans 30 min ou moins : on reprendra sur CE compte juste après ;
- *  - sinon on bascule vers un autre compte prêt qui n'est pas bloqué. Un autre compte SANS mesure compte comme libre :
+ *  - sinon on bascule vers un autre compte prêt qui n'est pas bloqué, le moins rempli (jauge la plus remplie des deux). Un autre compte SANS mesure compte comme libre :
  *    sans mesure (jeton illisible), mieux vaut le tenter que programmer une attente, comme avant cette fonction ;
  *  - sinon on programme la reprise sur le compte qui se réinitialise le premier.
  * `profileIds` = comptes Claude prêts. `now` en millisecondes.
@@ -166,10 +257,11 @@ export function steerClaudeAccount<P extends { id: string; tool: string; ready: 
   picked: P | null,
   readings: QuotaReading[] | null | undefined,
   now: number = Date.now(),
+  settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
 ): P | null {
   if (!picked || picked.tool !== 'claude' || !readings || readings.length === 0) return picked;
   const ids = profiles.filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
-  const d = decideClaudeAccount(readings, ids, picked.id, now);
+  const d = decideClaudeAccount(readings, ids, picked.id, now, settings);
   return d.action === 'basculer' ? (profiles.find((p) => p.id === d.vers) ?? picked) : picked;
 }
 
@@ -180,9 +272,10 @@ export function formatParisClock(date: Date): string {
   return `${Number(get('hour'))} h ${get('minute')}`;
 }
 
-/** « Claude 1 presque au bout (92 %) : je continue sur Claude 2 ». */
-export function switchNotice(from: string, to: string, usedPct: number | null): string {
-  return `${from} ${usedPct === null ? 'presque au bout' : `presque au bout (${Math.round(usedPct)} %)`} : je continue sur ${to}`;
+/** « Claude 1 presque au bout (92 %) : je continue sur Claude 2 » ; avec la fenêtre : « (96 % sur 7 j) ». */
+export function switchNotice(from: string, to: string, usedPct: number | null, window?: string | null): string {
+  const pct = usedPct === null ? '' : ` (${Math.round(usedPct)} %${window ? ` sur ${window}` : ''})`;
+  return `${from} presque au bout${pct} : je continue sur ${to}`;
 }
 
 /** « Reprise programmée à 14 h 32 sur Claude 1 ». */
@@ -193,7 +286,7 @@ export function resumeNotice(account: string, at: Date): string {
 const RANK: Record<QuotaState, number> = { reset: 0, ok: 1, unknown: 2, warning: 3, full: 4 };
 
 /**
- * Compte Claude à utiliser maintenant : aucun bloqué, puis le moins chargé sur 5 h.
+ * Compte Claude à utiliser maintenant : aucun bloqué, puis le moins chargé (jauge la plus remplie, 5 h ou semaine).
  * Seuls les comptes Claude sont proposés (Gemini reste un secours manuel). Null sans mesure.
  */
 export function bestClaudeAccount(readings: QuotaReading[], profileIds: string[], now = Date.now()): string | null {
@@ -201,7 +294,7 @@ export function bestClaudeAccount(readings: QuotaReading[], profileIds: string[]
     const own = readings.filter((r) => r.profile_id === id && r.tool === 'claude');
     const views = own.map((r) => ({ r, v: viewQuota(r, now) }));
     const worst = Math.max(0, ...views.map((x) => RANK[x.v.state]));
-    const five = views.find((x) => x.r.window === 'five_hour')?.v.usedPct ?? null;
+    const five = claudeFullestWindow(readings, id, now)?.usedPct ?? null;
     return { id, measured: own.length > 0, worst, five: five ?? 50 };
   });
   if (!scored.some((s) => s.measured)) return null;

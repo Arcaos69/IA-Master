@@ -2,9 +2,10 @@
 import {
   attachmentsInstruction,
   CLAUDE_SWITCH_SETTINGS,
+  type ClaudeSwitchSettings,
   type ChatMessage,
   type ClaudeDecision,
-  claudeFiveHourPct,
+  claudeFullestWindow,
   decideClaudeAccount,
   type EngineProfile,
   MASTER_CACHE_WARM_MS,
@@ -18,6 +19,7 @@ import {
   safeFileName,
   shortProfileLabel,
   switchNotice,
+  switchThreshold,
 } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
@@ -112,6 +114,8 @@ export type JobDeps = {
    * Absent = pas de bascule anticipée (le changement de compte après un refus reste actif).
    */
   quotas?: () => Promise<QuotaReading[]>;
+  /** Seuils de bascule (fin de semaine mesurée par le moteur). Absent = réglages par défaut. */
+  switchSettings?: () => ClaudeSwitchSettings;
   /** Relève le pourcentage d'un compte Claude juste avant un lancement (cache de 60 s côté moteur). Ne lève pas d'erreur. */
   refreshQuotas?: (profileId: string) => Promise<void>;
   /** Programme une reprise ; renvoie false si elle n'a pas pu l'être (alors on continue comme avant, sans attendre). */
@@ -292,6 +296,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
 
   // --- Bascule anticipée entre comptes Claude -------------------------------------------------------------------------
 
+  const settingsNow = (): ClaudeSwitchSettings => deps.switchSettings?.() ?? CLAUDE_SWITCH_SETTINGS;
+
   /** Dernière limite « rejected » vue pendant la tentative en cours (sert à décider d'une reprise programmée). */
   let lastRejected: QuotaWrite | null = null;
 
@@ -312,7 +318,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     who: EngineProfile,
     live: QuotaWrite | null,
     refresh: boolean,
-  ): Promise<{ decision: ClaudeDecision; usedPct: number | null } | null> => {
+  ): Promise<{ decision: ClaudeDecision; usedPct: number | null; window: string | null } | null> => {
     if (!deps.quotas || who.tool !== 'claude') return null;
     try {
       if (refresh) await deps.refreshQuotas?.(who.id);
@@ -322,9 +328,11 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         readings.push(asReading(live));
       }
       const ids = deps.profiles().filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
+      const fullest = claudeFullestWindow(readings, who.id, now(), settingsNow());
       return {
-        decision: decideClaudeAccount(readings, ids, who.id, now(), CLAUDE_SWITCH_SETTINGS),
-        usedPct: claudeFiveHourPct(readings, who.id, now()),
+        decision: decideClaudeAccount(readings, ids, who.id, now(), settingsNow()),
+        usedPct: fullest?.usedPct ?? null,
+        window: fullest?.name ?? null,
       };
     } catch {
       return null;
@@ -391,7 +399,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     if (decided && first?.action === 'basculer') {
       const other = readyProfile(first.vers);
       if (other) {
-        const notice = switchNotice(shortProfileLabel(profile.label), shortProfileLabel(other.label), decided.usedPct);
+        const notice = switchNotice(shortProfileLabel(profile.label), shortProfileLabel(other.label), decided.usedPct, decided.window);
         try {
           await store.updateMessage(job.id, { profile_id: other.id, notice });
           current = other;
@@ -439,9 +447,14 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     let checking = false;
     let lastCheckAt = Number.NEGATIVE_INFINITY;
     const watchLimit = (q: QuotaWrite) => {
-      if (!o.watch || mid.once || checking || q.window !== 'five_hour') return;
+      if (!o.watch || mid.once || checking || (q.window !== 'five_hour' && q.window !== 'seven_day')) return;
       const known = q.used_pct !== null;
-      if (q.used_pct !== null && q.used_pct < CLAUDE_SWITCH_SETTINGS.switchAtUsedPct) return;
+      if (q.used_pct !== null) {
+        // Seuil de cette fenêtre : 90 % sur 5 h, 95 % sur la semaine (99 % si elle se remet à zéro dans 24 h).
+        const reset = q.resets_at ? Date.parse(q.resets_at) - now() : NaN;
+        const limit = switchThreshold(q.window, Number.isFinite(reset) ? reset : null, settingsNow());
+        if (limit === null || q.used_pct < limit) return;
+      }
       // Évènement sans pourcentage (le cas habituel) : on relit les mesures de la base, où le relevé de 5 minutes met le
       // vrai pourcentage. Au plus une lecture par minute ; on ne s'arrête de surveiller que lorsqu'on a agi.
       if (!known && now() - lastCheckAt < 60_000) return;
@@ -455,7 +468,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             const to = readyProfile(d.vers);
             if (!to) return;
             mid.to = to;
-            mid.notice = switchNotice(shortProfileLabel(who.label), shortProfileLabel(to.label), decided.usedPct);
+            mid.notice = switchNotice(shortProfileLabel(who.label), shortProfileLabel(to.label), decided.usedPct, decided.window);
           } else if (d.action === 'programmer') {
             const target = readyProfile(d.compte);
             if (!target || !(await scheduleFor(who, d, decided.usedPct)) || !running) return;

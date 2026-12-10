@@ -1,5 +1,5 @@
 // Bascule entre comptes Claude AVANT la limite, reprise programmée, chantier mis en pause (sans réseau, base en mémoire).
-import { chantierBranch, type ChatMessage, type EngineProfile, type QuotaReading, type ScheduledResume } from '@ia-master/core';
+import { chantierBranch, CLAUDE_SWITCH_SETTINGS, type ChatMessage, type EngineProfile, type QuotaReading, type ScheduledResume } from '@ia-master/core';
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { createChantierManager } from '../src/chantiers.ts';
@@ -93,7 +93,7 @@ Deno.test('avant le lancement : compte presque au bout, un autre est libre → o
   assertEquals(calls[0].resume, null, 'pas de session de l’autre compte : historique reconstruit');
   assertStringIncludes(calls[0].prompt, 'IA : Salut');
   assertEquals(calls[0].model, 'opus');
-  const notice = 'Claude 1 presque au bout (92 %) : je continue sur Claude 2';
+  const notice = 'Claude 1 presque au bout (92 % sur 5 h) : je continue sur Claude 2';
   assertEquals(t.updates[0], { profile_id: 'claude-2', notice });
   assertEquals(t.updates.at(-1), { status: 'done', content: 'Voilà', error: null, usage: null, profile_id: 'claude-2', notice });
 });
@@ -182,10 +182,43 @@ Deno.test('pendant la réponse : une mesure à 93 % → la session s’arrête, 
   assertStringIncludes(calls[1].prompt, 'Continue là où l’autre compte s’est arrêté');
   assertStringIncludes(calls[1].prompt, 'Début du travail');
   assertStringIncludes(calls[1].prompt, 'modifications non enregistrées');
-  const notice = 'Claude 1 presque au bout (93 %) : je continue sur Claude 2';
+  const notice = 'Claude 1 presque au bout (93 % sur 5 h) : je continue sur Claude 2';
   assertEquals(t.updates.find((u) => u.profile_id === 'claude-2'), { profile_id: 'claude-2', notice, content: '', error: null });
   assertEquals(t.updates.at(-1), { status: 'done', content: 'Suite du travail', error: null, usage: null, profile_id: 'claude-2', notice });
   assertEquals(t.updates.some((u) => u.status === 'cancelled' || u.status === 'error'), false, 'l’arrêt interne n’est pas une annulation');
+});
+
+const weekEvent = (usedPct: number, resetsInMin: number): ToolEvent => ({
+  kind: 'limit',
+  window: 'seven_day',
+  status: 'allowed_warning',
+  usedPct,
+  resetsAt: new Date(NOW + resetsInMin * 60_000).toISOString(),
+});
+
+Deno.test('pendant la réponse : semaine à 95 % → l’autre compte continue ; dernières 24 h → on va jusqu’au seuil mesuré', async () => {
+  const days = 3 * 24 * 60;
+  const t = chatSetup([reading('claude-1', 20, 180), reading('claude-1', 90, days, NOW, 'seven_day'), reading('claude-2', 20, 180)]);
+  const calls: ToolRequest[] = [];
+  const runTool = longRun([{ kind: 'delta', text: 'Début du travail' }, weekEvent(95, days)], calls);
+  assertEquals(await processJob(t.job, { ...t.deps, runTool }, new AbortController().signal), 'done');
+  assertEquals(calls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
+  assertStringIncludes(calls[1].prompt, 'Début du travail');
+  assertEquals(t.updates.at(-1)?.notice, 'Claude 1 presque au bout (95 % sur 7 j) : je continue sur Claude 2');
+
+  // Semaine qui se remet à zéro dans 10 h : 98 % ne suffit pas à changer de compte (seuil 99 %)…
+  const late = chatSetup([reading('claude-1', 20, 180), reading('claude-1', 90, 600, NOW, 'seven_day'), reading('claude-2', 20, 180)]);
+  const lateCalls: ToolRequest[] = [];
+  const lateRun: ToolRunner = (req) => (lateCalls.push(req), req.onEvent(weekEvent(98, 600)), req.onEvent({ kind: 'final', text: 'Fini' }), Promise.resolve({}));
+  assertEquals(await processJob(late.job, { ...late.deps, runTool: lateRun }, new AbortController().signal), 'done');
+  assertEquals(lateCalls.length, 1);
+  // …sauf si le moteur a mesuré qu’il faut garder 3 points pour passer la main (seuil 97 %).
+  const paced = chatSetup([reading('claude-1', 20, 180), reading('claude-1', 90, 600, NOW, 'seven_day'), reading('claude-2', 20, 180)]);
+  const pacedCalls: ToolRequest[] = [];
+  const pacedRun = longRun([weekEvent(98, 600)], pacedCalls);
+  const switchSettings = () => ({ ...CLAUDE_SWITCH_SETTINGS, weekEndSwitchAtUsedPct: 97 });
+  assertEquals(await processJob(paced.job, { ...paced.deps, runTool: pacedRun, switchSettings }, new AbortController().signal), 'done');
+  assertEquals(pacedCalls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
 });
 
 Deno.test('pendant la réponse : mesure à 93 % mais remise à zéro dans 15 min → reprise programmée, texte déjà reçu gardé', async () => {
@@ -222,7 +255,7 @@ Deno.test('pendant la réponse : évènement SANS pourcentage, mais le relevé d
   };
   assertEquals(await processJob(t.job, { ...t.deps, runTool }, new AbortController().signal), 'done');
   assertEquals(calls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
-  assertEquals(t.updates.at(-1)?.notice, 'Claude 1 presque au bout (93 %) : je continue sur Claude 2');
+  assertEquals(t.updates.at(-1)?.notice, 'Claude 1 presque au bout (93 % sur 5 h) : je continue sur Claude 2');
   assertEquals(t.refreshed, ['claude-1', 'claude-1'], 'relevé avant le lancement, puis avant la relecture pendant la réponse');
 });
 
