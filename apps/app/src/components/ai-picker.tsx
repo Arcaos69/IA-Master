@@ -1,4 +1,12 @@
-import { profileDetail, shortModelLabel, shortProfileLabel, type ChatTarget } from '@ia-master/core';
+import {
+  CLAUDE_SWITCH_SETTINGS,
+  claudeFiveHourPct,
+  claudeUsageLine,
+  profileDetail,
+  shortModelLabel,
+  shortProfileLabel,
+  type ChatTarget,
+} from '@ia-master/core';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
@@ -7,6 +15,7 @@ import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Radius, Spacing } from '@/constants/theme';
+import { useQuotas } from '@/hooks/use-quotas';
 import { useTheme } from '@/hooks/use-theme';
 
 export const targetKey = (t: ChatTarget) => `${t.engineId}/${t.profile.id}`;
@@ -56,34 +65,7 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
           <ThemedText type="label" themeColor="textSecondary">
             Compte
           </ThemedText>
-          {targets.map((t) => {
-            const selected = targetKey(t) === choice?.key;
-            const detail = profileDetail(t.profile.label);
-            return (
-              <Pressable
-                key={targetKey(t)}
-                role="radio"
-                aria-checked={selected}
-                aria-label={shortProfileLabel(t.profile.label)}
-                onPress={() => pickAccount(t)}
-                style={({ pressed }) => [
-                  styles.account,
-                  selected && { backgroundColor: theme.backgroundSelected },
-                  pressed && styles.pressed,
-                ]}>
-                <OnlineDot online={t.online} />
-                <View style={styles.accountText}>
-                  <ThemedText type="smallBold">{shortProfileLabel(t.profile.label)}</ThemedText>
-                  {(detail || !t.online) && (
-                    <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
-                      {t.online ? detail : 'hors ligne : le message partira à son retour'}
-                    </ThemedText>
-                  )}
-                </View>
-                {selected && <View style={styles.tick} />}
-              </Pressable>
-            );
-          })}
+          <AccountList targets={targets} selectedKey={choice?.key} onPick={pickAccount} />
           {current && current.profile.models.length > 1 && (
             <>
               <ThemedText type="label" themeColor="textSecondary" style={styles.modelsTitle}>
@@ -122,6 +104,59 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
       </Pressable>
     </View>
   );
+}
+
+type AccountListProps = {
+  targets: ChatTarget[];
+  selectedKey: string | undefined;
+  onPick: (target: ChatTarget) => void;
+};
+
+/** Comptes avec leur utilisation Claude. Rendu liste ouverte seulement : le suivi des quotas ne vit que là. */
+function AccountList({ targets, selectedKey, onPick }: AccountListProps) {
+  const theme = useTheme();
+  const { readings, now } = useQuotas();
+
+  return targets.map((t) => {
+    const selected = targetKey(t) === selectedKey;
+    const detail = profileDetail(t.profile.label);
+    const claude = t.profile.tool === 'claude';
+    const usage = claude ? claudeUsageLine(readings, t.profile.id, now) : null;
+    const nearlyFull = claude && (claudeFiveHourPct(readings, t.profile.id, now) ?? 0) >= CLAUDE_SWITCH_SETTINGS.switchAtUsedPct;
+    return (
+      <Pressable
+        key={targetKey(t)}
+        role="radio"
+        aria-checked={selected}
+        aria-label={shortProfileLabel(t.profile.label)}
+        onPress={() => onPick(t)}
+        style={({ pressed }) => [
+          styles.account,
+          selected && { backgroundColor: theme.backgroundSelected },
+          pressed && styles.pressed,
+        ]}>
+        <OnlineDot online={t.online} />
+        <View style={styles.accountText}>
+          <ThemedText type="smallBold">{shortProfileLabel(t.profile.label)}</ThemedText>
+          {(detail || !t.online) && (
+            <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+              {t.online ? detail : 'hors ligne : le message partira à son retour'}
+            </ThemedText>
+          )}
+          {usage && (
+            <ThemedText
+              type="small"
+              themeColor="textSecondary"
+              numberOfLines={1}
+              style={nearlyFull && { color: Accent.warning }}>
+              {usage}
+            </ThemedText>
+          )}
+        </View>
+        {selected && <View style={styles.tick} />}
+      </Pressable>
+    );
+  });
 }
 
 const styles = StyleSheet.create({

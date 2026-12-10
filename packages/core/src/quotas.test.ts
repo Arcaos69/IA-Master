@@ -6,6 +6,7 @@ import {
   bestClaudeAccount,
   CLAUDE_SWITCH_SETTINGS,
   claudeFiveHourPct,
+  claudeUsageLine,
   decideClaudeAccount,
   formatDuration,
   formatParisClock,
@@ -168,4 +169,28 @@ test('summarizeUsage : totaux par source, la plus gourmande d’abord, période 
   ]);
   assert.equal(lines[1].inputTokens, 100);
   assert.equal(usageSource({ model: 'opus', chat_kind: 'pilot' }), 'discussion');
+});
+
+test('claudeUsageLine : les % valables d’un compte Claude, rien d’inventé', () => {
+  const week = (p: Partial<QuotaReading>) => reading({ window: 'seven_day', label: '7 jours', ...p });
+  const both = [reading({ used_pct: 41.6 }), week({ used_pct: 18.2 })];
+  assert.equal(claudeUsageLine(both, 'claude-1', now), '5 h : 42 % · 7 j : 18 %');
+  assert.equal(claudeUsageLine([reading({ used_pct: 0 })], 'claude-1', now), '5 h : 0 %');
+  assert.equal(claudeUsageLine([week({ used_pct: 18 })], 'claude-1', now), '7 j : 18 %');
+  // Remise à zéro passée : la mesure ne compte plus.
+  assert.equal(claudeUsageLine([reading({ used_pct: 95, resets_at: at(-1) }), week({ used_pct: 18 })], 'claude-1', now), '7 j : 18 %');
+  assert.equal(claudeUsageLine([reading({ used_pct: 95, resets_at: at(-1) })], 'claude-1', now), null);
+  // Autre compte, autre outil, autre fenêtre, ou pas de pourcentage : ignorés.
+  assert.equal(claudeUsageLine(both, 'claude-2', now), null);
+  assert.equal(
+    claudeUsageLine(
+      [reading({ used_pct: 50, tool: 'antigravity' }), reading({ used_pct: 50, window: 'overage' }), week({})],
+      'claude-1',
+      now,
+    ),
+    null,
+  );
+  assert.equal(claudeUsageLine([], 'claude-1', now), null);
+  // Bornées entre 0 et 100.
+  assert.equal(claudeUsageLine([reading({ used_pct: 130 }), week({ used_pct: -5 })], 'claude-1', now), '5 h : 100 % · 7 j : 0 %');
 });
