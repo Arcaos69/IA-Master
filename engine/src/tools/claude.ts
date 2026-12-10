@@ -1,6 +1,7 @@
 // Claude Code en mode non interactif (claude -p), connecté à l'abonnement Claude du profil.
 // Doc : https://code.claude.com/docs/en/headless — vérifiée le 08/12/2026.
 import { type LimitStatus, limitResetsAt, num, parseJsonLine, str, type ToolEvent } from '../events.ts';
+import { BROWSER_MCP_NAME } from '../navigateur.ts';
 
 export const CLAUDE_MODELS = [
   { id: 'opus', label: 'Claude Opus' },
@@ -46,14 +47,23 @@ export function claudeArgs(o: {
   systemPromptFile?: string | null;
   /** chat : discussion (lecture seule). worker : session de travail d'un chantier. */
   mode?: 'chat' | 'worker';
+  /** Configuration MCP du navigateur (ouvrir des pages, cliquer, capturer) quand il est installé sur le serveur. */
+  browserMcpConfig?: string | null;
 }) {
+  // Tous les outils du serveur MCP « navigateur » (mcp__navigateur__browser_navigate…).
+  const browser = o.browserMcpConfig ? [`mcp__${BROWSER_MCP_NAME}`] : [];
+  // Sauf l'exécution de code Playwright libre : elle tournerait dans le serveur MCP, hors du navigateur.
+  const browserDenied = o.browserMcpConfig ? [`mcp__${BROWSER_MCP_NAME}__browser_run_code_unsafe`] : [];
   // Le message est envoyé sur l'entrée standard : rien de long ni de spécial sur la ligne de commande.
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
   if (o.mode === 'worker') {
-    args.push('--permission-mode', 'dontAsk', '--allowedTools', WORKER_ALLOWED_TOOLS.join(','), '--disallowedTools', WORKER_DENIED_TOOLS.join(','));
+    args.push('--permission-mode', 'dontAsk', '--allowedTools', [...WORKER_ALLOWED_TOOLS, ...browser].join(','), '--disallowedTools', [...WORKER_DENIED_TOOLS, ...browserDenied].join(','));
   } else {
-    args.push('--permission-mode', 'dontAsk', '--tools', CHAT_TOOLS, '--allowedTools', 'WebSearch,WebFetch,Read(./fichiers-joints/**)');
+    args.push('--permission-mode', 'dontAsk', '--tools', CHAT_TOOLS, '--allowedTools', ['WebSearch', 'WebFetch', 'Read(./fichiers-joints/**)', ...browser].join(','));
+    if (browserDenied.length) args.push('--disallowedTools', browserDenied.join(','));
   }
+  // Seul ce serveur MCP : aucune autre configuration MCP du compte n'est chargée.
+  if (o.browserMcpConfig) args.push('--mcp-config', o.browserMcpConfig, '--strict-mcp-config');
   if (o.model) args.push('--model', o.model);
   if (o.resume) args.push('--resume', o.resume);
   if (o.systemPromptFile) args.push('--append-system-prompt-file', o.systemPromptFile);

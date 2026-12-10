@@ -117,6 +117,34 @@ Deno.test('Détection : comptes connectés ou non', async () => {
   assertEquals(ok.models.map((m) => m.id), ['', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
 });
 
+Deno.test('navigateur : donné au Master et aux chantiers seulement (ses outils coûtent des jetons)', async () => {
+  const dir = `${home}/chantier-navigateur`;
+  Deno.mkdirSync(`${dir}/code`, { recursive: true });
+  Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude-env.sh`);
+  try {
+    const browser = { enable: () => {}, ensure: () => Promise.resolve(null), mcpConfigFile: () => '/outils/navigateur/mcp.json' };
+    const run = createToolRunner(() => Promise.resolve([]), browser);
+    for (const withBrowser of [true, false]) {
+      await run({
+        profile: claude,
+        model: 'opus',
+        prompt: 'Regarde le site',
+        systemContext: null,
+        resume: null,
+        cwd: `${dir}/code`,
+        browser: withBrowser,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      });
+      const args = Deno.readTextFileSync(`${dir}/args-dump.txt`);
+      assertEquals(args.includes('--mcp-config /outils/navigateur/mcp.json --strict-mcp-config'), withBrowser);
+      assertEquals(args.includes('mcp__navigateur'), withBrowser);
+    }
+  } finally {
+    Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude.sh`);
+  }
+});
+
 Deno.test('session de travail d’un chantier : environnement propre, permissions limitées, contexte hors du clone', async () => {
   const dir = `${home}/chantier-env`;
   Deno.mkdirSync(`${dir}/code`, { recursive: true });

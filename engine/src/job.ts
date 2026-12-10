@@ -75,6 +75,8 @@ export type ToolRequest = {
   cwd: string;
   /** worker : session de travail d'un chantier (permissions d'écriture, environnement propre). Défaut : discussion. */
   mode?: 'chat' | 'worker';
+  /** Outils du navigateur (Master et chantiers seulement : leurs définitions coûtent des jetons à chaque réponse). */
+  browser?: boolean;
   signal: AbortSignal;
   onEvent: (e: ToolEvent) => void;
 };
@@ -433,6 +435,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         resume,
         cwd,
         mode: chat.kind === 'worker' ? 'worker' : 'chat',
+        browser: chat.kind === 'master' || chat.kind === 'worker',
         signal: inner.signal,
         onEvent: (e) => {
           if (e.kind === 'session') {
