@@ -163,6 +163,9 @@ export function startEngine(o: {
     return buildMasterStateNote({ project, chantiers, notes });
   };
 
+  /** Dernière note automatique envoyée dans chaque session du Master (en mémoire : un redémarrage la renvoie, sans risque). */
+  const noteMemory = new Map<string, { session: string; note: string }>();
+
   const claimLoop = async () => {
     if (claiming || stopped) return;
     claiming = true;
@@ -191,6 +194,7 @@ export function startEngine(o: {
             workspace: (c) => workspaceDir(c.project_id ?? c.id),
             pilotCode: (chat, profile, cwd) => preparePilotCode({ chat, profile, cwd, github, loadRepoUrl, log }),
             masterNote,
+            noteMemory,
             afterReply: async (chat, job, text) => {
               if (!chat.project_id) return;
               await runMasterActions(actionDeps, { chatId: chat.id, projectId: chat.project_id, messageId: job.id, text });

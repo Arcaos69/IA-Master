@@ -94,7 +94,12 @@ export function parseClaudeLine(line: string): ToolEvent[] {
     const ev = o.event as Record<string, unknown> | undefined;
     const delta = ev?.delta as Record<string, unknown> | undefined;
     const block = ev?.content_block as Record<string, unknown> | undefined;
-    if (ev?.type === 'content_block_start' && block?.type === 'text') {
+    const message = ev?.message as Record<string, unknown> | undefined;
+    if (ev?.type === 'message_start' && message?.usage && typeof message.usage === 'object') {
+      const u = message.usage as Record<string, unknown>;
+      const tokens = (num(u.input_tokens) ?? 0) + (num(u.cache_read_input_tokens) ?? 0) + (num(u.cache_creation_input_tokens) ?? 0);
+      if (tokens > 0) events.push({ kind: 'context', tokens });
+    } else if (ev?.type === 'content_block_start' && block?.type === 'text') {
       events.push({ kind: 'break' });
     } else if (ev?.type === 'content_block_delta' && delta?.type === 'text_delta') {
       const text = typeof delta.text === 'string' ? delta.text : '';
@@ -122,6 +127,9 @@ export function parseClaudeLine(line: string): ToolEvent[] {
         output_tokens: num(usage.output_tokens),
         cost_usd: num(o.total_cost_usd),
         duration_ms: num(o.duration_ms),
+        cache_read_tokens: num(usage.cache_read_input_tokens),
+        cache_write_tokens: num(usage.cache_creation_input_tokens),
+        turns: num(o.num_turns),
       },
     });
   }

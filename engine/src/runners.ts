@@ -35,6 +35,14 @@ export function claudeEnv(profileId: string, effort?: string | null): Record<str
 }
 
 /**
+ * Discussion (Master compris) : elle ne committe jamais. Sans les consignes git (commit, PR) ni l'instantané git du
+ * prompt système de Claude Code, chaque tour relit moins de jetons.
+ */
+export function chatEnv(base: Record<string, string>): Record<string, string> {
+  return { ...base, CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' };
+}
+
+/**
  * Environnement d'un chantier : les outils installés par le moteur passent en tête du PATH, sans avis de mise à jour, et
  * git a l'identité du moteur (sans elle, `git merge` échoue sur un serveur sans configuration git).
  */
@@ -90,7 +98,7 @@ async function runClaude(req: ToolRequest, devTools: DevTools, browser: Browser)
       tool,
       args: claudeArgs({ model: req.model, resume: req.resume, systemPromptFile: promptFile, mode: req.mode, browserMcpConfig }),
       // Un chantier ne reçoit RIEN de l'environnement du moteur (clés, trousseau, jetons éventuels du serveur).
-      env: worker ? workerEnv(passthroughEnv(claudeEnv(req.profile.id, req.effort)), toolDirs) : claudeEnv(req.profile.id, req.effort),
+      env: worker ? workerEnv(passthroughEnv(claudeEnv(req.profile.id, req.effort)), toolDirs) : chatEnv(claudeEnv(req.profile.id, req.effort)),
       cleanEnv: worker,
       removeEnv: CLAUDE_ENV_TO_REMOVE,
       cwd: req.cwd,

@@ -87,8 +87,9 @@ export function UsageCard() {
             <View style={[styles.bar, { width: `${Math.max(2, Math.round(l.share * 100))}%` }]} />
           </View>
           <ThemedText type="small" themeColor="textSecondary">
-            {Math.round(l.share * 100)} % · {l.replies} réponse{l.replies > 1 ? 's' : ''} · {tokens(l.inputTokens)} jetons lus ·{' '}
-            {tokens(l.outputTokens)} écrits
+            {Math.round(l.share * 100)} % · {l.replies} réponse{l.replies > 1 ? 's' : ''} · {tokens(l.inputTokens)} jetons lus (
+            {tokens(Math.round(l.inputTokens / l.replies))} par réponse) · {tokens(l.outputTokens)} écrits
+            {l.cacheShare !== null ? ` · ${Math.round(l.cacheShare * 100)} % relus depuis le cache` : ''}
           </ThemedText>
         </View>
       ))}

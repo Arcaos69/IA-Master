@@ -7,6 +7,10 @@ import {
   claudeFiveHourPct,
   decideClaudeAccount,
   type EngineProfile,
+  MASTER_CACHE_WARM_MS,
+  MASTER_COLD_CONTEXT_MAX_TOKENS,
+  MASTER_CONTEXT_MAX_TOKENS,
+  MASTER_MODEL,
   MASTER_SESSION_MAX_TOKENS,
   masterEffortFor,
   type QuotaReading,
@@ -112,6 +116,11 @@ export type JobDeps = {
   refreshQuotas?: (profileId: string) => Promise<void>;
   /** Programme une reprise ; renvoie false si elle n'a pas pu l'être (alors on continue comme avant, sans attendre). */
   scheduleResume?: (resume: NewResume) => Promise<boolean>;
+  /**
+   * Master : dernière note automatique (GitHub, chantiers) envoyée dans chaque session. Une note identique n'est pas
+   * renvoyée : elle resterait dans l'historique et serait relue à chaque tour. Absent = toujours envoyée.
+   */
+  noteMemory?: Map<string, { session: string; note: string }>;
   /** Écrit un fichier (par défaut sur le disque ; remplaçable dans les tests). */
   writeFile?: (path: string, data: Uint8Array) => Promise<void>;
   flushEveryMs?: number;
@@ -129,9 +138,34 @@ function withAttachmentNames(m: ChatMessage): string {
   return `${text}${text ? ' ' : ''}[fichiers joints : ${names.join(', ')}]`;
 }
 
-export function buildPrompt(history: ChatMessage[], hasSession: boolean): string {
+/** Messages manqués par une session reprise : chacun coupé au-delà de cette taille, l'ensemble aussi. */
+const MISSED_MESSAGE_MAX = 8_000;
+const MISSED_MAX = 40_000;
+
+/**
+ * hasSession : la conversation de l'outil est reprise, seul le dernier message part. `since` (Master) : index dans
+ * `history` de la dernière réponse faite dans CETTE session ; les messages venus après (rapports, réponses de l'autre
+ * modèle) sont joints, car la session ne les a pas vus.
+ */
+export function buildPrompt(history: ChatMessage[], hasSession: boolean, since?: number): string {
   const lastUser = [...history].reverse().find((m) => m.role === 'user');
   const message = lastUser?.content ?? '';
+  if (hasSession && lastUser && since !== undefined) {
+    const missed = history
+      .slice(since + 1, history.lastIndexOf(lastUser))
+      .filter((m) => m.content.trim() || (m.attachments ?? []).length);
+    let transcript = '';
+    for (let i = missed.length - 1; i >= 0; i--) {
+      const m = missed[i];
+      const text = withAttachmentNames(m);
+      const cut = text.length > MISSED_MESSAGE_MAX ? `${text.slice(0, MISSED_MESSAGE_MAX)} […] (coupé)` : text;
+      const block = `${m.role === 'user' ? 'Antoine' : 'IA'} : ${cut}\n\n`;
+      if (transcript.length + block.length > MISSED_MAX) break;
+      transcript = block + transcript;
+    }
+    if (!transcript) return message;
+    return `Depuis ta dernière réponse, la discussion a continué sans toi (messages automatiques ou réponses faites par un autre modèle) :\n\n${transcript}---\nNouveau message :\n${message}`;
+  }
   if (hasSession || !lastUser) return message;
   const earlier = history
     .slice(0, history.lastIndexOf(lastUser))
@@ -333,8 +367,20 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
 
   /** Compte qui répond, avec sa conversation à reprendre (null : repartir de l'historique). */
   let current = profile;
-  // Session du Master devenue trop grosse : on repart de l'historique.
-  let resumeId: string | null = masterSessionTooBig(chat, history) ? null : (chat.sessions[profile.id] ?? null);
+  const key = sessionKey(chat, profile.id, job.model);
+  // Session du Master devenue trop grosse (ou trop grosse pour un cache refroidi) : on repart de l'historique.
+  let resumeId: string | null = masterSessionTooBig(chat, history, key, now()) ? null : (chat.sessions[key] ?? null);
+  /** Dernière réponse faite dans cette session : les messages venus après sont joints au prompt (Master). */
+  const sinceIndex = chat.kind === 'master' ? lastReplyIndex(chat, history, key) : -1;
+  // Note automatique identique à celle déjà envoyée dans cette session : on ne la renvoie pas.
+  const noteSlot = `${chat.id}|${key}`;
+  const fullNote = normalizeNote([codeNote, stateNote].filter(Boolean).join('\n'));
+  const noteUnchanged = (resume: string | null) => {
+    const seen = deps.noteMemory?.get(noteSlot);
+    return Boolean(resume && fullNote && seen && seen.session === resume && seen.note === fullNote);
+  };
+  /** Session de la dernière tentative (pour retenir la note envoyée). */
+  let lastSession: string | null = null;
   /** Information de bascule faite avant de lancer (null : aucun changement de compte jusqu'ici). */
   let answeredBy: { profile: EngineProfile; notice: string } | null = null;
 
@@ -381,6 +427,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     limitRejected = false;
     lastRejected = null;
     let sessionId = resume;
+    let context: number | undefined;
+    const notes = noteUnchanged(resume) ? [NOTE_UNCHANGED] : [codeNote, stateNote];
     // Arrêt interne : il ne veut pas dire « Antoine a annulé » (signal), seulement « on change de compte ».
     const inner = new AbortController();
     const relay = () => inner.abort();
@@ -428,7 +476,13 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         profile: who,
         model: job.model,
         effort,
-        prompt: [deps.promptPrefix, buildPrompt(history, Boolean(resume)), instruction, codeNote, stateNote, o.extra]
+        prompt: [
+          deps.promptPrefix,
+          buildPrompt(history, Boolean(resume), resume && who.id === profile.id && sinceIndex >= 0 ? sinceIndex : undefined),
+          instruction,
+          ...notes,
+          o.extra,
+        ]
           .filter(Boolean)
           .join('\n\n'),
         systemContext: resume ? null : chat.system_context || null,
@@ -441,8 +495,10 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
           if (e.kind === 'session') {
             if (e.id !== sessionId) {
               sessionId = e.id;
-              store.saveSession(chat.id, who.id, e.id).catch(() => {});
+              store.saveSession(chat.id, sessionKey(chat, who.id, job.model), e.id).catch(() => {});
             }
+          } else if (e.kind === 'context') {
+            context = e.tokens;
           } else if (e.kind === 'break') {
             newBlock = content.length > 0;
           } else if (e.kind === 'delta') {
@@ -467,13 +523,14 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
           } else {
             finalText = e.text;
             finalError = e.error;
-            usage = e.usage;
+            usage = e.usage && context ? { ...e.usage, context_tokens: context } : e.usage;
           }
         },
       });
     } finally {
       running = false;
       signal.removeEventListener('abort', relay);
+      lastSession = who.id === profile.id ? sessionId : null;
     }
     await deciding;
     if (!finalError && finalText === null && r.error) finalError = r.error;
@@ -575,6 +632,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     usage: usage ?? null,
     ...(answeredBy ? { profile_id: answeredBy.profile.id, notice: answeredBy.notice } : {}),
   });
+  if (deps.noteMemory && fullNote && lastSession) deps.noteMemory.set(noteSlot, { session: lastSession, note: fullNote });
   if (deps.afterReply && chat.kind === 'master' && text) {
     try {
       await deps.afterReply(chat, job, text);
@@ -599,12 +657,55 @@ export function finalReply(streamed: string, final: string | null): string {
 }
 
 /**
- * La session du Master a trop grossi : la dernière réponse a relu plus de MASTER_SESSION_MAX_TOKENS jetons (tout
- * l'historique et les fichiers déjà ouverts, à chaque message). On repart sans session : le contexte du projet et la fin
- * de la discussion suffisent, et chaque message coûte de nouveau peu.
+ * Clé de la session de l'outil dans chats.sessions. Le Master a une session par modèle : Opus (messages d'Antoine)
+ * garde la clé historique (le compte), Sonnet (réactions automatiques) la sienne. Chaque modèle a son propre cache :
+ * partager la session obligeait l'autre modèle à réécrire tout le contexte dans son cache à chaque changement.
  */
-export function masterSessionTooBig(chat: Pick<ChatInfo, 'kind'>, history: readonly ChatMessage[]): boolean {
+export function sessionKey(chat: Pick<ChatInfo, 'kind'>, profileId: string, model: string | null | undefined): string {
+  return chat.kind === 'master' && model && model !== MASTER_MODEL ? `${profileId}:${model}` : profileId;
+}
+
+/** Index (dans history) de la dernière réponse terminée faite avec cette clé de session, ou -1. */
+export function lastReplyIndex(chat: Pick<ChatInfo, 'kind'>, history: readonly ChatMessage[], key: string): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (m.role === 'assistant' && m.status === 'done' && m.profile_id && sessionKey(chat, m.profile_id, m.model) === key) return i;
+  }
+  return -1;
+}
+
+/**
+ * Faut-il repartir sans session (Master seulement) ? Oui quand le contexte de la dernière réponse de cette session
+ * dépasse MASTER_CONTEXT_MAX_TOKENS, ou MASTER_COLD_CONTEXT_MAX_TOKENS si le cache a expiré depuis (reprendre
+ * réécrirait tout le contexte au prix fort). On repart alors avec le contexte du projet et la fin de la discussion.
+ */
+export function masterSessionTooBig(
+  chat: Pick<ChatInfo, 'kind'>,
+  history: readonly ChatMessage[],
+  key?: string,
+  nowMs = Date.now(),
+): boolean {
   if (chat.kind !== 'master') return false;
-  const last = [...history].reverse().find((m) => m.role === 'assistant' && m.status === 'done' && m.usage);
-  return (last?.usage?.input_tokens ?? 0) > MASTER_SESSION_MAX_TOKENS;
+  const index = key === undefined
+    ? history.findLastIndex((m) => m.role === 'assistant' && m.status === 'done' && m.usage)
+    : lastReplyIndex(chat, history, key);
+  const last = index >= 0 ? history[index] : undefined;
+  const usage = last?.usage;
+  if (!last || !usage) return false;
+  const context = usage.context_tokens;
+  if (context === undefined) return (usage.input_tokens ?? 0) > MASTER_SESSION_MAX_TOKENS;
+  if (context > MASTER_CONTEXT_MAX_TOKENS) return true;
+  const at = Date.parse(last.updated_at || last.created_at);
+  const cold = Number.isFinite(at) && nowMs - at > MASTER_CACHE_WARM_MS;
+  return cold && context > MASTER_COLD_CONTEXT_MAX_TOKENS;
+}
+
+/** Remplace la note automatique quand elle n'a pas changé depuis le message précédent de la session. */
+export const NOTE_UNCHANGED =
+  '[Note automatique d’IA Master, ce n’est pas un message d’Antoine] Rien de neuf sur GitHub ni sur les chantiers ' +
+  'depuis la note précédente : elle est toujours valable.';
+
+/** Note sans ses durées relatives (« il y a 3 min ») : elles changent à chaque message sans rien apprendre de neuf. */
+export function normalizeNote(note: string): string {
+  return note.replace(/à l’instant|il y a \d+ (?:min|h|j)|le \d{4}-\d{2}-\d{2}|date inconnue/g, '…').trim();
 }

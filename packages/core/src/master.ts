@@ -18,10 +18,22 @@ export const MASTER_EFFORT = 'high' as const;
 export const MASTER_AUTO_MODEL = 'sonnet';
 export const MASTER_AUTO_EFFORT = 'medium' as const;
 /**
- * Au-delà de ce nombre de jetons lus par la dernière réponse, la session du Master repart propre (avec le contexte du
- * projet et la fin de la discussion) : sinon chaque message relit tout l'historique et tous les fichiers déjà ouverts.
+ * Ancienne règle, gardée pour les réponses enregistrées avant la mesure du contexte : au-delà de ce nombre de jetons
+ * lus par la dernière réponse (tous tours d'outils additionnés), la session du Master repart propre.
  */
 export const MASTER_SESSION_MAX_TOKENS = 250_000;
+/**
+ * Taille de contexte (jetons relus au dernier appel de la dernière réponse) au-delà de laquelle la session du Master
+ * repart propre, avec le contexte du projet et la fin de la discussion : chaque tour d'outil relit tout le contexte.
+ */
+export const MASTER_CONTEXT_MAX_TOKENS = 150_000;
+/**
+ * Cache refroidi (dernière réponse il y a plus de MASTER_CACHE_WARM_MS) : reprendre la session réécrirait tout son
+ * contexte dans le cache, au prix fort. Au-delà de cette taille, repartir propre coûte moins cher.
+ */
+export const MASTER_COLD_CONTEXT_MAX_TOKENS = 60_000;
+/** Durée de vie du cache de Claude Code sur un abonnement (1 h), avec une marge. */
+export const MASTER_CACHE_WARM_MS = 55 * 60 * 1000;
 /** Modèle de Claude Code sur un chantier : Sonnet, sans advisor ni sous-agents (économie de crédits). */
 export const WORKER_MODEL = 'sonnet';
 

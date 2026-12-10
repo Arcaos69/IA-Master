@@ -7,16 +7,30 @@ export type ToolEvent =
   /** Un nouveau bloc de texte commence (après un outil, par exemple) : séparé du précédent par une ligne vide. */
   | { kind: 'break' }
   | { kind: 'final'; text: string; error?: string; usage?: Usage }
+  /**
+   * Un appel au modèle commence (Claude Code : un par tour d'outil). tokens = taille du contexte relu à cet appel
+   * (cache compris) : sert à savoir quand une session est devenue trop grosse.
+   */
+  | { kind: 'context'; tokens: number }
   | { kind: 'limit'; window: string; status: LimitStatus | null; usedPct: number | null; resetsAt: string | null };
 
 /** État d'une limite d'abonnement vu par l'outil : sous le seuil, proche de la limite, atteinte. */
 export type LimitStatus = QuotaStatus;
 
 export type Usage = {
+  /** Total relu sur toute la réponse (chaque tour d'outil relit tout le contexte), cache compris. */
   input_tokens?: number;
   output_tokens?: number;
   cost_usd?: number;
   duration_ms?: number;
+  /** Part de input_tokens relue depuis le cache (peu coûteuse). */
+  cache_read_tokens?: number;
+  /** Part de input_tokens écrite dans le cache (la plus coûteuse). */
+  cache_write_tokens?: number;
+  /** Nombre d'appels au modèle pendant la réponse (un par tour d'outil). */
+  turns?: number;
+  /** Taille du contexte au dernier appel : ce que le prochain message relira au minimum. */
+  context_tokens?: number;
 };
 
 export function num(v: unknown): number | undefined {

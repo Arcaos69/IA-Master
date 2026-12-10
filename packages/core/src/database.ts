@@ -167,6 +167,14 @@ export type ChatUsage = {
   /** Estimation de l'outil ; avec un abonnement, rien n'est facturé en plus. */
   cost_usd?: number;
   duration_ms?: number;
+  /** Part de input_tokens relue depuis le cache (peu coûteuse). Absent sur les réponses plus anciennes. */
+  cache_read_tokens?: number;
+  /** Part de input_tokens écrite dans le cache (la plus coûteuse). */
+  cache_write_tokens?: number;
+  /** Appels au modèle pendant la réponse (un par tour d'outil). */
+  turns?: number;
+  /** Taille du contexte au dernier appel de la réponse. */
+  context_tokens?: number;
 };
 
 export type ChatMessage = {
