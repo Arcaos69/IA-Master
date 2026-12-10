@@ -3,8 +3,10 @@ import type { EngineProfile } from '@ia-master/core';
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { CLAUDE_USAGE_URL, createClaudeUsage, parseClaudeUsage } from '../src/claude-usage.ts';
+import { CLAUDE_WAKE_ARGS, createClaudeWake } from '../src/claude-wake.ts';
 import type { QuotaWrite } from '../src/quotas.ts';
 import { redact } from '../src/redact.ts';
+import { claudeBusy, runOfficialTool } from '../src/runners.ts';
 
 const claude1: EngineProfile = { id: 'claude-1', tool: 'claude', label: 'Claude (compte 1)', ready: true, models: [] };
 const claude2: EngineProfile = { id: 'claude-2', tool: 'claude', label: 'Claude (compte 2)', ready: true, models: [] };
@@ -145,4 +147,156 @@ Deno.test('relève : démarrage (premier relevé tout de suite) et arrêt', asyn
   await new Promise((r) => setTimeout(r, 20));
   handle.stop();
   assertEquals(calls.length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// Réveil de Claude Code (jeton expiré faute d'utilisation)
+// ---------------------------------------------------------------------------
+
+const NOW = Date.parse('2026-12-09T10:00:00Z');
+const HOUR = 3_600_000;
+
+/** Un compte dont le jeton expire dans `expiresIn` ms ; le réveil le renouvelle (sauf `renews: false`). */
+function wakeSetup(o: { expiresIn?: number; renews?: boolean; statuses?: number[]; error?: string; busy?: () => boolean; profiles?: EngineProfile[] } = {}) {
+  let credentials = { accessToken: TOKEN, expiresAt: NOW + (o.expiresIn ?? -1000) };
+  const woken: string[] = [];
+  const statuses = [...(o.statuses ?? [])];
+  const used: string[] = [];
+  const s = setup({
+    profiles: () => o.profiles ?? [claude1],
+    readCredentials: () => Promise.resolve(credentials),
+    busy: o.busy,
+    wake: (profile) => {
+      woken.push(profile.id);
+      if (o.renews !== false) credentials = { accessToken: `${TOKEN}-neuf`, expiresAt: NOW + 24 * HOUR };
+      return Promise.resolve(o.error);
+    },
+    fetch: ((_url: string, init: RequestInit) => {
+      used.push((init.headers as Record<string, string>).authorization);
+      return Promise.resolve(new Response(JSON.stringify(BODY), { status: statuses.shift() ?? 200 }));
+    }) as typeof fetch,
+  });
+  const tick = () => s.usage.refresh(undefined, { wake: true });
+  return { ...s, woken, used, tick };
+}
+
+Deno.test('réveil : jeton expiré → Claude Code est réveillé puis le relevé est fait avec le nouveau jeton', async () => {
+  const { tick, woken, used, saved, logs } = wakeSetup();
+  assertEquals(await tick(), 3);
+  assertEquals(woken, ['claude-1']);
+  assertEquals(used, [`Bearer ${TOKEN}-neuf`]);
+  assertEquals(saved.length, 3);
+  assertEquals(logs, []);
+});
+
+Deno.test('réveil : jeton qui expire bientôt → réveil ; jeton valide → pas de réveil', async () => {
+  const soon = wakeSetup({ expiresIn: 3 * 60_000 });
+  await soon.tick();
+  assertEquals(soon.woken, ['claude-1']);
+  const valid = wakeSetup({ expiresIn: HOUR });
+  assertEquals(await valid.tick(), 3);
+  assertEquals(valid.woken, []);
+});
+
+Deno.test('réveil : HTTP 401 → réveil puis nouveau relevé', async () => {
+  const { tick, woken, used, logs } = wakeSetup({ expiresIn: HOUR, statuses: [401] });
+  assertEquals(await tick(), 3);
+  assertEquals(woken, ['claude-1']);
+  assertEquals(used, [`Bearer ${TOKEN}`, `Bearer ${TOKEN}-neuf`]);
+  assertEquals(logs, []);
+});
+
+Deno.test('réveil : un seul par compte toutes les 2 h, échec journalisé une seule fois et sans le jeton', async () => {
+  const { tick, woken, logs, advance } = wakeSetup({ renews: false, error: `refusé : ${TOKEN}`, profiles: [claude1, claude2] });
+  // 24 relevés de 5 min en 5 min : de 0 à 1 h 55.
+  for (let i = 0; i < 24; i++) {
+    assertEquals(await tick(), 0);
+    advance(5 * 60_000);
+  }
+  assertEquals(woken, ['claude-1', 'claude-2']);
+  assertEquals(logs.length, 2, logs.join('\n'));
+  assertStringIncludes(logs[0], 'n’a pas renouvelé');
+  assertEquals(logs.some((l) => l.includes(TOKEN)), false);
+  // 2 h après : un nouveau réveil, sans nouvelle ligne.
+  await tick();
+  assertEquals(woken.length, 4);
+  assertEquals(logs.length, 2);
+});
+
+Deno.test('réveil : 401 persistant → un seul réveil et une seule ligne de journal', async () => {
+  const { tick, woken, logs, advance } = wakeSetup({ expiresIn: 24 * HOUR, statuses: [401, 401, 401, 401] });
+  for (let i = 0; i < 3; i++) {
+    await tick();
+    advance(5 * 60_000);
+  }
+  assertEquals(woken, ['claude-1']);
+  assertEquals(logs.length, 1, logs.join('\n'));
+});
+
+Deno.test('réveil : jamais pendant un travail en cours, ni pour un compte pas prêt, ni juste avant un lancement', async () => {
+  let busy = true;
+  const s = wakeSetup({ busy: () => busy });
+  await s.tick();
+  assertEquals(s.woken, []);
+  // Le travail est fini : le réveil n'a pas consommé son délai de 2 h.
+  busy = false;
+  s.advance(5 * 60_000);
+  await s.tick();
+  assertEquals(s.woken, ['claude-1']);
+
+  const notReady = wakeSetup({ profiles: [{ ...claude1, ready: false }, gemini] });
+  await notReady.tick();
+  assertEquals(notReady.woken, []);
+
+  const launch = wakeSetup();
+  await launch.usage.refresh('claude-1');
+  assertEquals(launch.woken, []);
+});
+
+Deno.test('réveil : un lancement n’attend pas un réveil en cours', async () => {
+  let finish = () => {};
+  const { usage } = setup({
+    profiles: () => [claude1],
+    readCredentials: () => Promise.resolve({ accessToken: TOKEN, expiresAt: 1 }),
+    wake: () => new Promise((resolve) => (finish = () => resolve(undefined))),
+  });
+  const periodic = usage.refresh(undefined, { wake: true });
+  await new Promise((r) => setTimeout(r, 5));
+  assertEquals(await usage.refresh('claude-1'), 0);
+  finish();
+  await periodic;
+});
+
+Deno.test('réveil réel : Haiku, sans outil ni session, dans le dossier du compte ; limites enregistrées ; compte occupé pendant un lancement', async () => {
+  const dir = await Deno.makeTempDir();
+  const env = {
+    IA_MASTER_HOME: dir,
+    IA_MASTER_CLAUDE_CMD: new URL('./fixtures/fake-claude.sh', import.meta.url).pathname,
+    FAKE_LOG: `${dir}/log.txt`,
+    ANTHROPIC_API_KEY: 'sk-ne-doit-pas-passer',
+  };
+  const before = Object.keys(env).map((k) => [k, Deno.env.get(k)] as const);
+  for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
+  try {
+    const saved: QuotaWrite[] = [];
+    const wake = createClaudeWake({ save: (q) => (saved.push(q), Promise.resolve()), log: () => {} });
+    assertEquals(await wake(claude1, new AbortController().signal), undefined);
+    const log = await Deno.readTextFile(env.FAKE_LOG);
+    assertStringIncludes(log, `ARGS:${CLAUDE_WAKE_ARGS.join(' ')}`);
+    assertStringIncludes(log, `CONFIG:${dir}/comptes/claude-1`);
+    assertStringIncludes(log, 'APIKEY:absente');
+    assertEquals(saved.map((q) => q.window), ['five_hour']);
+
+    const run = runOfficialTool({
+      profile: claude1, model: 'haiku', prompt: 'x', systemContext: null, resume: null, cwd: `${dir}/espace`,
+      signal: new AbortController().signal, onEvent: () => {},
+    });
+    assertEquals(claudeBusy('claude-1'), true);
+    assertEquals(claudeBusy('claude-2'), false);
+    await run;
+    assertEquals(claudeBusy('claude-1'), false);
+  } finally {
+    for (const [k, v] of before) v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
+    await Deno.remove(dir, { recursive: true });
+  }
 });
