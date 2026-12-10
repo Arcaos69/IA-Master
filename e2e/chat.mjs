@@ -25,11 +25,42 @@ const engine = spawn('deno', ['run', '--allow-all', 'test/e2e-engine.ts'], {
   stdio: ['ignore', 'inherit', 'inherit'],
 });
 
-const browser = await chromium.launch();
+// Faux micro (onde réelle) et fausse reconnaissance vocale : le navigateur de test n'a pas celle de Google.
+const browser = await chromium.launch({
+  args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+});
+const fakeSpeech = () => {
+  class FakeRecognition {
+    constructor() {
+      this.onresult = this.onerror = this.onend = this.onspeechstart = this.onspeechend = null;
+    }
+    start() {
+      const r = (text, isFinal) => Object.assign([{ transcript: text }], { isFinal });
+      this.timers = [
+        setTimeout(() => this.onspeechstart?.(), 100),
+        setTimeout(() => this.onresult?.({ results: [r('bonjour tout', false)] }), 300),
+      ];
+      this.done = () => this.onresult?.({ results: [r('bonjour tout le monde', true)] });
+    }
+    stop() {
+      this.timers.forEach(clearTimeout);
+      setTimeout(() => {
+        this.done();
+        this.onend?.();
+      }, 50);
+    }
+    abort() {
+      this.timers.forEach(clearTimeout);
+      setTimeout(() => this.onend?.(), 10);
+    }
+  }
+  window.webkitSpeechRecognition = FakeRecognition;
+};
 let failed = false;
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.on('pageerror', (e) => console.log('Erreur de page :', e.message));
+  await page.addInitScript(fakeSpeech);
   await page.goto(BASE_URL);
   await page.getByLabel('E-mail').fill(email);
   await page.getByLabel('Mot de passe').fill(password);
@@ -61,6 +92,25 @@ try {
   await page.getByText('Salut Antoine', { exact: true }).waitFor({ timeout: 30_000 });
   await page.screenshot({ path: `${out}3-gemini.png` });
 
+  // Dictée : le texte dicté s'ajoute au brouillon sans l'envoyer ; Annuler rend le brouillon d'avant.
+  await saisie.fill('Note :');
+  await page.getByRole('button', { name: 'Dicter un message' }).click();
+  await page.getByRole('button', { name: 'Arrêter la dictée' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Ton message"]')?.value === 'Note : Bonjour tout');
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${out}3-dictee.png` });
+  await page.getByRole('button', { name: 'Arrêter la dictée' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Ton message"]')?.value === 'Note : Bonjour tout le monde',
+  );
+  await page.getByRole('button', { name: 'Dicter un message' }).waitFor();
+  await page.getByRole('button', { name: 'Dicter un message' }).click();
+  await page.getByRole('button', { name: 'Annuler la dictée' }).click();
+  await page.waitForTimeout(300);
+  const apresAnnulation = await saisie.inputValue();
+  if (apresAnnulation !== 'Note : Bonjour tout le monde') throw new Error(`Annuler la dictée : « ${apresAnnulation} »`);
+  await saisie.fill('');
+
   // Rechargement : l'historique est conservé.
   await page.reload();
   await page.getByText('Salut Antoine', { exact: true }).waitFor({ timeout: 15_000 });
@@ -73,6 +123,7 @@ try {
   await page.screenshot({ path: `${out}4-reglages.png`, fullPage: true });
 
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await phone.addInitScript(fakeSpeech);
   await phone.goto(BASE_URL);
   await phone.getByLabel('E-mail').fill(email);
   await phone.getByLabel('Mot de passe').fill(password);
@@ -83,6 +134,11 @@ try {
   await phone.getByText('Bonjour', { exact: true }).first().click();
   await phone.getByText('Salut Antoine', { exact: true }).waitFor({ timeout: 15_000 });
   await phone.screenshot({ path: `${out}6-telephone.png` });
+  await phone.getByRole('button', { name: 'Dicter un message' }).click();
+  await phone.getByRole('button', { name: 'Arrêter la dictée' }).waitFor();
+  await phone.waitForTimeout(600);
+  await phone.screenshot({ path: `${out}7-telephone-dictee.png` });
+  await phone.getByRole('button', { name: 'Arrêter la dictée' }).click();
   console.log('Parcours navigateur réussi.');
 } catch (e) {
   failed = true;
