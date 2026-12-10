@@ -1,6 +1,7 @@
 // Règles partagées des discussions : moteur en ligne, IA disponibles, choix par défaut.
-import type { Chat, Engine, EngineProfile } from './database.ts';
+import type { Chat, Engine, EngineProfile, QuotaReading } from './database.ts';
 import type { AccessRoute } from './models.ts';
+import { adviseClaudeAccount } from './quotas.ts';
 
 /** Le moteur signale sa présence toutes les 30 s : au-delà de 90 s sans nouvelles, il est hors ligne. */
 export const ENGINE_ONLINE_MS = 90_000;
@@ -99,6 +100,32 @@ export function defaultChoice(
   }
   const t = targets.find((x) => x.online) ?? targets[0];
   return { target: t, model: modelFor(t) };
+}
+
+/**
+ * Compte Claude conseillé pour une discussion, d'après le % utilisé et la remise à zéro de chaque compte :
+ * pour une discussion neuve (`fresh`), le meilleur compte ; pour une discussion qui a déjà son compte, on le garde sauf
+ * s'il est nettement moins bon (sa session reste sur son compte). Le modèle choisi est gardé s'il existe sur l'autre.
+ * Ne touche pas un choix qui n'est pas Claude, ni sans mesure.
+ */
+export function steerClaudeChoice(
+  targets: ChatTarget[],
+  choice: TargetChoice,
+  readings: QuotaReading[] | null | undefined,
+  fresh: boolean,
+  now: number = Date.now(),
+): TargetChoice {
+  if (choice.target.profile.tool !== 'claude' || !readings || readings.length === 0) return choice;
+  const claude = targets.filter((t) => t.profile.tool === 'claude' && t.online);
+  const ids = [...new Set(claude.map((t) => t.profile.id))];
+  if (ids.length < 2) return choice;
+  const advice = adviseClaudeAccount(readings, ids, fresh ? null : choice.target.profile.id, (id) => id, now);
+  if (!advice || advice.best === choice.target.profile.id || (!fresh && !advice.reason)) return choice;
+  const target =
+    claude.find((t) => t.profile.id === advice.best && t.engineId === choice.target.engineId) ?? claude.find((t) => t.profile.id === advice.best);
+  if (!target) return choice;
+  const model = target.profile.models.some((m) => m.id === choice.model) ? choice.model : (target.profile.models[0]?.id ?? '');
+  return { target, model };
 }
 
 /** Titre d'une discussion tiré du premier message. */

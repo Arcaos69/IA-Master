@@ -248,9 +248,125 @@ export function claudeUsageLine(readings: QuotaReading[], id: string, now: numbe
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+// ---------------------------------------------------------------------------
+// Meilleur compte Claude pour démarrer, et pourquoi un autre choix l'est moins
+// ---------------------------------------------------------------------------
+
+type AccountRank = {
+  id: string;
+  /** Presque au bout (5 h ou semaine) ou refusé. */
+  blocked: boolean;
+  five: number | null;
+  week: number | null;
+  /** Temps avant la remise à zéro de la semaine (ms), null si inconnu. */
+  weekResetMs: number | null;
+  /** Fenêtre de 5 h déjà bien entamée (80 % ou plus). */
+  busy: boolean;
+  /** Points de semaine restants par heure avant la remise à zéro : plus c'est haut, plus il y a à perdre. */
+  urgency: number;
+};
+
+const BUSY_FIVE_HOUR_PCT = 80;
+/** La semaine d'un compte compte comme « bientôt remise à zéro » à moins de 3 jours. */
+const WEEK_SOON_MS = 72 * 3_600_000;
+
+function rankAccount(readings: QuotaReading[], id: string, now: number, settings: ClaudeSwitchSettings): AccountRank {
+  const view = (window: string) => {
+    const r = readings.find((x) => x.profile_id === id && x.tool === 'claude' && x.window === window);
+    return r ? viewQuota(r, now) : null;
+  };
+  const five = view('five_hour');
+  const week = view('seven_day');
+  const fivePct = five && five.state !== 'reset' ? five.usedPct : null;
+  const weekPct = week && week.state !== 'reset' ? week.usedPct : null;
+  const weekResetMs = week && week.state !== 'reset' ? week.resetsInMs : null;
+  const hours = weekResetMs === null ? 168 : Math.max(1, weekResetMs / 3_600_000);
+  return {
+    id,
+    blocked: accountState(readings, id, now, settings).blocked,
+    five: fivePct,
+    week: weekPct,
+    weekResetMs,
+    busy: (fivePct ?? 0) >= BUSY_FIVE_HOUR_PCT,
+    urgency: (100 - (weekPct ?? 0)) / hours,
+  };
+}
+
+/** Ordre de préférence : pas bloqué, 5 h pas trop entamée, semaine qui risque le plus d'être perdue, 5 h la moins remplie. */
+function compareRanks(a: AccountRank, b: AccountRank): number {
+  return (
+    Number(a.blocked) - Number(b.blocked) ||
+    Number(a.busy) - Number(b.busy) ||
+    b.urgency - a.urgency ||
+    (a.five ?? 50) - (b.five ?? 50)
+  );
+}
+
+export type ClaudeAccountAdvice = {
+  /** Compte conseillé. */
+  best: string;
+  /** Pourquoi `chosen` n'est pas un bon choix maintenant (en clair, avec les chiffres) ; null s'il convient. */
+  reason: string | null;
+};
+
+/**
+ * Meilleur compte Claude pour démarrer, d'après le pourcentage utilisé ET la date de remise à zéro :
+ *  1. un compte presque au bout (seuils de bascule) passe en dernier ;
+ *  2. puis un compte dont la fenêtre de 5 h est à 80 % ou plus ;
+ *  3. puis on prend celui dont la semaine a le plus à perdre : le plus de points restants par heure avant sa remise à
+ *     zéro (« ce qui n'est pas utilisé avant la remise à zéro est perdu ») ;
+ *  4. à égalité, la fenêtre de 5 h la moins remplie.
+ * `reason` n'est rempli que si `chosen` est nettement moins bon (bloqué, 5 h entamée quand l'autre ne l'est pas, ou
+ * l'autre a deux fois plus à perdre dans les 3 jours) : de petites différences ne valent pas un changement de compte
+ * (une session et son cache restent sur leur compte). `label` donne le nom court d'un compte (« Claude 1 »).
+ */
+export function adviseClaudeAccount(
+  readings: QuotaReading[],
+  profileIds: string[],
+  chosen: string | null,
+  label: (id: string) => string,
+  now: number = Date.now(),
+  settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+): ClaudeAccountAdvice | null {
+  if (profileIds.length === 0) return null;
+  const measured = profileIds.some((id) => readings.some((r) => r.profile_id === id && r.tool === 'claude'));
+  if (!measured) return chosen ? { best: chosen, reason: null } : null;
+  const ranks = profileIds.map((id) => rankAccount(readings, id, now, settings));
+  const best = [...ranks].sort(compareRanks)[0];
+  const mine = chosen ? ranks.find((r) => r.id === chosen) : undefined;
+  if (!mine || mine.id === best.id) return { best: best.id, reason: null };
+  return { best: best.id, reason: whyNot(mine, best, readings, label, now, settings) };
+}
+
+function whyNot(
+  mine: AccountRank,
+  best: AccountRank,
+  readings: QuotaReading[],
+  label: (id: string) => string,
+  now: number,
+  settings: ClaudeSwitchSettings,
+): string | null {
+  const me = label(mine.id);
+  const other = label(best.id);
+  if (mine.blocked && !best.blocked) {
+    const full = claudeFullestWindow(readings, mine.id, now, settings);
+    return `${me} est presque au bout${full ? ` (${Math.round(full.usedPct)} % sur ${full.name})` : ''} : il changerait de compte dès le début.`;
+  }
+  if (mine.busy && !best.busy) {
+    return `${me} a déjà utilisé ${Math.round(mine.five ?? 0)} % de sa fenêtre de 5 h, ${other} seulement ${Math.round(best.five ?? 0)} %.`;
+  }
+  const left = 100 - (best.week ?? 0);
+  if (best.weekResetMs !== null && best.weekResetMs <= WEEK_SOON_MS && left >= 10 && best.urgency >= 2 * mine.urgency) {
+    const mineReset = mine.weekResetMs === null ? '' : ` Celle de ${me} se remet à zéro dans ${formatDuration(mine.weekResetMs)}.`;
+    return `La semaine de ${other} se remet à zéro dans ${formatDuration(best.weekResetMs)} et il lui reste ${Math.round(left)} % : ce qui n'est pas utilisé d'ici là est perdu.${mineReset}`;
+  }
+  return null;
+}
+
 /**
  * Compte à utiliser pour démarrer : `picked` (choisi par ailleurs : session, charge…) sauf si la mesure dit qu'il est
- * presque plein et qu'un autre compte prêt est libre. Sans mesure, rien ne change.
+ * presque plein et qu'un autre compte prêt est libre, ou qu'un autre est nettement meilleur (adviseClaudeAccount).
+ * Sans mesure, rien ne change.
  */
 export function steerClaudeAccount<P extends { id: string; tool: string; ready: boolean }>(
   profiles: readonly P[],
@@ -262,7 +378,11 @@ export function steerClaudeAccount<P extends { id: string; tool: string; ready: 
   if (!picked || picked.tool !== 'claude' || !readings || readings.length === 0) return picked;
   const ids = profiles.filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
   const d = decideClaudeAccount(readings, ids, picked.id, now, settings);
-  return d.action === 'basculer' ? (profiles.find((p) => p.id === d.vers) ?? picked) : picked;
+  if (d.action === 'basculer') return profiles.find((p) => p.id === d.vers) ?? picked;
+  if (d.action === 'programmer') return picked;
+  // Pas bloqué, mais un autre compte est nettement meilleur (sa semaine a bien plus à perdre, ou 5 h moins entamée).
+  const advice = adviseClaudeAccount(readings, ids, picked.id, (id) => id, now, settings);
+  return advice?.reason ? (profiles.find((p) => p.id === advice.best) ?? picked) : picked;
 }
 
 /** Heure « 14 h 32 » à Paris (le serveur tourne en UTC : jamais l'heure locale de la machine). */
