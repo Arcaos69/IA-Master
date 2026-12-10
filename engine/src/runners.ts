@@ -79,8 +79,8 @@ async function runClaude(req: ToolRequest, devTools: DevTools, browser: Browser)
   const toolDirs = worker ? await waitForTools(devTools, req.signal) : [];
   // Arrêté pendant l'attente : on ne lance rien.
   if (worker && req.signal.aborted) return {};
-  // Navigateur (serveur Linux) : seulement s'il est déjà prêt ; sinon il s'installe en arrière-plan pour la suite.
-  const browserMcpConfig = browser.mcpConfigFile();
+  // Navigateur (serveur Linux, Master et chantiers) : seulement s'il est déjà prêt ; sinon il s'installe en arrière-plan.
+  const browserMcpConfig = req.browser ? browser.mcpConfigFile() : null;
   // Le contexte est écrit à côté du dossier de travail d'un chantier (jamais dans le clone : il serait committé).
   const promptDir = worker ? join(req.cwd, '..') : req.cwd;
   const promptFile = join(promptDir, `.ia-master-contexte-${crypto.randomUUID()}.md`);
