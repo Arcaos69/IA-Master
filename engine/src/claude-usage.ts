@@ -16,6 +16,7 @@
 import type { EngineProfile } from '@ia-master/core';
 
 import { claudeConfigDir, join } from './config.ts';
+import { parisTime } from './hello.ts';
 import { claudeWindowLabel, type QuotaWrite } from './quotas.ts';
 import { redactSecrets } from './redact.ts';
 
@@ -32,6 +33,17 @@ export const CLAUDE_WAKE_EVERY_MS = 2 * 60 * 60_000;
  * bloquerait le réveil suivant.
  */
 export const CLAUDE_WAKE_MARGIN_MS = 4 * 60_000;
+/** Fin de la plage sans réveil (06:30, heure de Paris) : la fin de la plage d'envoi du « hello » du matin. */
+const WAKE_QUIET_END_MINUTES = 6 * 60 + 30;
+
+/**
+ * Pas de réveil du lundi au vendredi de 00:00 à 06:30 (heure de Paris) : un réveil est un vrai message, qui peut démarrer
+ * la fenêtre de 5 h. Encore ouverte à 06:00, elle empêcherait le « hello » de la démarrer à cette heure-là.
+ */
+export function isWakeQuietTime(now: Date): boolean {
+  const t = parisTime(now);
+  return t.weekday >= 1 && t.weekday <= 5 && t.minutes <= WAKE_QUIET_END_MINUTES;
+}
 /** Une mesure du pourcentage reste utilisable pour compléter un évènement « limit » sans pourcentage pendant ce délai. */
 const MERGE_MAX_AGE_MS = 15 * 60_000;
 
@@ -120,7 +132,7 @@ export function createClaudeUsage(deps: ClaudeUsageDeps): ClaudeUsage {
 
   const canWake = (profileId: string) => {
     const last = lastWake.get(profileId);
-    if (!deps.wake || stopping.signal.aborted || deps.busy?.(profileId)) return false;
+    if (!deps.wake || stopping.signal.aborted || deps.busy?.(profileId) || isWakeQuietTime(new Date(now()))) return false;
     return last === undefined || now() - last >= CLAUDE_WAKE_EVERY_MS;
   };
 

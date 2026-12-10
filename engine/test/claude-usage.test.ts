@@ -24,11 +24,12 @@ const BODY = {
   extra_usage: { utilization: 5 },
 };
 
-function setup(over: Partial<Parameters<typeof createClaudeUsage>[0]> = {}) {
+// Horloge toujours simulée : un mercredi à 11:00 de Paris, hors de la plage sans réveil.
+function setup(over: Partial<Parameters<typeof createClaudeUsage>[0]> = {}, start = Date.parse('2026-12-09T10:00:00Z')) {
   const saved: QuotaWrite[] = [];
   const logs: string[] = [];
   const calls: { url: string; headers: Record<string, string> }[] = [];
-  let clock = Date.parse('2026-12-09T10:00:00Z');
+  let clock = start;
   const usage = createClaudeUsage({
     profiles: () => [claude1, claude2, gemini],
     save: (q) => (saved.push(q), Promise.resolve()),
@@ -157,8 +158,9 @@ const NOW = Date.parse('2026-12-09T10:00:00Z');
 const HOUR = 3_600_000;
 
 /** Un compte dont le jeton expire dans `expiresIn` ms ; le réveil le renouvelle (sauf `renews: false`). */
-function wakeSetup(o: { expiresIn?: number; renews?: boolean; statuses?: number[]; error?: string; busy?: () => boolean; profiles?: EngineProfile[] } = {}) {
-  let credentials = { accessToken: TOKEN, expiresAt: NOW + (o.expiresIn ?? -1000) };
+function wakeSetup(o: { at?: string; expiresIn?: number; renews?: boolean; statuses?: number[]; error?: string; busy?: () => boolean; profiles?: EngineProfile[] } = {}) {
+  const start = o.at ? Date.parse(o.at) : NOW;
+  let credentials = { accessToken: TOKEN, expiresAt: start + (o.expiresIn ?? -1000) };
   const woken: string[] = [];
   const statuses = [...(o.statuses ?? [])];
   const used: string[] = [];
@@ -168,14 +170,14 @@ function wakeSetup(o: { expiresIn?: number; renews?: boolean; statuses?: number[
     busy: o.busy,
     wake: (profile) => {
       woken.push(profile.id);
-      if (o.renews !== false) credentials = { accessToken: `${TOKEN}-neuf`, expiresAt: NOW + 24 * HOUR };
+      if (o.renews !== false) credentials = { accessToken: `${TOKEN}-neuf`, expiresAt: start + 24 * HOUR };
       return Promise.resolve(o.error);
     },
     fetch: ((_url: string, init: RequestInit) => {
       used.push((init.headers as Record<string, string>).authorization);
       return Promise.resolve(new Response(JSON.stringify(BODY), { status: statuses.shift() ?? 200 }));
     }) as typeof fetch,
-  });
+  }, start);
   const tick = () => s.usage.refresh(undefined, { wake: true });
   return { ...s, woken, used, tick };
 }
@@ -251,6 +253,53 @@ Deno.test('réveil : jamais pendant un travail en cours, ni pour un compte pas p
   const launch = wakeSetup();
   await launch.usage.refresh('claude-1');
   assertEquals(launch.woken, []);
+});
+
+// Les instants sont en UTC : Paris est à UTC+1 en hiver, UTC+2 en été.
+Deno.test('réveil : aucun en semaine de 00:00 à 06:30 (Paris, hiver et été) ; le week-end, rien ne change', async () => {
+  const cases: [string, string, boolean][] = [
+    ['hiver, mercredi 00:00', '2026-12-08T23:00:00Z', false],
+    ['hiver, mercredi 04:00', '2026-12-09T03:00:00Z', false],
+    ['hiver, mercredi 06:30', '2026-12-09T05:30:00Z', false],
+    ['hiver, mercredi 06:31', '2026-12-09T05:31:00Z', true],
+    ['hiver, mardi 23:59', '2026-12-08T22:59:00Z', true],
+    ['été, mercredi 04:00', '2026-06-10T02:00:00Z', false],
+    ['été, mercredi 06:31', '2026-06-10T04:31:00Z', true],
+    ['hiver, samedi 04:00', '2026-12-12T03:00:00Z', true],
+    ['été, dimanche 04:00', '2026-06-14T02:00:00Z', true],
+  ];
+  for (const [name, at, expected] of cases) {
+    const { tick, woken } = wakeSetup({ at });
+    await tick();
+    assertEquals(woken, expected ? ['claude-1'] : [], name);
+  }
+});
+
+Deno.test('réveil bloqué la nuit : relevé tant que le jeton est valable, délai de 2 h intact, aucun échec journalisé', async () => {
+  const at = '2026-12-09T05:00:00Z'; // mercredi 06:00 à Paris
+  // Jeton encore valable (3 min) : le relevé se fait, sans réveil.
+  const soon = wakeSetup({ at, expiresIn: 3 * 60_000 });
+  assertEquals(await soon.tick(), 3);
+  assertEquals(soon.woken, []);
+  assertEquals(soon.logs, []);
+
+  // Jeton expiré, puis 06:31 : le réveil part aussitôt.
+  const expired = wakeSetup({ at });
+  assertEquals(await expired.tick(), 0);
+  assertEquals(expired.woken, []);
+  assertEquals(expired.logs.some((l) => l.includes('réveil')), false, expired.logs.join('\n'));
+  expired.advance(31 * 60_000);
+  assertEquals(await expired.tick(), 3);
+  assertEquals(expired.woken, ['claude-1']);
+
+  // 401 : pas de réveil non plus avant 06:31.
+  const refused = wakeSetup({ at, expiresIn: 24 * HOUR, statuses: [401, 401] });
+  assertEquals(await refused.tick(), 0);
+  assertEquals(refused.woken, []);
+  assertEquals(refused.logs.some((l) => l.includes('réveil')), false, refused.logs.join('\n'));
+  refused.advance(31 * 60_000);
+  assertEquals(await refused.tick(), 3);
+  assertEquals(refused.woken, ['claude-1']);
 });
 
 Deno.test('réveil : un lancement n’attend pas un réveil en cours', async () => {
