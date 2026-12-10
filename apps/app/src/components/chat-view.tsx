@@ -1,6 +1,7 @@
 import {
   attachmentKind,
   defaultChoice,
+  steerClaudeChoice,
   draftKey,
   findModel,
   splitCodeBlocks,
@@ -41,6 +42,7 @@ import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
+import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -210,14 +212,19 @@ export function ChatView({
     return () => clearInterval(timer);
   }, [active, chatId]);
 
-  // Choix d'IA : celui d'Antoine, sinon le choix par défaut (dernier utilisé, IA conseillée, première en ligne).
+  // Choix d'IA : celui d'Antoine, sinon le choix par défaut (dernier utilisé, IA conseillée, première en ligne). Pour
+  // Claude, le compte conseillé d'après le % utilisé et la remise à zéro (discussion déjà commencée : gardé sauf s'il est
+  // nettement moins bon).
   const [picked, setChoice] = useState<{ key: string; model: string } | null>(null);
+  const { readings: quotaReadings, now: quotaNow } = useQuotas();
   const fallback = useMemo(() => {
     if (!chat || enginesLoading) return null;
     const route = findModel(recommendedModelId)?.routes.find((r) => r.channel === 'local_engine');
     const d = defaultChoice(targets, { engineId: chat.engine_id, profileId: chat.profile_id, model: chat.model }, route);
-    return d ? { key: targetKey(d.target), model: d.model } : null;
-  }, [chat, enginesLoading, recommendedModelId, targets]);
+    if (!d) return null;
+    const steered = steerClaudeChoice(targets, d, quotaReadings, !chat.profile_id, quotaNow);
+    return { key: targetKey(steered.target), model: steered.model };
+  }, [chat, enginesLoading, recommendedModelId, targets, quotaReadings, quotaNow]);
   const choice = picked ?? fallback;
 
   const target = useMemo(() => targets.find((t) => targetKey(t) === choice?.key), [targets, choice]);

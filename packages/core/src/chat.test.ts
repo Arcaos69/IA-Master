@@ -12,8 +12,9 @@ import {
   revealStep,
   shortModelLabel,
   shortProfileLabel,
+  steerClaudeChoice,
 } from './chat.ts';
-import type { Engine } from './database.ts';
+import type { Engine, QuotaReading } from './database.ts';
 import { MODEL_CATALOG } from './models.ts';
 
 const now = Date.parse('2026-12-08T10:00:00Z');
@@ -107,6 +108,39 @@ test('choix par défaut : dernier utilisé, sinon conseillé, sinon premier en l
   assert.equal(first?.target.profile.id, 'claude-1');
   assert.equal(first?.model, 'opus');
   assert.equal(defaultChoice([]), null);
+});
+
+test('compte Claude conseillé : neuve → le meilleur ; existante → gardée sauf nettement moins bonne', () => {
+  const targets = listTargets([engine('pc', 10, [claude('claude-1'), claude('claude-2'), gemini])], now);
+  const q = (profile_id: string, window: string, used_pct: number, resetInH: number): QuotaReading => ({
+    id: 'q',
+    owner_id: 'u',
+    engine_id: 'pc',
+    profile_id,
+    tool: 'claude',
+    window,
+    label: window,
+    status: null,
+    used_pct,
+    resets_at: new Date(now + resetInH * 3_600_000).toISOString(),
+    source: 'officiel',
+    measured_at: new Date(now).toISOString(),
+  });
+  // Claude 2 : semaine à 50 %, remise à zéro dans 10 h. Claude 1 : 20 %, dans 6 jours.
+  const r = [q('claude-1', 'seven_day', 20, 144), q('claude-2', 'seven_day', 50, 10)];
+  const c1 = defaultChoice(targets, undefined)!;
+  assert.equal(c1.target.profile.id, 'claude-1');
+  const fresh = steerClaudeChoice(targets, { ...c1, model: 'sonnet' }, r, true, now);
+  assert.deepEqual([fresh.target.profile.id, fresh.model], ['claude-2', 'sonnet']);
+  // Discussion existante sur Claude 1 : Claude 2 a bien plus à perdre → on passe sur Claude 2.
+  assert.equal(steerClaudeChoice(targets, c1, r, false, now).target.profile.id, 'claude-2');
+  // Petite différence : on garde le compte de la discussion.
+  const close = [q('claude-1', 'seven_day', 40, 100), q('claude-2', 'seven_day', 45, 90)];
+  assert.equal(steerClaudeChoice(targets, c1, close, false, now).target.profile.id, 'claude-1');
+  // Sans mesure, ou un choix Gemini : rien ne change.
+  assert.equal(steerClaudeChoice(targets, c1, [], true, now).target.profile.id, 'claude-1');
+  const g = { target: targets.find((t) => t.profile.id === 'antigravity')!, model: '' };
+  assert.equal(steerClaudeChoice(targets, g, r, true, now).target.profile.id, 'antigravity');
 });
 
 test('titre tiré du premier message', () => {

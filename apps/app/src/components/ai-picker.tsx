@@ -1,10 +1,12 @@
 import {
+  adviseClaudeAccount,
   claudeFullestWindow,
   claudeUsageLine,
   profileDetail,
   shortModelLabel,
   shortProfileLabel,
   type ChatTarget,
+  type QuotaReading,
 } from '@ia-master/core';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -12,6 +14,7 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
+import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useQuotas } from '@/hooks/use-quotas';
@@ -42,7 +45,25 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
     ? `${shortProfileLabel(current.profile.label)}${model && model.id ? ` · ${shortModelLabel(model.label)}` : ''}`
     : 'Choisir une IA';
 
+  const { readings, now } = useQuotas();
+  /** Compte Claude choisi à la main alors qu'un autre est nettement meilleur : on explique avant de changer. */
+  const [warning, setWarning] = useState<{ picked: ChatTarget; best: ChatTarget; reason: string } | null>(null);
+
+  function tryAccount(t: ChatTarget) {
+    setWarning(null);
+    if (t.profile.tool === 'claude' && targetKey(t) !== choice?.key) {
+      const claude = targets.filter((x) => x.profile.tool === 'claude' && x.online);
+      const ids = [...new Set(claude.map((x) => x.profile.id))];
+      const label = (id: string) => shortProfileLabel(claude.find((x) => x.profile.id === id)?.profile.label ?? id);
+      const advice = adviseClaudeAccount(readings, ids, t.profile.id, label, now);
+      const best = advice?.reason ? (claude.find((x) => x.profile.id === advice.best && x.engineId === t.engineId) ?? claude.find((x) => x.profile.id === advice.best)) : undefined;
+      if (advice?.reason && best) return setWarning({ picked: t, best, reason: advice.reason });
+    }
+    pickAccount(t);
+  }
+
   function pickAccount(t: ChatTarget) {
+    setWarning(null);
     const keepModel = t.profile.models.some((m) => m.id === choice?.model);
     const next = { key: targetKey(t), model: keepModel ? choice!.model : (t.profile.models[0]?.id ?? '') };
     onChange(next);
@@ -64,7 +85,26 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
           <ThemedText type="label" themeColor="textSecondary">
             Compte
           </ThemedText>
-          <AccountList targets={targets} selectedKey={choice?.key} onPick={pickAccount} />
+          <AccountList targets={targets} selectedKey={choice?.key} onPick={tryAccount} readings={readings} now={now} />
+          {warning && (
+            <Animated.View
+              entering={FadeIn.duration(150)}
+              role="alert"
+              style={[styles.warning, { borderColor: Accent.warning, backgroundColor: theme.background }]}>
+              <ThemedText type="smallBold" style={{ color: Accent.warning }}>
+                {shortProfileLabel(warning.picked.profile.label)} n’est pas le meilleur choix maintenant
+              </ThemedText>
+              <ThemedText type="small">{warning.reason}</ThemedText>
+              <View style={styles.warningActions}>
+                <Button label={`Prendre ${shortProfileLabel(warning.best.profile.label)}`} onPress={() => pickAccount(warning.best)} />
+                <Button
+                  label={`${shortProfileLabel(warning.picked.profile.label)} quand même`}
+                  variant="outline"
+                  onPress={() => pickAccount(warning.picked)}
+                />
+              </View>
+            </Animated.View>
+          )}
           {current && current.profile.models.length > 1 && (
             <>
               <ThemedText type="label" themeColor="textSecondary" style={styles.modelsTitle}>
@@ -91,7 +131,10 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
         role="button"
         aria-expanded={open}
         aria-label={`IA : ${summary}. Changer`}
-        onPress={() => setOpen((v) => !v)}
+        onPress={() => {
+          setWarning(null);
+          setOpen((v) => !v);
+        }}
         style={({ pressed }) => [styles.trigger, { borderColor: theme.border }, pressed && styles.pressed]}>
         {current && <OnlineDot online={current.online} />}
         <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
@@ -109,12 +152,13 @@ type AccountListProps = {
   targets: ChatTarget[];
   selectedKey: string | undefined;
   onPick: (target: ChatTarget) => void;
+  readings: QuotaReading[];
+  now: number;
 };
 
 /** Comptes avec leur utilisation Claude. Rendu liste ouverte seulement : le suivi des quotas ne vit que là. */
-function AccountList({ targets, selectedKey, onPick }: AccountListProps) {
+function AccountList({ targets, selectedKey, onPick, readings, now }: AccountListProps) {
   const theme = useTheme();
-  const { readings, now } = useQuotas();
 
   return targets.map((t) => {
     const selected = targetKey(t) === selectedKey;
@@ -181,6 +225,8 @@ const styles = StyleSheet.create({
   accountText: { flex: 1, minWidth: 0 },
   tick: { width: 8, height: 8, borderRadius: 2, backgroundColor: Accent.primary },
   modelsTitle: { marginTop: Spacing.two },
+  warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
+  warningActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   models: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   trigger: {
     flexDirection: 'row',
