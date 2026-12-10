@@ -79,7 +79,15 @@ function setup(o: Fake = {}) {
     arch: 'aarch64',
     root: () => root,
     resolve: (name) => (o.noApt && name === 'apt-get' ? null : { path: `/usr/bin/${name}`, viaCmd: false }),
-    devTools: () => Promise.resolve([nodeDir]),
+    // Comme les vrais outils des chantiers : ils effacent les dossiers « .tmp-* » du même dossier.
+    devTools: () => {
+      try {
+        for (const e of Deno.readDirSync(root)) if (e.name.startsWith('.tmp-')) Deno.removeSync(`${root}/${e.name}`, { recursive: true });
+      } catch {
+        // dossier pas encore créé
+      }
+      return Promise.resolve([nodeDir]);
+    },
     now: () => clock.now,
     log: (l) => logs.push(l),
     exec: (command, args, opts) => {

@@ -303,10 +303,11 @@ export function createBrowser(overrides: Partial<BrowserDeps> = {}, enabled = fa
 
       const root = deps.root();
       Deno.mkdirSync(root, { recursive: true });
+      // Préfixe distinct de « .tmp- » : les outils des chantiers effacent leurs propres dossiers temporaires.
       for (const entry of Deno.readDirSync(root)) {
-        if (entry.name.startsWith('.tmp-navigateur-')) removeIfPresent(join(root, entry.name));
+        if (entry.name.startsWith('.navigateur-tmp-')) removeIfPresent(join(root, entry.name));
       }
-      const tmp = join(root, `.tmp-navigateur-${crypto.randomUUID()}`);
+      const tmp = join(root, `.navigateur-tmp-${crypto.randomUUID()}`);
       Deno.mkdirSync(tmp);
       try {
         deps.log('Navigateur des IA : installation (Chromium sans écran, quelques minutes)…');
