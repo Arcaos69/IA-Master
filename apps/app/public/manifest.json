@@ -1,10 +1,13 @@
 {
+  "id": "/projets",
   "short_name": "IA Master",
-  "name": "IA Master : projets et IA au même endroit",
+  "name": "IA Master",
+  "description": "Projets et IA au même endroit",
   "lang": "fr",
   "icons": [
-    { "src": "/logo192.png", "type": "image/png", "sizes": "192x192" },
-    { "src": "/logo512.png", "type": "image/png", "sizes": "512x512" }
+    { "src": "/icons/ia-master-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "/icons/ia-master-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "/icons/ia-master-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
   ],
   "start_url": "/projets",
   "display": "standalone",

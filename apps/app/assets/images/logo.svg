@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>IA Master</title>
+  <rect width="1024" height="1024" rx="225.3" fill="#16140F"/>
+  <path d="M512.0 547.4L512.0 264.2M512.0 547.4L757.2 689.0M512.0 547.4L266.8 689.0" stroke="#FF5A1F" stroke-width="45.3" stroke-linecap="round"/>
+  <g fill="#FF5A1F">
+    <circle cx="512.0" cy="547.4" r="124.6"/>
+    <circle cx="512.0" cy="264.2" r="76.5"/>
+    <circle cx="757.2" cy="689.0" r="76.5"/>
+    <circle cx="266.8" cy="689.0" r="76.5"/>
+  </g>
+</svg>
