@@ -122,7 +122,10 @@ async function donneesLarges() {
   return { projet, chantier, discussion };
 }
 
-/** Téléphone en 360 px : chaque page doit tenir dans l'écran. Une capture par page. */
+/**
+ * Téléphone en 360 px : chaque page doit tenir dans l'écran. Une capture par page. Toutes les pages sont visitées,
+ * puis le test échoue avec la liste complète des problèmes.
+ */
 async function parcoursTelephone() {
   const ids = await donneesLarges();
   const contexte = await browser.newContext({
@@ -136,16 +139,21 @@ async function parcoursTelephone() {
   await page.addInitScript(fakeSpeech);
 
   const texte = (t) => page.getByText(t).filter({ visible: true }).first();
-  const verifier = async (nom, repere) => {
-    if (repere) await repere.waitFor({ timeout: 30_000 });
-    await page.waitForTimeout(800);
-    await page.screenshot({ path: `${out}mobile-${nom}.png` });
-    await verifierLargeur(page, nom);
+  const problemes = [];
+  const noter = (nom, e) => problemes.push(e.message.startsWith('Page «') ? e.message : `Page « ${nom} » : ${e.message}`);
+  /** `ouvrir` amène sur la page (adresse ou appui). Un échec est noté et le parcours continue. */
+  const verifier = async (nom, repere, ouvrir) => {
+    try {
+      await ouvrir?.();
+      await repere.waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(800);
+      await verifierLargeur(page, nom);
+    } catch (e) {
+      noter(nom, e);
+    }
+    await page.screenshot({ path: `${out}mobile-${nom}.png` }).catch((e) => noter(nom, e));
   };
-  const visiter = async (nom, chemin, repere) => {
-    await page.goto(`${BASE_URL}${chemin}`);
-    await verifier(nom, repere);
-  };
+  const visiter = (nom, chemin, repere) => verifier(nom, repere, () => page.goto(`${BASE_URL}${chemin}`));
 
   await page.goto(BASE_URL);
   await verifier('connexion', page.getByRole('button', { name: 'Se connecter' }));
@@ -156,19 +164,20 @@ async function parcoursTelephone() {
 
   await visiter('projets', '/projets', texte('Nouveau projet'));
   await visiter('projet', `/projets/${ids.projet}`, texte('Infos du projet'));
-  await page.getByRole('button', { name: 'Déplier les infos du projet' }).click();
-  await verifier('projet-infos', texte('Réglages du Master'));
+  await verifier('projet-infos', texte('Réglages du Master'), () =>
+    page.getByRole('button', { name: 'Déplier les infos du projet' }).click(),
+  );
   await visiter('chantier', `/projets/tache/${ids.chantier}`, texte('Prompt donné à Claude Code'));
   await visiter('chantier-outils', `/projets/tache/${ids.chantier}/outils`, texte('IA conseillée'));
   await visiter('discussions', '/atelier/discussions', texte('Nouvelle discussion'));
   await visiter('discussion', `/atelier/discussions/${ids.discussion}`, texte('Fin du message large.'));
-  await page.getByRole('button', { name: /^IA : / }).click();
-  await verifier('choix-ia', page.getByRole('radio', { name: 'Gemini' }));
+  await verifier('choix-ia', page.getByRole('radio', { name: 'Gemini' }), () => page.getByRole('button', { name: /^IA : / }).click());
   await visiter('agents', '/agents', texte('Où en est chaque chantier'));
   await visiter('quotas', '/quotas', texte('Chiffres lus dans Claude Code'));
   await visiter('reglages', '/reglages', texte('Mon serveur IA (toujours allumé, gratuit)'));
   await visiter('autorisation', '/oauth/consent', texte('Lien d’autorisation incomplet'));
   await contexte.close();
+  if (problemes.length) throw new Error(`Téléphone : ${problemes.length} page(s) en échec.\n${problemes.join('\n')}`);
 }
 
 let failed = false;

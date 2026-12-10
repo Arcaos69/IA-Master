@@ -33,6 +33,6 @@ export async function verifierLargeur(page, nom) {
     throw new Error(`Page « ${nom} » : défilement horizontal (${Math.max(largeur, fenetre)} px pour un écran de ${attendue} px).`);
   }
   if (dehors.length) {
-    throw new Error(`Page « ${nom} » : ${dehors.length} élément(s) hors de l’écran de ${attendue} px : ${dehors.slice(0, 5).join(', ')}`);
+    throw new Error(`Page « ${nom} » : ${dehors.length} élément(s) hors de l’écran de ${attendue} px : ${dehors.join(', ')}`);
   }
 }
