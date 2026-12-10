@@ -1,5 +1,5 @@
 // Boucle du moteur : présence, réservation des réponses à produire, arrêt à la demande.
-import { ATTACHMENTS_BUCKET, buildMasterStateNote, type ChatMessage, type EngineProfile } from '@ia-master/core';
+import { ATTACHMENTS_BUCKET, buildMasterStateNote, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
 import { supabaseChantierStore } from './chantier-store.ts';
@@ -8,7 +8,10 @@ import { chantierDir, dataDir, type EngineConfig, saveConfig, workspaceDir } fro
 import { githubCaller, preparePilotCode } from './depot.ts';
 import { createGit } from './git.ts';
 import { type ChatInfo, type JobStore, processJob, type ToolRunner } from './job.ts';
+import { type ClaudeUsage, createClaudeUsage } from './claude-usage.ts';
 import { runMasterActions } from './master-actions.ts';
+import type { QuotaWrite } from './quotas.ts';
+import { createRelaunch, startResumes, supabaseResumeStore } from './resumes.ts';
 import type { Db } from './supabase.ts';
 
 const HEARTBEAT_MS = 30_000;
@@ -17,12 +20,13 @@ const REDETECT_MS = 10 * 60_000;
 /** Réponses en parallèle (1 sur les petites machines : réglé par le lanceur du serveur). */
 const MAX_PARALLEL = Math.max(1, Number(Deno.env.get('IA_MASTER_PARALLELE') ?? '2') || 2);
 
-export function supabaseStore(db: Db, engineId: string): JobStore {
+/** `mergeQuota` : complète une mesure avant son enregistrement (le pourcentage relevé ne doit pas être effacé par un évènement sans pourcentage). */
+export function supabaseStore(db: Db, engineId: string, mergeQuota: (q: QuotaWrite) => QuotaWrite = (q) => q): JobStore {
   return {
     async loadChat(chatId) {
       const { data, error } = await db
         .from('chats')
-        .select('id, project_id, system_context, sessions, effort, kind')
+        .select('id, project_id, system_context, sessions, effort, kind, task_id')
         .eq('id', chatId)
         .single();
       if (error) throw new Error(`Discussion illisible : ${error.message}`);
@@ -53,7 +57,7 @@ export function supabaseStore(db: Db, engineId: string): JobStore {
       const { error } = await db
         .from('quota_readings')
         .upsert(
-          { ...q, engine_id: engineId, source: 'officiel', measured_at: new Date().toISOString() },
+          { ...mergeQuota(q), engine_id: engineId, source: 'officiel', measured_at: new Date().toISOString() },
           { onConflict: 'owner_id,profile_id,window' },
         );
       if (error) throw new Error(`Quota non enregistré : ${error.message}`);
@@ -92,7 +96,11 @@ export async function registerEngine(
   return data.id;
 }
 
-export type EngineHandle = { stop: () => Promise<void> };
+export type EngineHandle = {
+  stop: () => Promise<void>;
+  /** Enregistre une mesure de quota en gardant le pourcentage déjà relevé (pour le « hello » du matin). */
+  saveQuota: (q: QuotaWrite) => Promise<void>;
+};
 
 export function startEngine(o: {
   db: Db;
@@ -109,7 +117,18 @@ export function startEngine(o: {
   let stopped = false;
   let claiming = false;
 
-  const store = supabaseStore(db, engineId);
+  // Pourcentage réel de chaque compte Claude (toutes les 5 min et avant un lancement) ; les évènements « limit » de
+  // Claude Code ne l'effacent pas.
+  let usage: ClaudeUsage | undefined;
+  const store = supabaseStore(db, engineId, (q) => usage?.merge(q) ?? q);
+  usage = createClaudeUsage({ profiles: o.profiles, save: store.saveQuota, log });
+  const quotas = async (): Promise<QuotaReading[]> => {
+    const { data, error } = await db.from('quota_readings').select('*').eq('tool', 'claude');
+    if (error) throw new Error(`Quotas illisibles : ${error.message}`);
+    return data ?? [];
+  };
+  const refreshQuotas = async (profileId: string) => void (await usage?.refresh(profileId));
+  const resumeStore = supabaseResumeStore(db, engineId);
   const github = githubCaller(db);
   const loadRepoUrl = async (projectId: string) => {
     const { data } = await db.from('projects').select('repo_url').eq('id', projectId).single();
@@ -131,6 +150,9 @@ export function startEngine(o: {
     chantierDir,
     log,
     maxParallel: MAX_PARALLEL,
+    quotas,
+    refreshQuotas,
+    scheduleResume: resumeStore.schedule,
   });
   const actionDeps = { store: chantierStore, manager, github, engineId, log };
   const masterNote = async (chat: ChatInfo): Promise<string | null> => {
@@ -163,6 +185,9 @@ export function startEngine(o: {
             store,
             profiles: o.profiles,
             runTool: o.runTool,
+            quotas,
+            refreshQuotas,
+            scheduleResume: resumeStore.schedule,
             workspace: (c) => workspaceDir(c.project_id ?? c.id),
             pilotCode: (chat, profile, cwd) => preparePilotCode({ chat, profile, cwd, github, loadRepoUrl, log }),
             masterNote,
@@ -230,11 +255,21 @@ export function startEngine(o: {
   heartbeat();
   claimLoop();
   manager.start();
+  const usageTimer = usage.start();
+  const resumes = startResumes({
+    store: resumeStore,
+    profiles: o.profiles,
+    relaunch: createRelaunch({ db, store: chantierStore, manager, engineId }),
+    log,
+  });
 
   return {
+    saveQuota: store.saveQuota,
     async stop() {
       stopped = true;
       timers.forEach(clearInterval);
+      usageTimer.stop();
+      resumes.stop();
       for (const ctrl of running.values()) ctrl.abort();
       await manager.stop();
       await db.removeChannel(channel);

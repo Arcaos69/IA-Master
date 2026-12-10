@@ -85,6 +85,8 @@ export interface ChantierStore {
   setActions(messageId: string, actions: ActionResult[]): Promise<void>;
   notes(projectId: string): Promise<Note[]>;
   addNote(projectId: string, title: string, body: string): Promise<void>;
+  /** Chantiers dont une reprise programmée attend : ils restent dans la file jusqu'à l'heure prévue. Absent = aucun. */
+  heldTaskIds?(): Promise<Set<string>>;
 }
 
 const fail = (what: string, error: { message: string } | null): void => {
@@ -254,6 +256,16 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
     async addNote(projectId, title, body) {
       const { error } = await db.from('notes').insert({ project_id: projectId, title, body });
       fail('Note non enregistrée', error);
+    },
+    async heldTaskIds() {
+      const { data, error } = await db
+        .from('reprises_programmees')
+        .select('task_id')
+        .eq('etat', 'a_faire')
+        .not('task_id', 'is', null)
+        .limit(200);
+      fail('Reprises programmées illisibles', error);
+      return new Set((data ?? []).map((r) => r.task_id as string));
     },
   };
 }

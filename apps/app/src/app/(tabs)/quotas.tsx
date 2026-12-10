@@ -1,4 +1,4 @@
-import { bestClaudeAccount, shortProfileLabel } from '@ia-master/core';
+import { bestClaudeAccount, formatDuration, formatParisClock, shortProfileLabel } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -7,6 +7,7 @@ import { QuotaGauge } from '@/components/quota-gauge';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { Button } from '@/components/ui/button';
 import { UsageCard } from '@/components/usage-card';
 import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
@@ -17,7 +18,7 @@ import { useTheme } from '@/hooks/use-theme';
 export default function QuotasScreen() {
   const theme = useTheme();
   const { targets } = useEngines();
-  const { readings, loading, error, now } = useQuotas();
+  const { readings, resumes, cancel, loading, error, now } = useQuotas();
 
   // Un compte par profil connu (moteur) ou mesuré, Claude d'abord.
   const ids = Array.from(new Set([...targets.map((t) => t.profile.id), ...readings.map((r) => r.profile_id)])).sort(
@@ -32,8 +33,10 @@ export default function QuotasScreen() {
     <Screen title="Quotas">
       <Stack.Screen options={{ title: 'Quotas' }} />
       <ThemedText type="small" themeColor="textSecondary">
-        Chiffres lus dans Claude Code et Antigravity eux-mêmes, après chaque réponse, au hello de 6 h et toutes les 15
-        min pour Gemini. Quand un outil ne donne pas de pourcentage, seul l’état s’affiche.
+        Chiffres lus dans Claude Code et Antigravity eux-mêmes : pour Claude après chaque réponse, au hello de 6 h et
+        toutes les 5 min ; pour Gemini toutes les 15 min. Quand un outil ne donne pas de pourcentage, seul l’état
+        s’affiche. Quand un compte Claude a 10 % ou moins de marge, la tâche passe sur l’autre compte, ou reprend toute
+        seule à la remise à zéro.
       </ThemedText>
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
@@ -45,6 +48,29 @@ export default function QuotasScreen() {
           </ThemedText>
           <ThemedText type="heading">{label(best)}</ThemedText>
         </View>
+      )}
+
+      {resumes.length > 0 && (
+        <ThemedView type="backgroundElement" style={styles.card}>
+          <ThemedText type="heading">Reprises programmées</ThemedText>
+          {resumes.map((r) => {
+            const at = new Date(r.prevue_a);
+            return (
+              <View key={r.id} style={styles.resume}>
+                <ThemedText>
+                  À {formatParisClock(at)} sur {label(r.profile_id)}
+                  {at.getTime() > now ? ` (dans ${formatDuration(at.getTime() - now)})` : ' (dans un instant)'}
+                </ThemedText>
+                {r.raison ? (
+                  <ThemedText type="small" themeColor="textSecondary">
+                    {r.raison}
+                  </ThemedText>
+                ) : null}
+                <Button label="Annuler" variant="outline" onPress={() => cancel(r.id)} />
+              </View>
+            );
+          })}
+        </ThemedView>
       )}
 
       {!loading && ids.length === 0 && (
@@ -91,5 +117,6 @@ const styles = StyleSheet.create({
   card: { borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.three },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   flex: { flex: 1 },
+  resume: { gap: Spacing.one },
   error: { color: Accent.danger },
 });

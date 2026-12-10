@@ -1,12 +1,19 @@
 // Produire une réponse : préparer le message, lancer l'outil officiel, écrire la réponse au fil de l'eau.
 import {
   attachmentsInstruction,
+  CLAUDE_SWITCH_SETTINGS,
   type ChatMessage,
+  type ClaudeDecision,
+  claudeFiveHourPct,
+  decideClaudeAccount,
   type EngineProfile,
   MASTER_SESSION_MAX_TOKENS,
   masterEffortFor,
+  type QuotaReading,
+  resumeNotice,
   safeFileName,
   shortProfileLabel,
+  switchNotice,
 } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
@@ -27,7 +34,22 @@ export type ChatInfo = {
    * « worker » (session Claude Code d'un chantier). Absent sur une base plus ancienne.
    */
   kind?: string | null;
+  /** Chantier dont c'est la session de travail (kind « worker »). Absent sur une base plus ancienne. */
+  task_id?: string | null;
 };
+
+/** Une reprise à programmer : relancer cette discussion sur ce compte à cette heure. */
+export type NewResume = {
+  chat_id: string;
+  task_id: string | null;
+  profile_id: string;
+  /** Date ISO. */
+  prevue_a: string;
+  raison: string;
+};
+
+/** Ce que processJob a fait de la demande. « scheduled » : rien n'a été répondu, la reprise est programmée. */
+export type JobOutcome = 'done' | 'error' | 'cancelled' | 'scheduled';
 
 export interface JobStore {
   loadChat(chatId: string): Promise<ChatInfo>;
@@ -79,6 +101,15 @@ export type JobDeps = {
    * Une erreur ici n'abîme jamais la réponse déjà enregistrée.
    */
   afterReply?: (chat: ChatInfo, job: ChatMessage, text: string) => Promise<void>;
+  /**
+   * Dernières mesures de quotas : sert à changer de compte AVANT que la limite tombe (10 % restants ou moins).
+   * Absent = pas de bascule anticipée (le changement de compte après un refus reste actif).
+   */
+  quotas?: () => Promise<QuotaReading[]>;
+  /** Relève le pourcentage d'un compte Claude juste avant un lancement (cache de 60 s côté moteur). Ne lève pas d'erreur. */
+  refreshQuotas?: (profileId: string) => Promise<void>;
+  /** Programme une reprise ; renvoie false si elle n'a pas pu l'être (alors on continue comme avant, sans attendre). */
+  scheduleResume?: (resume: NewResume) => Promise<boolean>;
   /** Écrit un fichier (par défaut sur le disque ; remplaçable dans les tests). */
   writeFile?: (path: string, data: Uint8Array) => Promise<void>;
   flushEveryMs?: number;
@@ -124,7 +155,19 @@ export function failoverNotice(from: EngineProfile, to: EngineProfile): string {
   return `Limite atteinte sur ${shortProfileLabel(from.label)} : réponse faite avec ${shortProfileLabel(to.label)}.`;
 }
 
-export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortSignal): Promise<void> {
+/** Consigne ajoutée quand un autre compte reprend une réponse commencée : continuer, pas recommencer. */
+export function continueInstruction(from: string, to: string, partial: string): string {
+  const started = partial.trim();
+  return [
+    `[Note automatique d’IA Master, ce n’est pas un message d’Antoine] ${from} arrivait au bout de sa limite d’utilisation : tu reprends cette demande sur ${to}.`,
+    'Continue là où l’autre compte s’est arrêté, sans tout recommencer. Le dossier de travail et les modifications non enregistrées sont gardés tels quels : regarde ce qui est déjà fait avant d’agir.',
+    started ? `Début de la réponse déjà donnée par l’autre compte :\n${started.length > 4000 ? `[…]${started.slice(-4000)}` : started}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortSignal): Promise<JobOutcome> {
   const { store } = deps;
   const now = deps.now ?? (() => Date.now());
   const profile = deps.profiles().find((p) => p.id === job.profile_id);
@@ -135,12 +178,11 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         ? `${profile.label} n’est pas prêt sur ton PC : ${profile.detail ?? 'vérifie le moteur.'}`
         : 'Cette IA n’est pas disponible sur ton PC. Choisis-en une autre.',
     });
-    return;
+    return 'error';
   }
 
   const chat = await store.loadChat(job.chat_id);
   const history = (await store.loadHistory(job.chat_id)).filter((m) => m.id !== job.id && m.created_at <= job.created_at);
-  const session: string | null = masterSessionTooBig(chat, history) ? null : (chat.sessions[profile.id] ?? null);
   // Master : Opus effort élevé pour les messages d'Antoine, Sonnet effort moyen pour ses réactions automatiques.
   const effort = chat.kind === 'master' ? masterEffortFor(job.model) : (chat.effort ?? null);
   const cwd = deps.workspace(chat);
@@ -166,7 +208,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
           status: 'error',
           error: `Impossible de récupérer « ${a.name} » : ${e instanceof Error ? e.message : e}`,
         });
-        return;
+        return 'error';
       }
       files.push({ localPath, name: a.name, type: a.type });
     }
@@ -212,52 +254,225 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     flushing = flushing.then(() => store.updateMessage(job.id, { content: snapshot })).catch(() => {});
   };
 
-  const attempt = async (who: EngineProfile, resume: string | null) => {
+  // --- Bascule anticipée entre comptes Claude -------------------------------------------------------------------------
+
+  /** Dernière limite « rejected » vue pendant la tentative en cours (sert à décider d'une reprise programmée). */
+  let lastRejected: QuotaWrite | null = null;
+
+  const asReading = (q: QuotaWrite): QuotaReading => ({
+    id: 'live',
+    owner_id: '',
+    engine_id: '',
+    ...q,
+    source: 'officiel',
+    measured_at: new Date(now()).toISOString(),
+  });
+
+  /**
+   * Que faire du compte `who` d'après les mesures ? `live` = une mesure qui vient d'arriver (plus fraîche que la base).
+   * Null si on ne peut pas décider (Gemini, pas de mesures branchées, erreur de lecture) : on continue comme avant.
+   */
+  const decideFor = async (
+    who: EngineProfile,
+    live: QuotaWrite | null,
+    refresh: boolean,
+  ): Promise<{ decision: ClaudeDecision; usedPct: number | null } | null> => {
+    if (!deps.quotas || who.tool !== 'claude') return null;
+    try {
+      if (refresh) await deps.refreshQuotas?.(who.id);
+      let readings = await deps.quotas();
+      if (live) {
+        readings = readings.filter((r) => !(r.profile_id === live.profile_id && r.window === live.window));
+        readings.push(asReading(live));
+      }
+      const ids = deps.profiles().filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
+      return {
+        decision: decideClaudeAccount(readings, ids, who.id, now(), CLAUDE_SWITCH_SETTINGS),
+        usedPct: claudeFiveHourPct(readings, who.id, now()),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const readyProfile = (id: string) => deps.profiles().find((p) => p.id === id && p.tool === 'claude' && p.ready) ?? null;
+
+  /** Note la reprise dans la base ; false si elle n'a pas pu l'être (pas de moteur de reprises, doublon, base en panne). */
+  const scheduleFor = async (from: EngineProfile, d: Extract<ClaudeDecision, { action: 'programmer' }>, usedPct: number | null): Promise<boolean> => {
+    const target = readyProfile(d.compte);
+    if (!deps.scheduleResume || !target) return false;
+    const pct = usedPct === null ? '' : ` (${Math.round(usedPct)} %)`;
+    try {
+      return await deps.scheduleResume({
+        chat_id: chat.id,
+        task_id: chat.task_id ?? null,
+        profile_id: target.id,
+        prevue_a: d.a.toISOString(),
+        raison: `${shortProfileLabel(from.label)} presque au bout${pct} : reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`,
+      });
+    } catch {
+      return false;
+    }
+  };
+
+  /** Termine la demande sans réponse : la reprise est programmée, le message le dit. */
+  const finishScheduled = async (target: EngineProfile, at: Date): Promise<JobOutcome> => {
+    await flushing;
+    const text = resumeNotice(shortProfileLabel(target.label), at);
+    await store.updateMessage(job.id, {
+      status: 'done',
+      content: content ? `${content}\n\n${text}` : text,
+      notice: text,
+      error: null,
+      usage: null,
+    });
+    return 'scheduled';
+  };
+
+  /** Compte qui répond, avec sa conversation à reprendre (null : repartir de l'historique). */
+  let current = profile;
+  // Session du Master devenue trop grosse : on repart de l'historique.
+  let resumeId: string | null = masterSessionTooBig(chat, history) ? null : (chat.sessions[profile.id] ?? null);
+  /** Information de bascule faite avant de lancer (null : aucun changement de compte jusqu'ici). */
+  let answeredBy: { profile: EngineProfile; notice: string } | null = null;
+
+  // Avant de lancer : relève du pourcentage (cache de 60 s), puis changement de compte ou reprise programmée si besoin.
+  {
+    const decided = await decideFor(profile, null, true);
+    const first = decided?.decision;
+    if (decided && first?.action === 'basculer') {
+      const other = readyProfile(first.vers);
+      if (other) {
+        const notice = switchNotice(shortProfileLabel(profile.label), shortProfileLabel(other.label), decided.usedPct);
+        try {
+          await store.updateMessage(job.id, { profile_id: other.id, notice });
+          current = other;
+          resumeId = null;
+          answeredBy = { profile: other, notice };
+        } catch {
+          // Message illisible pour la base : on reste sur le compte choisi.
+        }
+      }
+    } else if (decided && first?.action === 'programmer') {
+      const target = readyProfile(first.compte);
+      if (target && (await scheduleFor(profile, first, decided.usedPct))) return await finishScheduled(target, first.a);
+    }
+  }
+
+  /**
+   * Décisions prises PENDANT la réponse (une mesure arrive) : la session du compte actuel est alors arrêtée proprement.
+   * Un objet (et non des variables) : elles sont écrites depuis des fonctions appelées plus tard.
+   */
+  const mid: { to: EngineProfile | null; notice: string; scheduled: { target: EngineProfile; at: Date } | null; once: boolean } = {
+    to: null,
+    notice: '',
+    scheduled: null,
+    once: false,
+  };
+
+  const attempt = async (who: EngineProfile, resume: string | null, o: { watch?: boolean; extra?: string } = {}) => {
     content = '';
     newBlock = false;
     finalText = null;
     finalError = undefined;
     usage = undefined;
     limitRejected = false;
-    let current = resume;
-    const r = await deps.runTool({
-      profile: who,
-      model: job.model,
-      effort,
-      prompt: [deps.promptPrefix, buildPrompt(history, Boolean(resume)), instruction, codeNote, stateNote].filter(Boolean).join('\n\n'),
-      systemContext: resume ? null : chat.system_context || null,
-      resume,
-      cwd,
-      mode: chat.kind === 'worker' ? 'worker' : 'chat',
-      signal,
-      onEvent: (e) => {
-        if (e.kind === 'session') {
-          if (e.id !== current) {
-            current = e.id;
-            store.saveSession(chat.id, who.id, e.id).catch(() => {});
+    lastRejected = null;
+    let sessionId = resume;
+    // Arrêt interne : il ne veut pas dire « Antoine a annulé » (signal), seulement « on change de compte ».
+    const inner = new AbortController();
+    const relay = () => inner.abort();
+    if (signal.aborted) inner.abort();
+    else signal.addEventListener('abort', relay, { once: true });
+    let running = true;
+    let deciding: Promise<void> = Promise.resolve();
+    let checking = false;
+    let lastCheckAt = Number.NEGATIVE_INFINITY;
+    const watchLimit = (q: QuotaWrite) => {
+      if (!o.watch || mid.once || checking || q.window !== 'five_hour') return;
+      const known = q.used_pct !== null;
+      if (q.used_pct !== null && q.used_pct < CLAUDE_SWITCH_SETTINGS.switchAtUsedPct) return;
+      // Évènement sans pourcentage (le cas habituel) : on relit les mesures de la base, où le relevé de 5 minutes met le
+      // vrai pourcentage. Au plus une lecture par minute ; on ne s'arrête de surveiller que lorsqu'on a agi.
+      if (!known && now() - lastCheckAt < 60_000) return;
+      lastCheckAt = now();
+      checking = true;
+      deciding = decideFor(who, known ? q : null, !known)
+        .then(async (decided) => {
+          if (!decided || !running || inner.signal.aborted) return;
+          const d = decided.decision;
+          if (d.action === 'basculer') {
+            const to = readyProfile(d.vers);
+            if (!to) return;
+            mid.to = to;
+            mid.notice = switchNotice(shortProfileLabel(who.label), shortProfileLabel(to.label), decided.usedPct);
+          } else if (d.action === 'programmer') {
+            const target = readyProfile(d.compte);
+            if (!target || !(await scheduleFor(who, d, decided.usedPct)) || !running) return;
+            mid.scheduled = { target, at: d.a };
+          } else {
+            return;
           }
-        } else if (e.kind === 'break') {
-          newBlock = content.length > 0;
-        } else if (e.kind === 'delta') {
-          // Plusieurs blocs de texte (le Master écrit, lit un fichier, puis reprend) : une ligne vide entre eux.
-          if (newBlock && e.text) {
-            if (!content.endsWith('\n\n')) content += content.endsWith('\n') ? '\n' : '\n\n';
-            newBlock = false;
+          mid.once = true;
+          inner.abort();
+        })
+        .finally(() => {
+          checking = false;
+        });
+    };
+    let r: { error?: string };
+    try {
+      r = await deps.runTool({
+        profile: who,
+        model: job.model,
+        effort,
+        prompt: [deps.promptPrefix, buildPrompt(history, Boolean(resume)), instruction, codeNote, stateNote, o.extra]
+          .filter(Boolean)
+          .join('\n\n'),
+        systemContext: resume ? null : chat.system_context || null,
+        resume,
+        cwd,
+        mode: chat.kind === 'worker' ? 'worker' : 'chat',
+        signal: inner.signal,
+        onEvent: (e) => {
+          if (e.kind === 'session') {
+            if (e.id !== sessionId) {
+              sessionId = e.id;
+              store.saveSession(chat.id, who.id, e.id).catch(() => {});
+            }
+          } else if (e.kind === 'break') {
+            newBlock = content.length > 0;
+          } else if (e.kind === 'delta') {
+            // Plusieurs blocs de texte (le Master écrit, lit un fichier, puis reprend) : une ligne vide entre eux.
+            if (newBlock && e.text) {
+              if (!content.endsWith('\n\n')) content += content.endsWith('\n') ? '\n' : '\n\n';
+              newBlock = false;
+            }
+            content += e.text;
+            flush();
+          } else if (e.kind === 'limit') {
+            const quota = quotaFromLimit(who, e);
+            if (quota) {
+              store.saveQuota(quota).catch(() => {});
+              watchLimit(quota);
+            }
+            // Le crédit supplémentaire (« overage ») refusé ne bloque pas l'abonnement lui-même.
+            if (e.status === 'rejected' && e.window !== 'overage') {
+              limitRejected = true;
+              if (quota) lastRejected = quota;
+            }
+          } else {
+            finalText = e.text;
+            finalError = e.error;
+            usage = e.usage;
           }
-          content += e.text;
-          flush();
-        } else if (e.kind === 'limit') {
-          const quota = quotaFromLimit(who, e);
-          if (quota) store.saveQuota(quota).catch(() => {});
-          // Le crédit supplémentaire (« overage ») refusé ne bloque pas l'abonnement lui-même.
-          if (e.status === 'rejected' && e.window !== 'overage') limitRejected = true;
-        } else {
-          finalText = e.text;
-          finalError = e.error;
-          usage = e.usage;
-        }
-      },
-    });
+        },
+      });
+    } finally {
+      running = false;
+      signal.removeEventListener('abort', relay);
+    }
+    await deciding;
     if (!finalError && finalText === null && r.error) finalError = r.error;
   };
 
@@ -267,10 +482,10 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
    * Renvoie le compte qui a répondu, ou null (pas d'autre compte, ou il a échoué aussi) : l'erreur d'origine est alors gardée.
    */
   const failover = async (): Promise<{ profile: EngineProfile; notice: string } | null> => {
-    const other = pickFallbackProfile(deps.profiles(), profile);
+    const other = pickFallbackProfile(deps.profiles(), current);
     if (!other) return null;
     const first = { content, error: finalError, usage };
-    const notice = failoverNotice(profile, other);
+    const notice = failoverNotice(current, other);
     await flushing;
     try {
       await store.updateMessage(job.id, { profile_id: other.id, notice, content: '', error: null });
@@ -290,19 +505,46 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     finalText = null;
     finalError = first.error;
     usage = first.usage;
-    await store.updateMessage(job.id, { profile_id: profile.id, notice: null, content: first.content }).catch(() => {});
+    await store
+      .updateMessage(job.id, { profile_id: current.id, notice: answeredBy?.notice ?? null, content: first.content })
+      .catch(() => {});
     return null;
   };
 
-  let answeredBy: { profile: EngineProfile; notice: string } | null = null;
   try {
-    await attempt(profile, session);
-    // Conversation inconnue de l'outil (autre PC, données effacées) : on repart avec l'historique.
-    if (finalError === 'SESSION_INTROUVABLE' && !signal.aborted) {
-      await attempt(profile, null);
+    await attempt(current, resumeId, { watch: true });
+    if (mid.scheduled && !signal.aborted) {
+      // Le compte était presque au bout et sa limite revient bientôt : la session est arrêtée, la reprise est programmée.
+      return await finishScheduled(mid.scheduled.target, mid.scheduled.at);
+    }
+    if (mid.to && !signal.aborted) {
+      // Une mesure est arrivée pendant la réponse : on continue sur l'autre compte, avec l'historique et une consigne.
+      const from = current;
+      const to = mid.to;
+      const partial = content;
+      await flushing;
+      await store.updateMessage(job.id, { profile_id: to.id, notice: mid.notice, content: '', error: null });
+      current = to;
+      answeredBy = { profile: to, notice: mid.notice };
+      await attempt(to, null, { extra: continueInstruction(shortProfileLabel(from.label), shortProfileLabel(to.label), partial) });
+    } else if (finalError === 'SESSION_INTROUVABLE' && !signal.aborted) {
+      // Conversation inconnue de l'outil (autre PC, données effacées) : on repart avec l'historique.
+      await attempt(current, null);
     }
     if (finalError && !signal.aborted && (limitRejected || isClaudeLimitError(finalError))) {
-      answeredBy = await failover();
+      const rejected = lastRejected;
+      const switched = await failover();
+      if (switched) {
+        answeredBy = switched;
+      } else if (finalError) {
+        // Pas d'autre compte libre : si la limite revient bientôt, on reprend toute seule plutôt que d'échouer.
+        const decided = await decideFor(current, rejected, false);
+        const d = decided?.decision;
+        const target = d?.action === 'programmer' ? readyProfile(d.compte) : null;
+        if (d?.action === 'programmer' && target && (await scheduleFor(current, d, decided?.usedPct ?? null))) {
+          return await finishScheduled(target, d.a);
+        }
+      }
     }
   } catch (e) {
     finalError = e instanceof Error ? e.message : String(e);
@@ -311,7 +553,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   await flushing;
   if (signal.aborted) {
     await store.updateMessage(job.id, { status: 'cancelled', content: content || '' });
-    return;
+    return 'cancelled';
   }
   if (finalError) {
     await store.updateMessage(job.id, {
@@ -320,7 +562,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       error: finalError === 'SESSION_INTROUVABLE' ? 'La conversation n’a pas pu reprendre.' : finalError,
       usage: usage ?? null,
     });
-    return;
+    return 'error';
   }
   const text = finalReply(content, finalText as string | null);
   await store.updateMessage(job.id, {
@@ -337,6 +579,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       // Les actions ont leur propre compte rendu (message.actions) : la réponse reste enregistrée quoi qu'il arrive.
     }
   }
+  return 'done';
 }
 
 /**

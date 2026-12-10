@@ -232,6 +232,28 @@ export type QuotaReading = {
   measured_at: string;
 };
 
+export const RESUME_STATES = ['a_faire', 'faite', 'annulee'] as const;
+export type ResumeState = (typeof RESUME_STATES)[number];
+
+/**
+ * Reprise programmée : le moteur relance une tâche à une heure donnée, sur un compte Claude précis, parce que le compte
+ * était presque au bout. Une seule « a_faire » par discussion. Migration 20261210090000_reprises_programmees.sql.
+ */
+export type ScheduledResume = {
+  id: string;
+  owner_id: string;
+  /** Moteur qui relancera la tâche. */
+  engine_id: string | null;
+  /** Discussion à relancer (le Master, une discussion libre ou la session de travail d'un chantier). */
+  chat_id: string;
+  task_id: string | null;
+  /** Compte sur lequel reprendre (« claude-1 »…). */
+  profile_id: string;
+  prevue_a: string;
+  etat: ResumeState;
+  raison: string;
+} & Timestamps;
+
 export const ENGINE_COMMAND_STATUSES = [
   'pending',
   'running',
@@ -369,6 +391,7 @@ export type Database = {
         QuotaReading,
         InsertOf<QuotaReading, 'engine_id' | 'profile_id' | 'tool' | 'window' | 'label'>
       >;
+      reprises_programmees: TableDef<ScheduledResume, InsertOf<ScheduledResume, 'chat_id' | 'profile_id' | 'prevue_a'>>;
       engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
       engine_pairings: TableDef<EnginePairing, Record<never, never>>;
       push_subscriptions: TableDef<PushSubscriptionRow, Record<never, never>>;

@@ -15,6 +15,7 @@ import {
   pickWorkerProfile,
   type RepoRef,
   shortId,
+  steerClaudeAccount,
   type Task,
   truncateMiddle,
   WORKER_CONTINUE_PROMPT,
@@ -40,7 +41,7 @@ import {
   type MergeResult,
   pushBranch,
 } from './git.ts';
-import { type JobStore, type MessagePatch, processJob, type ToolRunner } from './job.ts';
+import { type JobDeps, type JobStore, type MessagePatch, processJob, type ToolRunner } from './job.ts';
 import { redact, safeError } from './redact.ts';
 
 export type WorkerDeps = {
@@ -61,12 +62,18 @@ export type WorkerDeps = {
   onProfile?: (taskId: string, profileId: string) => void;
   log: (message: string) => void;
   flushEveryMs?: number;
+  /** Mesures de quotas, relève avant lancement et programmation des reprises (voir JobDeps) : absents = pas de bascule anticipée. */
+  quotas?: JobDeps['quotas'];
+  refreshQuotas?: JobDeps['refreshQuotas'];
+  scheduleResume?: JobDeps['scheduleResume'];
 };
 
 export type WorkerOutcome =
   | { kind: 'reported'; report: string; prNumber: number | null }
   | { kind: 'failed'; message: string }
-  | { kind: 'cancelled' };
+  | { kind: 'cancelled' }
+  /** Le compte était presque au bout : une reprise est programmée, le chantier attend. */
+  | { kind: 'paused' };
 
 const failed = (message: string): WorkerOutcome => ({ kind: 'failed', message });
 
@@ -219,7 +226,16 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   const last = await store.lastMessage(chatId);
   if (!last || last.role !== 'user') await store.addMessage(chatId, { role: 'user', content: WORKER_CONTINUE_PROMPT });
   const chat = await deps.jobStore.loadChat(chatId);
-  const profile = pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles());
+  let profile = pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles());
+  if (profile && deps.quotas) {
+    // Le compte choisi est presque au bout (10 % restants ou moins) et un autre est libre : on prend l'autre dès le départ.
+    try {
+      await deps.refreshQuotas?.(profile.id);
+      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), Date.now()) ?? profile;
+    } catch {
+      // Sans mesure lisible, le compte choisi par la charge reste le bon.
+    }
+  }
   if (!profile) return failed('Aucun compte Claude n’est prêt sur ce moteur : connecte un compte Claude dans le moteur.');
   deps.onProfile?.(task.id, profile.id);
   const job = await store.addMessage(chatId, {
@@ -242,7 +258,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       return deps.jobStore.updateMessage(id, patch);
     },
   };
-  await processJob(
+  const outcome = await processJob(
     job,
     {
       store: watched,
@@ -251,9 +267,14 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       workspace: () => code,
       promptPrefix: mergeNote(merge, defaultBranch),
       flushEveryMs: deps.flushEveryMs,
+      quotas: deps.quotas,
+      refreshQuotas: deps.refreshQuotas,
+      scheduleResume: deps.scheduleResume,
     },
     signal,
   );
+  // Compte presque au bout : rien n'est committé ni poussé, le dossier et les modifications restent tels quels pour la reprise.
+  if (outcome === 'scheduled' && !signal.aborted) return { kind: 'paused' };
   if (signal.aborted || seen.status === 'cancelled') return { kind: 'cancelled' };
   if (seen.status !== 'done') return failed(`Claude Code s’est arrêté : ${redact(seen.error ?? 'raison inconnue')}`);
   const summary = redact(seen.content);
