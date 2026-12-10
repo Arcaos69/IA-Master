@@ -8,6 +8,7 @@ import {
   claudeFullestWindow,
   decideClaudeAccount,
   type EngineProfile,
+  isApiTool,
   MASTER_CACHE_WARM_MS,
   MASTER_COLD_CONTEXT_MAX_TOKENS,
   MASTER_CONTEXT_MAX_TOKENS,
@@ -78,6 +79,8 @@ export type ToolRequest = {
   /** Contexte du projet ; seulement au début d'une conversation de l'outil. */
   systemContext: string | null;
   resume: string | null;
+  /** API sans session (Groq, OpenRouter) : les messages précédents, renvoyés à chaque fois. */
+  history?: { role: 'user' | 'assistant'; content: string }[];
   cwd: string;
   /** worker : session de travail d'un chantier (permissions d'écriture, environnement propre). Défaut : discussion. */
   mode?: 'chat' | 'worker';
@@ -185,6 +188,15 @@ export function buildPrompt(history: ChatMessage[], hasSession: boolean, since?:
   return `Voici le début de notre discussion, pour contexte :\n\n${transcript}---\nNouveau message d’Antoine :\n${message}`;
 }
 
+/** Messages précédant la dernière demande, pour les API sans session. */
+export function apiHistory(history: ChatMessage[]): NonNullable<ToolRequest['history']> {
+  const last = history.findLastIndex((m) => m.role === 'user');
+  return history
+    .slice(0, Math.max(0, last))
+    .filter((m) => m.content.trim() || (m.attachments ?? []).length)
+    .map((m) => ({ role: m.role, content: withAttachmentNames(m) }));
+}
+
 /** Autre compte Claude prêt pour reprendre la demande quand la limite du compte choisi est atteinte (jamais Gemini). */
 export function pickFallbackProfile(profiles: EngineProfile[], current: EngineProfile): EngineProfile | null {
   if (current.tool !== 'claude') return null;
@@ -222,6 +234,12 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   }
 
   const chat = await store.loadChat(job.chat_id);
+  const api = isApiTool(profile.tool);
+  // Le Master et les chantiers restent sur Claude : jamais une IA gratuite à leur place.
+  if (api && (chat.kind === 'master' || chat.kind === 'worker' || chat.kind === 'pilot')) {
+    await store.updateMessage(job.id, { status: 'error', error: `${profile.label} ne sert qu’aux discussions libres : choisis un compte Claude.` });
+    return 'error';
+  }
   const history = (await store.loadHistory(job.chat_id)).filter((m) => m.id !== job.id && m.created_at <= job.created_at);
   // Master : Opus effort élevé pour les messages d'Antoine, Sonnet effort moyen pour ses réactions automatiques.
   const effort = chat.kind === 'master' ? masterEffortFor(job.model) : (chat.effort ?? null);
@@ -231,6 +249,10 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   let instruction = '';
   const lastUser = [...history].reverse().find((m) => m.role === 'user');
   const attachments = lastUser?.attachments ?? [];
+  if (attachments.length && api) {
+    await store.updateMessage(job.id, { status: 'error', error: `${profile.label} ne lit pas les fichiers joints : choisis Claude ou Gemini.` });
+    return 'error';
+  }
   if (attachments.length) {
     const write =
       deps.writeFile ??
@@ -491,7 +513,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         effort,
         prompt: [
           deps.promptPrefix,
-          buildPrompt(history, Boolean(resume), resume && who.id === profile.id && sinceIndex >= 0 ? sinceIndex : undefined),
+          // API sans session : les messages précédents partent à part (history), seul le dernier ici.
+          buildPrompt(history, api || Boolean(resume), resume && who.id === profile.id && sinceIndex >= 0 ? sinceIndex : undefined),
           instruction,
           ...notes,
           o.extra,
@@ -500,6 +523,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
           .join('\n\n'),
         systemContext: resume ? null : chat.system_context || null,
         resume,
+        history: api ? apiHistory(history) : undefined,
         cwd,
         mode: chat.kind === 'worker' ? 'worker' : 'chat',
         browser: chat.kind === 'master' || chat.kind === 'worker',

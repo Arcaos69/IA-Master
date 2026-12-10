@@ -3,6 +3,7 @@
 import {
   buildCloudInit,
   randomKeyringPassword,
+  type ApiTool,
   type EngineCommand,
 } from '@ia-master/core';
 
@@ -61,6 +62,52 @@ export async function sendCommand(engineId: string, kind: EngineCommand['kind'],
 export async function sendLoginCode(commandId: string, code: string) {
   const { error } = await client().from('engine_commands').update({ code: code.trim() }).eq('id', commandId);
   if (error) throw error;
+}
+
+const SERVER_OUTDATED = 'Ton serveur n’a pas répondu comme prévu. Clique « Mettre à jour », attends une minute puis recommence.';
+
+/**
+ * Ajoute une IA gratuite avec sa clé. La clé n'est écrite dans la commande que lorsque le moteur la demande
+ * (« waiting_code » sans lien) : un serveur éteint ou trop ancien ne la reçoit jamais, et le moteur l'efface aussitôt.
+ */
+export async function addAi(engineId: string, ai: ApiTool, key: string): Promise<void> {
+  const db = client();
+  const { data: created, error } = await db
+    .from('engine_commands')
+    .insert({ engine_id: engineId, kind: 'add_ai', profile_id: ai })
+    .select('id')
+    .single();
+  if (error) throw error;
+  const id = created.id;
+
+  const waitUntil = async (done: (status: EngineCommand['status']) => boolean, timeoutMs: number) => {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const { data, error } = await db.from('engine_commands').select('status, url, message').eq('id', id).single();
+      if (error) throw error;
+      if (done(data.status)) return data;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    return null;
+  };
+
+  try {
+    const asked = await waitUntil((s) => s !== 'pending' && s !== 'running', 45_000);
+    if (asked?.status !== 'waiting_code' || asked.url) throw new Error(SERVER_OUTDATED);
+    const sent = await db.from('engine_commands').update({ code: key.trim() }).eq('id', id).eq('status', 'waiting_code');
+    if (sent.error) throw sent.error;
+    const result = await waitUntil((s) => s === 'done' || s === 'error', 90_000);
+    if (!result) throw new Error('Le serveur met trop de temps à répondre. Clique « Vérifier les comptes ».');
+    if (result.status === 'error') throw new Error(result.message ?? 'L’ajout a échoué. Recommence.');
+  } catch (e) {
+    // Rien ne doit rester en base : la commande inachevée est annulée et la clé effacée.
+    await db
+      .from('engine_commands')
+      .update({ status: 'cancelled', code: null })
+      .eq('id', id)
+      .in('status', ['pending', 'running', 'waiting_code', 'code_sent']);
+    throw e;
+  }
 }
 
 export async function cancelCommand(commandId: string) {

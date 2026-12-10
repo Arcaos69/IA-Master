@@ -1,4 +1,7 @@
-// Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity).
+// Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity) ou sur une API gratuite.
+import { type ApiTool, isApiTool } from '@ia-master/core';
+
+import { readKey } from './api-keys.ts';
 import { claudeConfigDir, join } from './config.ts';
 import { ensureDevTools } from './dev-tools.ts';
 import { GIT_EMAIL, GIT_USER } from './git.ts';
@@ -7,6 +10,7 @@ import { type Browser, browser as serverBrowser } from './navigateur.ts';
 import { IS_WINDOWS, passthroughEnv, resolveCommand, runTool } from './process.ts';
 import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
 import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
+import { runOpenAi } from './tools/openai.ts';
 
 const TIMEOUT_MS = 20 * 60 * 1000;
 /** Un chantier peut travailler longtemps (tests, plusieurs fichiers). */
@@ -161,8 +165,33 @@ async function runAntigravity(req: ToolRequest): Promise<{ error?: string }> {
   }
 }
 
-export function createToolRunner(devTools: DevTools = ensureDevTools, browser: Browser = serverBrowser): ToolRunner {
-  return (req) => (req.profile.tool === 'claude' ? runClaude(req, devTools, browser) : runAntigravity(req));
+function runApi(req: ToolRequest, tool: ApiTool, fetchImpl: typeof fetch): Promise<{ error?: string }> {
+  const key = readKey(tool);
+  if (!key) return Promise.resolve({ error: 'La clé de cette IA n’est plus enregistrée. Ajoute-la à nouveau dans Réglages.' });
+  return runOpenAi({
+    tool,
+    key,
+    model: req.model,
+    models: req.profile.models,
+    system: systemPrompt(req.systemContext),
+    history: req.history ?? [],
+    prompt: req.prompt,
+    signal: req.signal,
+    onEvent: req.onEvent,
+    fetchImpl,
+  });
+}
+
+export function createToolRunner(
+  devTools: DevTools = ensureDevTools,
+  browser: Browser = serverBrowser,
+  fetchImpl: typeof fetch = fetch,
+): ToolRunner {
+  return (req) => {
+    const tool = req.profile.tool;
+    if (isApiTool(tool)) return runApi(req, tool, fetchImpl);
+    return tool === 'claude' ? runClaude(req, devTools, browser) : runAntigravity(req);
+  };
 }
 
 export const runOfficialTool: ToolRunner = createToolRunner();

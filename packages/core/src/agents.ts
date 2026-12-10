@@ -13,6 +13,7 @@ import {
   type RunState,
 } from './chantiers.ts';
 import type { Chat, ChatMessage, Task } from './database.ts';
+import { FREE_AI_CATALOG } from './free-ai.ts';
 import { WORKER_CONTINUE_PROMPT } from './master.ts';
 
 // ---------------------------------------------------------------------------
@@ -40,7 +41,7 @@ export function accountLabel(profileId: string | null | undefined): string | nul
   const claude = /^claude-(\d+)$/.exec(profileId);
   if (claude) return `Claude ${claude[1]}`;
   if (profileId === 'antigravity') return 'Gemini';
-  return profileId;
+  return FREE_AI_CATALOG.find((a) => a.id === profileId)?.name ?? profileId;
 }
 
 /** « Sonnet », « Opus », « Haiku » ; un modèle inconnu reste tel quel. */

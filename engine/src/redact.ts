@@ -9,6 +9,9 @@ const RULES: [RegExp, string][] = [
   [/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g, MASK],
   // Jetons OAuth / clés Anthropic (sk-ant-oat01-…, sk-ant-ort01-…, sk-ant-api03-…).
   [/\bsk-ant-[A-Za-z0-9_-]{10,}/g, MASK],
+  // Clés des IA gratuites : Groq (gsk_…) et OpenRouter (sk-or-…).
+  [/\bgsk_[A-Za-z0-9]{16,}/g, MASK],
+  [/\bsk-or-[A-Za-z0-9_-]{10,}/g, MASK],
   // Adresse temporaire de téléchargement : tout le lien, pas seulement son jeton.
   [/https?:\/\/codeload\.github\.com\/[^\s'"<>)\]]*/gi, 'https://codeload.github.com/…'],
   // Paramètres d'adresse qui portent un secret.
