@@ -227,7 +227,7 @@ export const USAGE_SOURCE_LABELS: Record<UsageSource, string> = {
 export type UsageRow = {
   created_at: string;
   model: string | null;
-  usage: { input_tokens?: number; output_tokens?: number; cost_usd?: number } | null;
+  usage: { input_tokens?: number; output_tokens?: number; cost_usd?: number; cache_read_tokens?: number } | null;
   /** Genre de la conversation (chats.kind). */
   chat_kind: string | null;
 };
@@ -240,6 +240,11 @@ export type UsageLine = {
   outputTokens: number;
   /** Équivalent au prix de l'API donné par Claude Code (l'abonnement ne facture rien en plus) : sert à comparer. */
   costUsd: number;
+  /**
+   * Part des jetons lus qui venait du cache (0 à 1), sur les seules réponses où Claude Code l'a mesurée ; null si
+   * aucune ne l'a été (réponses plus anciennes). Plus elle est haute, moins la réponse coûte.
+   */
+  cacheShare: number | null;
   /** Part du total (0 à 1), d'après costUsd. */
   share: number;
 };
@@ -252,7 +257,9 @@ export function usageSource(row: Pick<UsageRow, 'model' | 'chat_kind'>): UsageSo
 
 /** Totaux par source depuis `sinceMs`, la plus gourmande d'abord ; les sources sans réponse sont omises. */
 export function summarizeUsage(rows: readonly UsageRow[], sinceMs: number): { lines: UsageLine[]; totalUsd: number } {
-  const acc = new Map<UsageSource, Omit<UsageLine, 'share'>>();
+  const acc = new Map<UsageSource, Omit<UsageLine, 'share' | 'cacheShare'>>();
+  /** Jetons lus et relus depuis le cache, sur les réponses où le cache est mesuré. */
+  const cache = new Map<UsageSource, { read: number; input: number }>();
   for (const r of rows) {
     const at = Date.parse(r.created_at);
     if (!Number.isFinite(at) || at < sinceMs || !r.usage) continue;
@@ -263,10 +270,19 @@ export function summarizeUsage(rows: readonly UsageRow[], sinceMs: number): { li
     line.outputTokens += positive(r.usage.output_tokens);
     line.costUsd += positive(r.usage.cost_usd);
     acc.set(source, line);
+    if (typeof r.usage.cache_read_tokens === 'number' && positive(r.usage.input_tokens) > 0) {
+      const c = cache.get(source) ?? { read: 0, input: 0 };
+      c.read += positive(r.usage.cache_read_tokens);
+      c.input += positive(r.usage.input_tokens);
+      cache.set(source, c);
+    }
   }
   const totalUsd = [...acc.values()].reduce((s, l) => s + l.costUsd, 0);
   const lines = [...acc.values()]
-    .map((l) => ({ ...l, share: totalUsd > 0 ? l.costUsd / totalUsd : 0 }))
+    .map((l) => {
+      const c = cache.get(l.source);
+      return { ...l, share: totalUsd > 0 ? l.costUsd / totalUsd : 0, cacheShare: c ? Math.min(1, c.read / c.input) : null };
+    })
     .sort((a, b) => b.costUsd - a.costUsd || b.outputTokens - a.outputTokens);
   return { lines, totalUsd };
 }

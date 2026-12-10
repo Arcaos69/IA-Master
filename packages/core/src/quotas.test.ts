@@ -168,6 +168,17 @@ test('summarizeUsage : totaux par source, la plus gourmande d’abord, période 
     ['master_auto', 1, 0.5, 0.0625],
   ]);
   assert.equal(lines[1].inputTokens, 100);
+  assert.equal(lines[1].cacheShare, null);
+  // Part relue depuis le cache : seulement sur les réponses qui la mesurent.
+  const cached = summarizeUsage(
+    [
+      { created_at: at, model: 'opus', chat_kind: 'master', usage: { input_tokens: 1000, cache_read_tokens: 900, cost_usd: 1 } },
+      { created_at: at, model: 'opus', chat_kind: 'master', usage: { input_tokens: 1000, cache_read_tokens: 500, cost_usd: 1 } },
+      { created_at: at, model: 'opus', chat_kind: 'master', usage: { input_tokens: 5000, cost_usd: 1 } },
+    ],
+    Date.parse('2026-12-08T00:00:00Z'),
+  );
+  assert.equal(cached.lines[0].cacheShare, 0.7);
   assert.equal(usageSource({ model: 'opus', chat_kind: 'pilot' }), 'discussion');
 });
 

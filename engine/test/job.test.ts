@@ -2,7 +2,19 @@ import type { ChatMessage, EngineProfile } from '@ia-master/core';
 import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import type { ToolEvent } from '../src/events.ts';
-import { buildPrompt, type ChatInfo, finalReply, masterSessionTooBig, type JobStore, type MessagePatch, processJob, type ToolRequest } from '../src/job.ts';
+import {
+  buildPrompt,
+  type ChatInfo,
+  finalReply,
+  masterSessionTooBig,
+  NOTE_UNCHANGED,
+  normalizeNote,
+  type JobStore,
+  type MessagePatch,
+  processJob,
+  sessionKey,
+  type ToolRequest,
+} from '../src/job.ts';
 import type { QuotaWrite } from '../src/quotas.ts';
 import { explainClaudeError } from '../src/tools/claude.ts';
 
@@ -582,7 +594,7 @@ Deno.test('Master : Opus effort élevé pour Antoine, Sonnet effort moyen pour u
 Deno.test('Master : la session repart propre quand la dernière réponse a relu trop de jetons', async () => {
   const big = (n: number) => [
     msg('1', 'user', 'Bonjour', 1),
-    msg('2', 'assistant', 'Salut', 2, { usage: { input_tokens: n } }),
+    msg('2', 'assistant', 'Salut', 2, { profile_id: 'claude-1', model: 'opus', usage: { input_tokens: n } }),
     msg('3', 'user', 'Et maintenant ?', 3),
     msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1', model: 'opus' }),
   ];
@@ -596,4 +608,115 @@ Deno.test('Master : la session repart propre quand la dernière réponse a relu 
   assertEquals(calls[0].resume, null);
   assertEquals(calls[0].systemContext, 'Projet : Site vitrine');
   assertStringIncludes(calls[0].prompt, 'Voici le début de notre discussion');
+});
+
+// --- Économie de jetons du Master ---------------------------------------------------------------------------------
+
+const T0 = 1_700_000_000_000;
+const masterReply = (id: string, at: number, usage: ChatMessage['usage'], model = 'opus') =>
+  msg(id, 'assistant', 'Réponse', at, { profile_id: 'claude-1', model, usage, updated_at: new Date(T0 + at * 1000).toISOString() });
+
+Deno.test('Master : session reprise selon la taille réelle du contexte et la fraîcheur du cache', () => {
+  const chat = { kind: 'master' };
+  const h = (usage: ChatMessage['usage']) => [msg('1', 'user', 'Bonjour', 1), masterReply('2', 2, usage), msg('3', 'user', 'Et ?', 3)];
+  const key = 'claude-1';
+  const soon = T0 + 10 * 60 * 1000;
+  const later = T0 + 3 * 60 * 60 * 1000;
+  // Beaucoup de tours d'outils (500 k lus en tout) mais un contexte de 40 k : on garde la session.
+  assertEquals(masterSessionTooBig(chat, h({ input_tokens: 500_000, context_tokens: 40_000 }), key, soon), false);
+  // Contexte trop gros : on repart.
+  assertEquals(masterSessionTooBig(chat, h({ input_tokens: 500_000, context_tokens: 160_000 }), key, soon), true);
+  // Contexte moyen : gardé si le cache est encore chaud, abandonné s'il a expiré.
+  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 90_000 }), key, soon), false);
+  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 90_000 }), key, later), true);
+  // Petit contexte, cache froid : reprendre coûte peu.
+  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 30_000 }), key, later), false);
+  // La réponse d'un autre modèle ne compte pas pour cette session.
+  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 160_000 }), 'claude-1:sonnet', soon), false);
+});
+
+Deno.test('Master : une session par modèle (Opus garde la clé du compte)', () => {
+  assertEquals(sessionKey({ kind: 'master' }, 'claude-1', 'opus'), 'claude-1');
+  assertEquals(sessionKey({ kind: 'master' }, 'claude-1', 'sonnet'), 'claude-1:sonnet');
+  assertEquals(sessionKey({ kind: 'free' }, 'claude-1', 'sonnet'), 'claude-1');
+  assertEquals(sessionKey({ kind: 'worker' }, 'claude-1', 'sonnet'), 'claude-1');
+});
+
+Deno.test('Master : la réaction auto en Sonnet ne reprend pas la session Opus, et Opus reçoit ce qu’il a manqué', async () => {
+  // 1. Réaction automatique (Sonnet) à un rapport : pas de session Sonnet, on part de l'historique.
+  const h1 = [
+    msg('1', 'user', 'Lance le chantier', 1),
+    masterReply('2', 2, { context_tokens: 30_000 }),
+    msg('3', 'user', 'Rapport du chantier : tout est vert', 3, { kind: 'report' }),
+    msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1', model: 'sonnet' }),
+  ];
+  const a = setup(h1, { 'claude-1': 's-opus' }, 'high', 'master');
+  const calls: ToolRequest[] = [];
+  await processJob(a.job, { store: a.store, profiles: () => [claude], runTool: fakeRunner([() => [{ kind: 'session', id: 's-son' }, { kind: 'final', text: 'Verdict : OK' }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls[0].resume, null);
+  assertEquals(a.saved, { 'claude-1:sonnet': 's-son' });
+
+  // 2. Antoine écrit : Opus reprend SA session et reçoit le rapport et la réponse Sonnet qu'il n'a pas vus.
+  const h2 = [
+    ...h1.slice(0, 3),
+    masterReply('4', 4, { context_tokens: 20_000 }, 'sonnet'),
+    msg('5', 'user', 'Super, on fusionne ?', 5),
+    msg('6', 'assistant', '', 6, { status: 'running', profile_id: 'claude-1', model: 'opus' }),
+  ];
+  const b = setup(h2, { 'claude-1': 's-opus', 'claude-1:sonnet': 's-son' }, 'high', 'master');
+  const calls2: ToolRequest[] = [];
+  await processJob(b.job, { store: b.store, profiles: () => [claude], runTool: fakeRunner([() => [{ kind: 'final', text: 'Oui' }]], calls2), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls2[0].resume, 's-opus');
+  assertStringIncludes(calls2[0].prompt, 'Rapport du chantier : tout est vert');
+  assertStringIncludes(calls2[0].prompt, 'IA : Réponse');
+  assertStringIncludes(calls2[0].prompt, 'Nouveau message :\nSuper, on fusionne ?');
+  assertEquals(calls2[0].prompt.includes('Lance le chantier'), false);
+});
+
+Deno.test('Master : la taille du contexte du dernier appel est enregistrée avec la réponse', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model: 'opus' })];
+  const { job, updates, store } = setup(history, {}, 'high', 'master');
+  const calls: ToolRequest[] = [];
+  const events: ToolEvent[] = [
+    { kind: 'context', tokens: 20_000 },
+    { kind: 'context', tokens: 26_000 },
+    { kind: 'final', text: 'ok', usage: { input_tokens: 46_000, turns: 2 } },
+  ];
+  await processJob(job, { store, profiles: () => [claude], runTool: fakeRunner([() => events], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.usage, { input_tokens: 46_000, turns: 2, context_tokens: 26_000 });
+});
+
+Deno.test('Master : une note automatique inchangée n’est pas renvoyée dans la même session', async () => {
+  const noteMemory = new Map<string, { session: string; note: string }>();
+  const run = async (id: number, note: string) => {
+    const history = [msg('1', 'user', 'Bonjour', 1), msg(String(id), 'assistant', '', id, { status: 'running', profile_id: 'claude-1', model: 'opus' })];
+    const { job, store } = setup(history, id > 2 ? { 'claude-1': 's1' } : {}, 'high', 'master');
+    const calls: ToolRequest[] = [];
+    await processJob(
+      job,
+      {
+        store,
+        profiles: () => [claude],
+        runTool: fakeRunner([() => [{ kind: 'session', id: 's1' }, { kind: 'final', text: 'ok' }]], calls),
+        workspace: () => '/tmp/x',
+        masterNote: () => Promise.resolve(note),
+        noteMemory,
+      },
+      new AbortController().signal,
+    );
+    return calls[0].prompt;
+  };
+  assertStringIncludes(await run(2, 'Chantiers : aucun (dernier push il y a 3 min)'), 'Chantiers : aucun');
+  // Même note, seule la durée a bougé : remplacée par une ligne courte.
+  const second = await run(3, 'Chantiers : aucun (dernier push il y a 9 min)');
+  assertStringIncludes(second, NOTE_UNCHANGED);
+  assertEquals(second.includes('Chantiers : aucun'), false);
+  // La note change : elle repart en entier.
+  assertStringIncludes(await run(4, 'Chantiers : 1 en cours'), 'Chantiers : 1 en cours');
+  assertEquals(normalizeNote('push il y a 2 h, à l’instant'), 'push …, …');
+});
+
+Deno.test('buildPrompt : session reprise sans message manqué = message seul', () => {
+  const h = [msg('1', 'user', 'A', 1), masterReply('2', 2, null), msg('3', 'user', 'B', 3)];
+  assertEquals(buildPrompt(h, true, 1), 'B');
 });

@@ -29,7 +29,24 @@ Deno.test('Claude : session, texte, résultat', () => {
     '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s1","total_cost_usd":0.5,"usage":{"input_tokens":1,"cache_read_input_tokens":2,"output_tokens":3}}',
   );
   assertEquals(session, { kind: 'session', id: 's1' });
-  assertEquals(final, { kind: 'final', text: 'ok', error: undefined, usage: { input_tokens: 3, output_tokens: 3, cost_usd: 0.5, duration_ms: undefined } });
+  assertEquals(final, {
+    kind: 'final',
+    text: 'ok',
+    error: undefined,
+    usage: { input_tokens: 3, output_tokens: 3, cost_usd: 0.5, duration_ms: undefined, cache_read_tokens: 2, cache_write_tokens: undefined, turns: undefined },
+  });
+  // Début d'un appel au modèle : taille du contexte relu (cache compris).
+  assertEquals(
+    parseClaudeLine(
+      '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":30000,"cache_creation_input_tokens":1200}}}}',
+    ),
+    [{ kind: 'context', tokens: 31_205 }],
+  );
+  // Appel d'un sous-agent : ignoré.
+  assertEquals(
+    parseClaudeLine('{"type":"stream_event","parent_tool_use_id":"t","event":{"type":"message_start","message":{"usage":{"input_tokens":5}}}}'),
+    [],
+  );
 });
 
 Deno.test('Claude : erreurs expliquées', () => {
