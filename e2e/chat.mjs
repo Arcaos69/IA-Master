@@ -66,7 +66,10 @@ const fakeSpeech = () => {
       setTimeout(() => this.onend?.(), 10);
     }
   }
-  window.webkitSpeechRecognition = FakeRecognition;
+  // Chromium récent expose aussi la version sans préfixe : on remplace les deux.
+  for (const name of ['SpeechRecognition', 'webkitSpeechRecognition']) {
+    Object.defineProperty(window, name, { value: FakeRecognition, configurable: true, writable: true });
+  }
 };
 let failed = false;
 try {
