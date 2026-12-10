@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { StyleSheet } from 'react-native';
+import { ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
@@ -39,7 +39,9 @@ export function SignInScreen() {
   const isSignIn = mode === 'sign-in';
 
   return (
-    <ThemedView style={styles.container}>
+    <ThemedView style={styles.flex}>
+      {/* Défilable : clavier ouvert, le bouton de connexion reste accessible. */}
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <SafeAreaView style={styles.card}>
         <ThemedText type="subtitle">IA Master</ThemedText>
         <ThemedText themeColor="textSecondary">
@@ -88,12 +90,14 @@ export function SignInScreen() {
           Mot de passe de 8 caractères minimum.
         </ThemedText>
       </SafeAreaView>
+      </ScrollView>
     </ThemedView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.four },
+  flex: { flex: 1 },
+  container: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.four },
   card: { width: '100%', maxWidth: 400, gap: Spacing.three },
   error: { color: Accent.danger },
 });

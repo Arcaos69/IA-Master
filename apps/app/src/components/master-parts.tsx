@@ -18,7 +18,7 @@ import { CodeBlock } from '@/components/code-block';
 import { MarkdownView } from '@/components/markdown-view';
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
 import { ThemedText } from '@/components/themed-text';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { openUrl } from '@/lib/github';
 
@@ -112,7 +112,7 @@ export function ActionCard({ parsed, result, phase }: { parsed: ParsedBlock; res
       {prompt ? <Fold title="Prompt pour Claude Code" text={prompt} empty="" /> : null}
       {chantierId ? (
         <Link href={`/projets/tache/${chantierId}`} asChild>
-          <Pressable role="link" aria-label="Ouvrir le chantier" hitSlop={6} style={({ pressed }) => pressed && styles.pressed}>
+          <Pressable role="link" aria-label="Ouvrir le chantier" style={Tap}>
             <ThemedText type="linkPrimary">Ouvrir le chantier →</ThemedText>
           </Pressable>
         </Link>
@@ -166,7 +166,7 @@ export function ReportCard({ message }: { message: Pick<ChatMessage, 'content' |
       </View>
       {message.chantier_id ? (
         <Link href={`/projets/tache/${message.chantier_id}`} asChild>
-          <Pressable role="link" aria-label={`Ouvrir le chantier ${info.title ?? ''}`} style={({ pressed }) => pressed && styles.pressed}>
+          <Pressable role="link" aria-label={`Ouvrir le chantier ${info.title ?? ''}`} style={Tap}>
             <ThemedText type="smallBold">{info.title ?? 'Chantier'} →</ThemedText>
           </Pressable>
         </Link>
@@ -175,7 +175,7 @@ export function ReportCard({ message }: { message: Pick<ChatMessage, 'content' |
       )}
       <View style={styles.facts}>
         {info.pr ? (
-          <Pressable role="link" aria-label={`Ouvrir la PR ${info.pr.number} sur GitHub`} hitSlop={6} onPress={() => openUrl(info.pr!.url)}>
+          <Pressable role="link" aria-label={`Ouvrir la PR ${info.pr.number} sur GitHub`} style={Tap} onPress={() => openUrl(info.pr!.url)}>
             <ThemedText type="small" style={{ color: theme.accentText }}>
               PR n° {info.pr.number}
             </ThemedText>
@@ -216,7 +216,7 @@ export function AutoNote({ message }: { message: Pick<ChatMessage, 'content' | '
       {info.title ? (
         message.chantier_id ? (
           <Link href={`/projets/tache/${message.chantier_id}`} asChild>
-            <Pressable role="link" aria-label={`Ouvrir le chantier ${info.title}`} hitSlop={6} style={({ pressed }) => pressed && styles.pressed}>
+            <Pressable role="link" aria-label={`Ouvrir le chantier ${info.title}`} style={Tap}>
               <ThemedText type="smallBold">{info.title} →</ThemedText>
             </Pressable>
           </Link>
@@ -244,5 +244,4 @@ const styles = StyleSheet.create({
   status: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.three },
   note: { borderLeftWidth: 2, borderColor: Accent.muted, paddingLeft: Spacing.three, paddingVertical: Spacing.one, gap: Spacing.one },
-  pressed: { opacity: 0.7 },
 });

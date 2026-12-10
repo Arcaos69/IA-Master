@@ -55,7 +55,8 @@ export default function DiscussionsScreen() {
       {chats.data?.map((chat) => (
         <ThemedView key={chat.id} type="backgroundElement" style={styles.card}>
           <Link href={chatHref(chat)} asChild>
-            <Pressable style={({ pressed }) => [styles.cardText, pressed && styles.pressed]}>
+            {/* Style fixe : « Link asChild » perd un style donné sous forme de fonction, et la carte débordait. */}
+            <Pressable style={styles.cardText}>
               <ThemedText type="smallBold" numberOfLines={2}>
                 {chat.title}
               </ThemedText>
@@ -92,7 +93,6 @@ const styles = StyleSheet.create({
     paddingRight: Spacing.two,
     borderRadius: Radius.large,
   },
-  cardText: { flex: 1, gap: Spacing.one, paddingVertical: Spacing.three },
-  pressed: { opacity: 0.7 },
+  cardText: { flex: 1, minWidth: 0, gap: Spacing.one, paddingVertical: Spacing.three },
   error: { color: Accent.danger },
 });

@@ -57,6 +57,6 @@ export function ConfirmDelete({
 }
 
 const styles = StyleSheet.create({
-  button: { paddingVertical: Spacing.two, paddingHorizontal: Spacing.two, minHeight: 44, justifyContent: 'center' },
+  button: { paddingVertical: Spacing.two, paddingHorizontal: Spacing.two, minHeight: 44, minWidth: 44, justifyContent: 'center' },
   pressed: { opacity: 0.6 },
 });

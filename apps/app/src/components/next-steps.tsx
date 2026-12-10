@@ -6,7 +6,7 @@ import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanim
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
+import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
 import { createNote, deleteNote, listNotes } from '@/lib/data';
@@ -88,13 +88,11 @@ function NoteRow({ note, onDone }: { note: Note; onDone: () => void }) {
   const text = [note.title.trim(), note.body.trim()].filter(Boolean).join(' : ');
   return (
     <View style={[styles.row, { borderTopColor: theme.border }]}>
-      <Pressable
-        role="button"
-        aria-label={`Marquer comme faite : ${text.slice(0, 60)}`}
-        onPress={onDone}
-        hitSlop={8}
-        style={({ pressed }) => [styles.check, { borderColor: theme.textSecondary }, pressed && { backgroundColor: Accent.primary }]}
-      />
+      <Pressable role="button" aria-label={`Marquer comme faite : ${text.slice(0, 60)}`} onPress={onDone} style={styles.checkTouch}>
+        {({ pressed }) => (
+          <View style={[styles.check, { borderColor: theme.textSecondary }, pressed && { backgroundColor: Accent.primary }]} />
+        )}
+      </Pressable>
       <View style={styles.flex}>
         <ThemedText type="small" selectable>
           {text}
@@ -123,7 +121,9 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.body,
   },
   row: { flexDirection: 'row', gap: Spacing.three, alignItems: 'flex-start', paddingTop: Spacing.two, borderTopWidth: StyleSheet.hairlineWidth },
-  check: { width: 22, height: 22, borderRadius: Radius.small, borderWidth: 1.5, marginTop: 2 },
-  flex: { flex: 1, gap: Spacing.half },
+  // 44 px à toucher, 22 px dans la mise en page.
+  checkTouch: { width: Touch, height: Touch, margin: -11, marginTop: -9, alignItems: 'center', justifyContent: 'center' },
+  check: { width: 22, height: 22, borderRadius: Radius.small, borderWidth: 1.5 },
+  flex: { flex: 1, minWidth: 0, gap: Spacing.half },
   error: { color: Accent.danger },
 });

@@ -90,5 +90,15 @@ export const Radius = {
   large: 10,
 } as const;
 
+/**
+ * Zones touchables d'au moins 44×44 sur téléphone. `hitSlop` n'a aucun effet sur le web (react-native-web) : c'est la
+ * zone elle-même qui doit être assez grande.
+ */
+export const Touch = 44;
+/** Texte ou petit élément pressable. */
+export const Tap = { minHeight: Touch, minWidth: Touch, justifyContent: 'center' } as const;
+/** Lien « linkPrimary » (30 px de haut) : zone de 44 px sans déplacer le reste. */
+export const LinkTap = { paddingVertical: 7, marginVertical: -7 } as const;
+
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 880;

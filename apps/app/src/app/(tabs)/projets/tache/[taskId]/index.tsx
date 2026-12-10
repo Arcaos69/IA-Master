@@ -21,7 +21,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
-import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
+import { Accent, LinkTap, projectColor, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
 import { abandonChantier, finishChantier, mergeChantier, retryChantier, watchTasks } from '@/lib/chantiers';
@@ -126,7 +126,7 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
       : 'Chantier du Master · pas encore lancé';
   return (
     <View style={styles.header}>
-      <Link href={`/projets/${project.id}`}>
+      <Link href={`/projets/${project.id}`} style={LinkTap}>
         <ThemedText type="linkPrimary">← {project.name}</ThemedText>
       </Link>
       <View style={styles.titleRow}>
@@ -141,7 +141,7 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
       <View style={styles.facts}>
         <StatePill task={task} />
         {task.pr_url ? (
-          <Pressable role="link" aria-label="Ouvrir la PR sur GitHub" hitSlop={6} onPress={() => openUrl(task.pr_url)} style={({ pressed }) => pressed && styles.pressed}>
+          <Pressable role="link" aria-label="Ouvrir la PR sur GitHub" onPress={() => openUrl(task.pr_url)} style={({ pressed }) => [Tap, pressed && styles.pressed]}>
             <ThemedText type="small" style={{ color: theme.accentText }}>
               PR{task.pr_number ? ` n° ${task.pr_number}` : ''} sur GitHub →
             </ThemedText>

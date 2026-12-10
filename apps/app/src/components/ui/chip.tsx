@@ -1,6 +1,6 @@
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
+import { Accent, Fonts, Radius, Spacing, Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 type Props = {
@@ -20,20 +20,27 @@ export function Chip({ label, selected, onPress, 'aria-label': ariaLabel }: Prop
       aria-label={ariaLabel}
       onPress={onPress}
       disabled={!onPress}
-      style={({ pressed }) => [
-        styles.chip,
-        selected
-          ? { backgroundColor: Accent.primary, borderColor: Accent.primary }
-          : { backgroundColor: theme.backgroundElement, borderColor: theme.border },
-        pressed && styles.pressed,
-      ]}>
-      <Text style={[styles.label, { color: selected ? Accent.onPrimary : theme.text }]}>{label}</Text>
+      style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+      <View
+        style={[
+          styles.chip,
+          selected
+            ? { backgroundColor: Accent.primary, borderColor: Accent.primary }
+            : { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+        ]}>
+        <Text numberOfLines={1} style={[styles.label, { color: selected ? Accent.onPrimary : theme.text }]}>
+          {label}
+        </Text>
+      </View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
+  // Zone touchable de 44 px autour d'une étiquette de 32 px.
+  touch: { ...Tap, maxWidth: '100%', marginVertical: -Spacing.one },
   chip: {
+    alignItems: 'center',
     minHeight: 32,
     paddingHorizontal: Spacing.three - Spacing.one,
     borderRadius: Radius.small,

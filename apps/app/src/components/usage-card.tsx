@@ -104,8 +104,8 @@ export function UsageCard() {
 
 const styles = StyleSheet.create({
   card: { borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.three },
-  head: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  flex: { flex: 1 },
+  head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
+  flex: { flex: 1, minWidth: 0 },
   line: { gap: Spacing.one },
   lineHead: { flexDirection: 'row', alignItems: 'baseline', gap: Spacing.two },
   track: { height: 6, borderRadius: 3, overflow: 'hidden' },

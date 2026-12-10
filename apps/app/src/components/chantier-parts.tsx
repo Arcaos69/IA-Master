@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { Accent, Radius, Spacing, Tap, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { openUrl } from '@/lib/github';
 
@@ -86,12 +86,13 @@ export function ChantierRow({ task }: { task: Task }) {
         <Pressable
           role="link"
           aria-label={`Ouvrir la PR ${task.pr_number ?? ''} sur GitHub`}
-          hitSlop={8}
           onPress={() => openUrl(task.pr_url)}
-          style={({ pressed }) => [styles.pr, { borderColor: theme.border }, pressed && styles.pressed]}>
-          <ThemedText type="label" style={{ color: theme.accentText }}>
-            PR{task.pr_number ? ` #${task.pr_number}` : ''}
-          </ThemedText>
+          style={({ pressed }) => [Tap, pressed && styles.pressed]}>
+          <View style={[styles.pr, { borderColor: theme.border }]}>
+            <ThemedText type="label" style={{ color: theme.accentText }}>
+              PR{task.pr_number ? ` #${task.pr_number}` : ''}
+            </ThemedText>
+          </View>
         </Pressable>
       ) : null}
     </View>
@@ -136,7 +137,7 @@ export function Fold({
           <Pressable
             role="button"
             aria-label={`Copier : ${title}`}
-            hitSlop={8}
+            style={styles.copy}
             onPress={async () => {
               await Clipboard.setStringAsync(text);
               setCopied(true);
@@ -188,5 +189,6 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   fold: { borderWidth: 1, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.two },
   foldHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.three },
-  foldTitle: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 32 },
+  foldTitle: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two, minHeight: Touch },
+  copy: { ...Tap, alignItems: 'flex-end' },
 });

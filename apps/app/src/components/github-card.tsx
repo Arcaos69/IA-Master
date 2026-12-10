@@ -6,7 +6,7 @@ import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-nat
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
+import { Accent, Fonts, Radius, Spacing, Tap } from '@/constants/theme';
 import { useGithub } from '@/hooks/use-github';
 import { useGithubConnect } from '@/hooks/use-github-connect';
 import { useTheme } from '@/hooks/use-theme';
@@ -54,7 +54,7 @@ export function GithubCard() {
       {waiting ? (
         <View style={styles.steps}>
           <ThemedText type="small">1. Ouvre la page de GitHub où l’on tape le code :</ThemedText>
-          <Pressable role="link" onPress={() => openUrl(waiting.verification_uri || GITHUB_DEVICE_PAGE)} hitSlop={6}>
+          <Pressable role="link" onPress={() => openUrl(waiting.verification_uri || GITHUB_DEVICE_PAGE)} style={Tap}>
             <ThemedText type="linkPrimary">Ouvrir github.com/login/device</ThemedText>
           </Pressable>
           <ThemedText type="small">2. Tape ce code, puis valide :</ThemedText>
@@ -80,7 +80,7 @@ export function GithubCard() {
               est valable 15 minutes.
             </ThemedText>
           </View>
-          <Pressable role="button" aria-label="Annuler la connexion à GitHub" onPress={connect.cancel} hitSlop={8}>
+          <Pressable role="button" aria-label="Annuler la connexion à GitHub" onPress={connect.cancel} style={Tap}>
             <ThemedText type="small" style={styles.danger}>
               Annuler
             </ThemedText>

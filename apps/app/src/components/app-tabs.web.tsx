@@ -6,7 +6,8 @@ import {
   TabTriggerSlotProps,
   TabListProps,
 } from 'expo-router/ui';
-import { Pressable, type PressableProps, View, StyleSheet } from 'react-native';
+import { Pressable, type PressableProps, useWindowDimensions, View, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Accent, MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -42,9 +43,16 @@ export default function AppTabs() {
 
 /** Onglet : texte en mono, souligné vermillon quand il est actif. */
 export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps) {
+  const narrow = useWindowDimensions().width < NARROW_MAX;
   return (
-    <Pressable {...(props as PressableProps)} style={({ pressed }) => [styles.tabButton, pressed && styles.pressed]}>
-      <ThemedText type="label" themeColor={isFocused ? 'text' : 'textSecondary'}>
+    <Pressable
+      {...(props as PressableProps)}
+      style={({ pressed }) => [styles.tabButton, narrow && styles.tabNarrow, pressed && styles.pressed]}>
+      <ThemedText
+        type="label"
+        numberOfLines={1}
+        style={narrow && styles.labelNarrow}
+        themeColor={isFocused ? 'text' : 'textSecondary'}>
         {children}
       </ThemedText>
       <View style={[styles.underline, isFocused && { backgroundColor: Accent.primary }]} />
@@ -52,16 +60,32 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
   );
 }
 
+/** En dessous de cette largeur, les cinq onglets se partagent toute la barre (sans le logo « IA »). */
+const NARROW_MAX = 560;
+
 export function CustomTabList(props: TabListProps) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const narrow = useWindowDimensions().width < NARROW_MAX;
   return (
-    <View {...props} style={styles.tabListContainer}>
-      <View style={[styles.innerContainer, { backgroundColor: theme.background, borderColor: theme.border }]}>
-        <View style={styles.brand}>
-          <ThemedText type="heading">IA</ThemedText>
-          <View style={styles.brandBar} />
-        </View>
-        <View style={styles.spacer} />
+    <View
+      {...props}
+      style={[styles.tabListContainer, narrow && styles.tabListNarrow, { paddingTop: Spacing.two + insets.top }]}>
+      <View
+        style={[
+          styles.innerContainer,
+          narrow && styles.innerNarrow,
+          { backgroundColor: theme.background, borderColor: theme.border },
+        ]}>
+        {!narrow && (
+          <>
+            <View style={styles.brand}>
+              <ThemedText type="heading">IA</ThemedText>
+              <View style={styles.brandBar} />
+            </View>
+            <View style={styles.spacer} />
+          </>
+        )}
         {props.children}
       </View>
     </View>
@@ -89,6 +113,10 @@ const styles = StyleSheet.create({
     maxWidth: MaxContentWidth,
     minHeight: 52,
   },
+  tabListNarrow: { paddingHorizontal: Spacing.two },
+  innerNarrow: { paddingHorizontal: Spacing.one, gap: 0 },
+  tabNarrow: { flexGrow: 1, flexShrink: 1, paddingHorizontal: Spacing.half },
+  labelNarrow: { letterSpacing: 0.2 },
   brand: { alignItems: 'flex-start' },
   brandBar: { height: 3, width: 22, backgroundColor: Accent.primary, marginTop: -2 },
   spacer: { flex: 1 },

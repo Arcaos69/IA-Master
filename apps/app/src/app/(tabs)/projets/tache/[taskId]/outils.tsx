@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
 import { OFFICIAL_APPS } from '@/constants/official-apps';
-import { Accent, Spacing, Radius } from '@/constants/theme';
+import { Accent, LinkTap, Spacing, Radius, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import {
   deleteTask,
@@ -179,7 +179,7 @@ function RecommendationCard({
         <ThemedText themeColor="textSecondary">Aucune IA disponible pour ce type de travail.</ThemedText>
       )}
       {!hasAccounts && (
-        <Link href="/reglages">
+        <Link href="/reglages" style={LinkTap}>
           <ThemedText type="linkPrimary">Déclare tes abonnements dans Réglages pour des conseils sur mesure →</ThemedText>
         </Link>
       )}
@@ -362,7 +362,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <ThemedText selectable>{expanded || !long ? run.output : `${run.output.slice(0, PREVIEW)}…`}</ThemedText>
       <View style={styles.row}>
         {long && (
-          <Pressable role="button" onPress={() => setExpanded(!expanded)} hitSlop={8}>
+          <Pressable role="button" onPress={() => setExpanded(!expanded)} style={Tap}>
             <ThemedText type="linkPrimary">{expanded ? 'Réduire' : 'Tout afficher'}</ThemedText>
           </Pressable>
         )}

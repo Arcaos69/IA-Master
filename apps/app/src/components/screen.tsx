@@ -1,10 +1,11 @@
 import { Link, type Href } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Platform, ScrollView, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { BottomTabInset, LinkTap, MaxContentWidth, Spacing } from '@/constants/theme';
 
 type Props = {
   /** Titre affiché dans la page sur le web (sur mobile, la barre de navigation l'affiche). */
@@ -20,12 +21,19 @@ const isWeb = Platform.OS === 'web';
 
 /** Conteneur défilant, centré et limité en largeur, commun aux écrans de l'app. */
 export function Screen({ title, back, wide, children }: Props) {
+  const insets = useSafeAreaInsets();
   return (
     // Sur le web, le fond transparent laisse voir le papier quadrillé (global.css).
     <ThemedView style={[styles.container, isWeb && styles.transparent]}>
-      <ScrollView contentContainerStyle={[styles.content, wide && styles.wide]} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          wide && styles.wide,
+          isWeb && { paddingTop: Spacing.six + Spacing.four + insets.top },
+        ]}
+        keyboardShouldPersistTaps="handled">
         {isWeb && back && (
-          <Link href={back.href}>
+          <Link href={back.href} style={LinkTap}>
             <ThemedText type="linkPrimary">← {back.label}</ThemedText>
           </Link>
         )}

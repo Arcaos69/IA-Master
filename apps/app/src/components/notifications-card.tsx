@@ -5,7 +5,7 @@ import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { errorMessage } from '@/lib/errors';
 import { deviceState, disablePush, enablePush, listPrefs, sendTestNotification, setPref } from '@/lib/push';
@@ -133,12 +133,13 @@ function WebNotifications() {
           {values &&
             NOTIFICATION_TYPES.map((type) => (
               <View key={type} style={styles.switchRow}>
-                <View style={styles.grow}>
+                {/* L'interrupteur est petit : toucher son texte le bascule aussi. */}
+                <Pressable accessible={false} focusable={false} onPress={() => toggle(type, !values[type])} style={styles.grow}>
                   <ThemedText type="smallBold">{NOTIFICATION_INFO[type].label}</ThemedText>
                   <ThemedText type="small" themeColor="textSecondary">
                     {NOTIFICATION_INFO[type].hint}
                   </ThemedText>
-                </View>
+                </Pressable>
                 <Switch
                   aria-label={NOTIFICATION_INFO[type].label}
                   value={values[type]}
@@ -164,7 +165,7 @@ function WebNotifications() {
             <Pressable
               role="button"
               aria-label="Désactiver les notifications sur cet appareil"
-              hitSlop={8}
+              style={Tap}
               disabled={busy !== null}
               onPress={() => run('disable', async () => void (await disablePush()))}>
               <ThemedText type="small" style={styles.danger}>

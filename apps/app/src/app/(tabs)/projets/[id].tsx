@@ -2,12 +2,13 @@ import { chantierTone, MASTER_MODEL, MASTER_QUICK_ACTIONS, type Project, type Ta
 import { Link, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatView } from '@/components/chat-view';
 import { countByStatus, ProjectPanel } from '@/components/project-panel';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
+import { Accent, LinkTap, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
 import { getOrCreateMasterChat } from '@/lib/chat';
@@ -114,7 +115,7 @@ function MasterHeader({ project, error }: { project: Project; error: string | nu
   return (
     <View style={styles.header}>
       {isWeb && (
-        <Link href="/projets">
+        <Link href="/projets" style={LinkTap}>
           <ThemedText type="linkPrimary">← Projets</ThemedText>
         </Link>
       )}
@@ -155,6 +156,7 @@ function NarrowLayout({
 }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
+  const insets = useSafeAreaInsets();
   const counts = countByStatus(tasks);
   const waiting = tasks.filter((t) => chantierTone(t) === 'attention' || chantierTone(t) === 'failed').length;
   // Ce qui demande Antoine d'abord : la phrase est coupée sur un petit écran.
@@ -167,7 +169,7 @@ function NarrowLayout({
     .join(' · ');
   return (
     <ThemedView style={styles.flex}>
-      <View style={styles.bar}>
+      <View style={[styles.bar, isWeb && { paddingTop: Spacing.six + Spacing.three + insets.top }]}>
         <Pressable
           role="button"
           aria-expanded={open}

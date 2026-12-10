@@ -43,6 +43,9 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
 const styles = StyleSheet.create({
   base: {
     minHeight: 44,
+    // Libellé long sur un petit écran : le bouton ne dépasse pas, le texte passe à la ligne.
+    maxWidth: '100%',
+    paddingVertical: Spacing.one,
     paddingHorizontal: Spacing.four,
     borderRadius: Radius.medium,
     alignItems: 'center',
@@ -51,5 +54,5 @@ const styles = StyleSheet.create({
   primary: { backgroundColor: Accent.primary },
   pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
   disabled: { opacity: 0.45 },
-  label: { fontFamily: Fonts.display, fontSize: 16, letterSpacing: -0.2 },
+  label: { fontFamily: Fonts.display, fontSize: 16, letterSpacing: -0.2, textAlign: 'center' },
 });
