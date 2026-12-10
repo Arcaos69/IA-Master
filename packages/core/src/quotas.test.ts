@@ -6,6 +6,8 @@ import {
   bestClaudeAccount,
   CLAUDE_SWITCH_SETTINGS,
   claudeFiveHourPct,
+  claudeFullestWindow,
+  createWeekPace,
   claudeUsageLine,
   decideClaudeAccount,
   formatDuration,
@@ -14,6 +16,7 @@ import {
   steerClaudeAccount,
   summarizeUsage,
   switchNotice,
+  switchThreshold,
   usageSource,
   viewQuota,
 } from './quotas.ts';
@@ -127,6 +130,63 @@ test('bascule : sans mesure, ou mesure périmée, on continue', () => {
   // Réglages personnalisés : bascule dès 80 %.
   const settings = { ...CLAUDE_SWITCH_SETTINGS, switchAtUsedPct: 80 };
   assert.equal(decideClaudeAccount([five('claude-1', 85, 180)], IDS, 'claude-1', now, settings).action, 'basculer');
+});
+
+const week = (profile_id: string, used_pct: number | null, resetInMin = 3 * 24 * 60) =>
+  reading({ profile_id, window: 'seven_day', label: '7 jours', used_pct, resets_at: at(resetInMin) });
+
+test('bascule semaine : 95 % de marge, 99 % dans les dernières 24 h', () => {
+  assert.equal(switchThreshold('five_hour', null), 90);
+  assert.equal(switchThreshold('seven_day', 3 * 86_400_000), 95);
+  assert.equal(switchThreshold('seven_day', 24 * 3_600_000), 99);
+  assert.equal(switchThreshold('seven_day', null), 95);
+  assert.equal(switchThreshold('seven_day_opus', 3_600_000), null);
+  // Semaine à 94 % : on continue ; à 95 % (plus de 24 h avant la remise à zéro) : on bascule.
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 20), week('claude-1', 94)], IDS, 'claude-1', now), { action: 'continuer' });
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 20), week('claude-1', 95), five('claude-2', 10)], IDS, 'claude-1', now), {
+    action: 'basculer',
+    vers: 'claude-2',
+  });
+  // Dernières 24 h : on use le compte jusqu'à 99 %.
+  assert.deepEqual(decideClaudeAccount([week('claude-1', 98, 20 * 60), five('claude-2', 10)], IDS, 'claude-1', now), { action: 'continuer' });
+  assert.equal(decideClaudeAccount([week('claude-1', 99, 20 * 60), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
+  // Semaine qui se remet à zéro dans 30 min : on attend ce compte.
+  assert.equal(decideClaudeAccount([week('claude-1', 99.5, 20), five('claude-2', 10)], IDS, 'claude-1', now).action, 'programmer');
+});
+
+test('bascule : vers le compte le moins rempli sur sa jauge la plus remplie (5 h ou semaine)', () => {
+  const ids = ['claude-1', 'claude-2', 'claude-3'];
+  const r = [five('claude-1', 95), five('claude-2', 10), week('claude-2', 80), five('claude-3', 40), week('claude-3', 30)];
+  assert.deepEqual(decideClaudeAccount(r, ids, 'claude-1', now), { action: 'basculer', vers: 'claude-3' });
+  assert.deepEqual(claudeFullestWindow(r, 'claude-2', now), { usedPct: 80, name: '7 j', low: false });
+  // Une jauge qui a passé son seuil passe devant une plus remplie qui ne l'a pas passé.
+  assert.deepEqual(claudeFullestWindow([five('claude-1', 97), week('claude-1', 96)], 'claude-1', now), { usedPct: 97, name: '5 h', low: true });
+  assert.deepEqual(claudeFullestWindow([five('claude-1', 50), week('claude-1', 96)], 'claude-1', now), { usedPct: 96, name: '7 j', low: true });
+  assert.equal(claudeFullestWindow([], 'claude-1', now), null);
+  assert.equal(switchNotice('Claude 1', 'Claude 2', 96, '7 j'), 'Claude 1 presque au bout (96 % sur 7 j) : je continue sur Claude 2');
+});
+
+test('marge de fin de semaine mesurée : plus forte hausse de la jauge, entre 1 et 5 points', () => {
+  const pace = createWeekPace();
+  assert.equal(pace.margin(), 1);
+  assert.equal(pace.settings().weekEndSwitchAtUsedPct, 99);
+  pace.observe([week('claude-1', 90)]);
+  pace.observe([week('claude-1', 90)]);
+  assert.equal(pace.margin(), 1);
+  pace.observe([week('claude-1', 92.4)]);
+  assert.equal(pace.margin(), 3);
+  assert.equal(pace.settings().weekEndSwitchAtUsedPct, 97);
+  pace.observe([week('claude-1', 93)]);
+  assert.equal(pace.margin(), 3);
+  // Nouvelle semaine (remise à zéro différente) : la baisse ne compte pas.
+  pace.observe([week('claude-1', 2, 7 * 24 * 60)]);
+  assert.equal(pace.margin(), 3);
+  // Plafonnée à la marge normale de la semaine.
+  pace.observe([week('claude-1', 40, 7 * 24 * 60)]);
+  assert.equal(pace.margin(), 5);
+  // Seuil mesuré utilisé par la décision : 97 % suffit dans les dernières 24 h.
+  const settings = { ...CLAUDE_SWITCH_SETTINGS, weekEndSwitchAtUsedPct: 97 };
+  assert.equal(decideClaudeAccount([week('claude-1', 97, 600), five('claude-2', 10)], IDS, 'claude-1', now, settings).action, 'basculer');
 });
 
 test('bascule : choix du compte au départ, textes', () => {

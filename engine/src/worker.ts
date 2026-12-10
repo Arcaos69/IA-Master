@@ -65,6 +65,7 @@ export type WorkerDeps = {
   /** Mesures de quotas, relève avant lancement et programmation des reprises (voir JobDeps) : absents = pas de bascule anticipée. */
   quotas?: JobDeps['quotas'];
   refreshQuotas?: JobDeps['refreshQuotas'];
+  switchSettings?: JobDeps['switchSettings'];
   scheduleResume?: JobDeps['scheduleResume'];
 };
 
@@ -228,10 +229,10 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   const chat = await deps.jobStore.loadChat(chatId);
   let profile = pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles());
   if (profile && deps.quotas) {
-    // Le compte choisi est presque au bout (10 % restants ou moins) et un autre est libre : on prend l'autre dès le départ.
+    // Le compte choisi est presque au bout (5 h ou semaine) et un autre est libre : on prend l'autre dès le départ.
     try {
       await deps.refreshQuotas?.(profile.id);
-      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), Date.now()) ?? profile;
+      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), Date.now(), deps.switchSettings?.()) ?? profile;
     } catch {
       // Sans mesure lisible, le compte choisi par la charge reste le bon.
     }
@@ -269,6 +270,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       flushEveryMs: deps.flushEveryMs,
       quotas: deps.quotas,
       refreshQuotas: deps.refreshQuotas,
+      switchSettings: deps.switchSettings,
       scheduleResume: deps.scheduleResume,
     },
     signal,

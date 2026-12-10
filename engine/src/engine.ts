@@ -1,5 +1,5 @@
 // Boucle du moteur : présence, réservation des réponses à produire, arrêt à la demande.
-import { ATTACHMENTS_BUCKET, buildMasterStateNote, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
+import { ATTACHMENTS_BUCKET, buildMasterStateNote, createWeekPace, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
 import { supabaseChantierStore } from './chantier-store.ts';
@@ -122,9 +122,13 @@ export function startEngine(o: {
   let usage: ClaudeUsage | undefined;
   const store = supabaseStore(db, engineId, (q) => usage?.merge(q) ?? q);
   usage = createClaudeUsage({ profiles: o.profiles, save: store.saveQuota, log });
+  // Fin de semaine : la marge gardée suit la plus forte hausse de la jauge semaine vue entre deux lectures.
+  const weekPace = createWeekPace();
+  const switchSettings = () => weekPace.settings();
   const quotas = async (): Promise<QuotaReading[]> => {
     const { data, error } = await db.from('quota_readings').select('*').eq('tool', 'claude');
     if (error) throw new Error(`Quotas illisibles : ${error.message}`);
+    weekPace.observe(data ?? []);
     return data ?? [];
   };
   const refreshQuotas = async (profileId: string) => void (await usage?.refresh(profileId));
@@ -152,6 +156,7 @@ export function startEngine(o: {
     maxParallel: MAX_PARALLEL,
     quotas,
     refreshQuotas,
+    switchSettings,
     scheduleResume: resumeStore.schedule,
   });
   const actionDeps = { store: chantierStore, manager, github, engineId, log };
@@ -190,6 +195,7 @@ export function startEngine(o: {
             runTool: o.runTool,
             quotas,
             refreshQuotas,
+            switchSettings,
             scheduleResume: resumeStore.schedule,
             workspace: (c) => workspaceDir(c.project_id ?? c.id),
             pilotCode: (chat, profile, cwd) => preparePilotCode({ chat, profile, cwd, github, loadRepoUrl, log }),

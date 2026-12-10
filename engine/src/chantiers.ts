@@ -12,6 +12,7 @@ import {
   pickToStart,
   type QuotaReading,
   steerClaudeAccount,
+  type ClaudeSwitchSettings,
   type Task,
 } from '@ia-master/core';
 
@@ -65,17 +66,18 @@ export type ChantierManager = {
 
 /**
  * Compte Claude du Master : celui de sa dernière réponse s'il est prêt, sinon un autre compte Claude prêt (jamais Gemini).
- * Avec des mesures de quotas : si ce compte est presque au bout (10 % restants ou moins) et qu'un autre est libre, l'autre.
+ * Avec des mesures de quotas : si ce compte est presque au bout (5 h ou semaine) et qu'un autre est libre, l'autre.
  */
 export function pickMasterProfile(
   profiles: readonly EngineProfile[],
   preferred: string | null,
   readings?: QuotaReading[] | null,
   now: number = Date.now(),
+  settings?: ClaudeSwitchSettings,
 ): EngineProfile | null {
   const ready = profiles.filter((p) => p.tool === 'claude' && p.ready);
   const picked = ready.find((p) => p.id === preferred) ?? ready[0] ?? null;
-  return steerClaudeAccount(ready, picked, readings, now);
+  return steerClaudeAccount(ready, picked, readings, now, settings);
 }
 
 const RETRY_MS = 60_000;
@@ -121,7 +123,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
         // Sans mesure, le compte habituel du Master reste choisi.
       }
     }
-    const profile = pickMasterProfile(deps.profiles(), master.profile_id, readings);
+    const profile = pickMasterProfile(deps.profiles(), master.profile_id, readings, Date.now(), deps.switchSettings?.());
     if (!profile) {
       log('↳ Le Master ne peut pas répondre : aucun compte Claude prêt sur ce moteur.');
       return null;

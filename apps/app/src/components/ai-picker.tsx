@@ -1,6 +1,5 @@
 import {
-  CLAUDE_SWITCH_SETTINGS,
-  claudeFiveHourPct,
+  claudeFullestWindow,
   claudeUsageLine,
   profileDetail,
   shortModelLabel,
@@ -122,7 +121,7 @@ function AccountList({ targets, selectedKey, onPick }: AccountListProps) {
     const detail = profileDetail(t.profile.label);
     const claude = t.profile.tool === 'claude';
     const usage = claude ? claudeUsageLine(readings, t.profile.id, now) : null;
-    const nearlyFull = claude && (claudeFiveHourPct(readings, t.profile.id, now) ?? 0) >= CLAUDE_SWITCH_SETTINGS.switchAtUsedPct;
+    const nearlyFull = claude && Boolean(claudeFullestWindow(readings, t.profile.id, now)?.low);
     return (
       <Pressable
         key={targetKey(t)}
