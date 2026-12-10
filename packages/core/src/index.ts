@@ -18,3 +18,4 @@ export * from './chantiers.ts';
 export * from './master-blocks.ts';
 export * from './master.ts';
 export * from './agents.ts';
+export * from './markdown.ts';

@@ -15,6 +15,7 @@ import { Link } from 'expo-router';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { CodeBlock } from '@/components/code-block';
+import { MarkdownView } from '@/components/markdown-view';
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Accent, Radius, Spacing } from '@/constants/theme';
@@ -129,10 +130,7 @@ export function MasterContent({ message, writing }: { message: Pick<ChatMessage,
       {parts.map((p, i) => {
         if (p.kind === 'text') {
           return (
-            <ThemedText key={i} selectable>
-              {p.text}
-              {writing && i === parts.length - 1 ? ' ▍' : ''}
-            </ThemedText>
+            <MarkdownView key={i} text={p.text} cursor={writing && i === parts.length - 1} />
           );
         }
         if (p.kind === 'code') return <CodeBlock key={i} lang={p.lang} code={p.text} />;
