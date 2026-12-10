@@ -307,6 +307,11 @@ export type ClaudeAccountAdvice = {
   best: string;
   /** Pourquoi `chosen` n'est pas un bon choix maintenant (en clair, avec les chiffres) ; null s'il convient. */
   reason: string | null;
+  /**
+   * Pour l'écran : pourquoi `best` passe avant `chosen`, même pour une petite différence (la raison forte si elle existe,
+   * sinon les chiffres des deux comptes). Null quand `chosen` est le compte conseillé.
+   */
+  explain: string | null;
 };
 
 /**
@@ -330,12 +335,23 @@ export function adviseClaudeAccount(
 ): ClaudeAccountAdvice | null {
   if (profileIds.length === 0) return null;
   const measured = profileIds.some((id) => readings.some((r) => r.profile_id === id && r.tool === 'claude'));
-  if (!measured) return chosen ? { best: chosen, reason: null } : null;
+  if (!measured) return chosen ? { best: chosen, reason: null, explain: null } : null;
   const ranks = profileIds.map((id) => rankAccount(readings, id, now, settings));
   const best = [...ranks].sort(compareRanks)[0];
   const mine = chosen ? ranks.find((r) => r.id === chosen) : undefined;
-  if (!mine || mine.id === best.id) return { best: best.id, reason: null };
-  return { best: best.id, reason: whyNot(mine, best, readings, label, now, settings) };
+  if (!mine || mine.id === best.id || compareRanks(mine, best) === 0) return { best: mine?.id ?? best.id, reason: null, explain: null };
+  const reason = whyNot(mine, best, readings, label, now, settings);
+  return { best: best.id, reason, explain: reason ?? `${label(best.id)} est conseillé. ${accountFigures(best, label)} ${accountFigures(mine, label)}` };
+}
+
+/** « Claude 1 : 5 h 20 %, semaine 60 % (remise à zéro dans 9 h 00). » */
+function accountFigures(r: AccountRank, label: (id: string) => string): string {
+  const parts: string[] = [];
+  if (r.five !== null) parts.push(`5 h ${Math.round(r.five)} %`);
+  if (r.week !== null) {
+    parts.push(`semaine ${Math.round(r.week)} %${r.weekResetMs !== null ? ` (remise à zéro dans ${formatDuration(r.weekResetMs)})` : ''}`);
+  }
+  return `${label(r.id)} : ${parts.length > 0 ? parts.join(', ') : 'pas encore de mesure'}.`;
 }
 
 function whyNot(

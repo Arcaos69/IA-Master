@@ -194,29 +194,37 @@ test('compte conseillé : semaine qui se remet à zéro bientôt avec de la marg
   const label = (id: string) => (id === 'claude-1' ? 'Claude 1' : 'Claude 2');
   // Claude 1 : semaine à 60 %, remise à zéro dans 9 h → 40 points à perdre. Claude 2 : 30 %, remise dans 5 jours.
   const r = [five('claude-1', 20), week('claude-1', 60, 9 * 60), five('claude-2', 10), week('claude-2', 30, 5 * 24 * 60)];
-  assert.deepEqual(adviseClaudeAccount(r, IDS, null, label, now), { best: 'claude-1', reason: null });
-  assert.deepEqual(adviseClaudeAccount(r, IDS, 'claude-1', label, now), { best: 'claude-1', reason: null });
+  assert.deepEqual(adviseClaudeAccount(r, IDS, null, label, now), { best: 'claude-1', reason: null, explain: null });
+  assert.deepEqual(adviseClaudeAccount(r, IDS, 'claude-1', label, now), { best: 'claude-1', reason: null, explain: null });
   assert.deepEqual(adviseClaudeAccount(r, IDS, 'claude-2', label, now), {
     best: 'claude-1',
     reason: 'La semaine de Claude 1 se remet à zéro dans 9 h 00 et il lui reste 40 % : ce qui n\'est pas utilisé d\'ici là est perdu. Celle de Claude 2 se remet à zéro dans 5 j 0 h.',
+    explain: 'La semaine de Claude 1 se remet à zéro dans 9 h 00 et il lui reste 40 % : ce qui n\'est pas utilisé d\'ici là est perdu. Celle de Claude 2 se remet à zéro dans 5 j 0 h.',
   });
   // Petite différence : on ne dérange pas le choix d'Antoine (ni la session du Master).
   const close = [week('claude-1', 50, 4 * 24 * 60), week('claude-2', 45, 5 * 24 * 60)];
   assert.equal(adviseClaudeAccount(close, IDS, 'claude-2', label, now)?.reason, null);
+  // …mais l'écran explique quand même pourquoi l'autre est conseillé, chiffres à l'appui.
+  assert.equal(
+    adviseClaudeAccount(close, IDS, 'claude-2', label, now)?.explain,
+    'Claude 1 est conseillé. Claude 1 : semaine 50 % (remise à zéro dans 4 j 0 h). Claude 2 : semaine 45 % (remise à zéro dans 5 j 0 h).',
+  );
   // Fenêtre de 5 h bien entamée : l'autre passe devant, même si sa semaine a moins à perdre.
   const busy = [five('claude-1', 85), week('claude-1', 60, 9 * 60), five('claude-2', 10), week('claude-2', 30, 5 * 24 * 60)];
   assert.deepEqual(adviseClaudeAccount(busy, IDS, 'claude-1', label, now), {
     best: 'claude-2',
     reason: 'Claude 1 a déjà utilisé 85 % de sa fenêtre de 5 h, Claude 2 seulement 10 %.',
+    explain: 'Claude 1 a déjà utilisé 85 % de sa fenêtre de 5 h, Claude 2 seulement 10 %.',
   });
   // Presque au bout : passe en dernier.
   const low = [five('claude-1', 20), week('claude-1', 96), five('claude-2', 10)];
   assert.deepEqual(adviseClaudeAccount(low, IDS, 'claude-1', label, now), {
     best: 'claude-2',
     reason: 'Claude 1 est presque au bout (96 % sur 7 j) : il changerait de compte dès le début.',
+    explain: 'Claude 1 est presque au bout (96 % sur 7 j) : il changerait de compte dès le début.',
   });
   // Sans mesure : rien à conseiller.
-  assert.deepEqual(adviseClaudeAccount([], IDS, 'claude-2', label, now), { best: 'claude-2', reason: null });
+  assert.deepEqual(adviseClaudeAccount([], IDS, 'claude-2', label, now), { best: 'claude-2', reason: null, explain: null });
   assert.equal(adviseClaudeAccount([], IDS, null, label, now), null);
   // Le moteur suit le même conseil au départ d'un chantier ou du Master.
   const profiles = [
