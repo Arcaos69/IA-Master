@@ -43,10 +43,12 @@ try {
   await page.screenshot({ path: `${out}1-discussions.png` });
 
   await page.getByRole('button', { name: 'Nouvelle discussion', exact: true }).click();
-  await page.getByLabel('Ton message').waitFor();
+  // « exact » : le bouton « Copier ton message » contient aussi « ton message ».
+  const saisie = page.getByLabel('Ton message', { exact: true });
+  await saisie.waitFor();
   await page.getByRole('button', { name: /^IA : Claude 1/ }).waitFor();
-  await page.getByLabel('Ton message').fill('Bonjour');
-  await page.getByLabel('Ton message').press('Enter');
+  await saisie.fill('Bonjour');
+  await saisie.press('Enter');
   await page.getByText('Bonjour !', { exact: true }).waitFor({ timeout: 30_000 });
   await page.screenshot({ path: `${out}2-reponse.png` });
 
@@ -54,7 +56,7 @@ try {
   await page.getByRole('button', { name: /^IA : / }).click();
   await page.screenshot({ path: `${out}3-choix-ia.png` });
   await page.getByRole('radio', { name: 'Gemini' }).click();
-  await page.getByLabel('Ton message').fill('Et toi Gemini ?');
+  await saisie.fill('Et toi Gemini ?');
   await page.getByRole('button', { name: 'Envoyer' }).click();
   await page.getByText('Salut Antoine', { exact: true }).waitFor({ timeout: 30_000 });
   await page.screenshot({ path: `${out}3-gemini.png` });

@@ -127,7 +127,8 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
 const styles = StyleSheet.create({
   wrapper: { gap: Spacing.two, alignItems: 'flex-start' },
   wrapperCompact: { position: 'relative', flexShrink: 1, minWidth: 0 },
-  panelCompact: { position: 'absolute', bottom: '100%', left: 0, width: 300, maxWidth: '100%', marginBottom: Spacing.two, zIndex: 20 },
+  // Largeur fixe (pas de maxWidth en %, qui se mesurerait sur le petit bouton) : elle tient sur un téléphone.
+  panelCompact: { position: 'absolute', bottom: '100%', left: 0, width: 270, marginBottom: Spacing.two, zIndex: 20 },
   panel: {
     alignSelf: 'stretch',
     borderWidth: 1,
