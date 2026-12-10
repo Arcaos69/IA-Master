@@ -12,7 +12,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { StatusBar } from '@/components/ui/status-bar';
-import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
+import { Accent, LinkTap, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useEngines } from '@/hooks/use-engines';
 import { useProjectsCi } from '@/hooks/use-projects-ci';
@@ -133,7 +133,7 @@ export default function AtelierScreen() {
             <ThemedText type="label" themeColor="textSecondary">
               Comptes
             </ThemedText>
-            <Link href="/quotas">
+            <Link href="/quotas" style={LinkTap}>
               <ThemedText type="linkPrimary">Détail</ThemedText>
             </Link>
           </View>
@@ -155,7 +155,7 @@ export default function AtelierScreen() {
           <ThemedText type="label" themeColor="textSecondary">
             Projets en cours
           </ThemedText>
-          <Link href="/projets">
+          <Link href="/projets" style={LinkTap}>
             <ThemedText type="linkPrimary">Tous les projets</ThemedText>
           </Link>
         </View>
@@ -208,7 +208,7 @@ export default function AtelierScreen() {
           <ThemedText type="label" themeColor="textSecondary">
             Discussions
           </ThemedText>
-          <Link href="/atelier/discussions">
+          <Link href="/atelier/discussions" style={LinkTap}>
             <ThemedText type="linkPrimary">Toutes les discussions</ThemedText>
           </Link>
         </View>
@@ -256,7 +256,7 @@ const styles = StyleSheet.create({
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 28 },
   // Côte à côte sur grand écran, l'un sous l'autre sur téléphone.
   duo: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.four },
-  duoItem: { flexGrow: 1, flexBasis: 300 },
+  duoItem: { flexGrow: 1, flexShrink: 1, flexBasis: 300, minWidth: 0 },
   project: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two, borderLeftWidth: 3 },
   projectRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   row: {

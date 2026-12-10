@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
+import { verifierLargeur } from './debordement.mjs';
+
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const { createClient } = require('@supabase/supabase-js');
@@ -71,6 +73,104 @@ const fakeSpeech = () => {
     Object.defineProperty(window, name, { value: FakeRecognition, configurable: true, writable: true });
   }
 };
+/** Données volontairement longues (noms sans espace, tableau, code) : ce qui élargit une page sur téléphone. */
+async function donneesLarges() {
+  const moi = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } });
+  const connexion = await moi.auth.signInWithPassword({ email, password });
+  if (connexion.error) throw connexion.error;
+  const ajouter = async (table, ligne) => {
+    const { data, error } = await moi.from(table).insert(ligne).select('id').single();
+    if (error) throw new Error(`${table} : ${error.message}`);
+    return data.id;
+  };
+  const long = 'refonte-complete-de-l-affichage-sur-les-petits-telephones';
+  const projet = await ajouter('projects', {
+    name: `Projet ${long}`,
+    goal: `Vérifier que rien ne déborde : ${long}/${long}`,
+    repo_url: `https://github.com/exemple/${long}`,
+  });
+  const chantier = await ajouter('tasks', {
+    project_id: projet,
+    title: `Chantier ${long}`,
+    prompt: `Corrige ${long}/${long}.`,
+  });
+  const discussion = await ajouter('chats', { title: `Discussion ${long}` });
+  await ajouter('chat_messages', {
+    chat_id: discussion,
+    role: 'user',
+    content: `Regarde https://exemple.fr/${long}/${long}?page=${long}`,
+  });
+  await ajouter('chat_messages', {
+    chat_id: discussion,
+    role: 'assistant',
+    content: [
+      `## Résultat ${long}`,
+      '',
+      '| Écran | Largeur | Problème trouvé | Correction |',
+      '| --- | --- | --- | --- |',
+      `| Atelier | 360 | ${long} | ${long} |`,
+      '',
+      '```bash',
+      `npm run build:web -- --dossier=${long}/${long}/${long}`,
+      '```',
+      '',
+      `- chemin \`${long}/${long}\``,
+      '',
+      'Fin du message large.',
+    ].join('\n'),
+  });
+  return { projet, chantier, discussion };
+}
+
+/** Téléphone en 360 px : chaque page doit tenir dans l'écran. Une capture par page. */
+async function parcoursTelephone() {
+  const ids = await donneesLarges();
+  const contexte = await browser.newContext({
+    viewport: { width: 360, height: 780 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+  });
+  const page = await contexte.newPage();
+  page.on('pageerror', (e) => console.log('Erreur de page (téléphone) :', e.message));
+  await page.addInitScript(fakeSpeech);
+
+  const texte = (t) => page.getByText(t).filter({ visible: true }).first();
+  const verifier = async (nom, repere) => {
+    if (repere) await repere.waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: `${out}mobile-${nom}.png` });
+    await verifierLargeur(page, nom);
+  };
+  const visiter = async (nom, chemin, repere) => {
+    await page.goto(`${BASE_URL}${chemin}`);
+    await verifier(nom, repere);
+  };
+
+  await page.goto(BASE_URL);
+  await verifier('connexion', page.getByRole('button', { name: 'Se connecter' }));
+  await page.getByLabel('E-mail').fill(email);
+  await page.getByLabel('Mot de passe').fill(password);
+  await page.getByRole('button', { name: 'Se connecter' }).click();
+  await verifier('atelier', texte('Toutes les discussions'));
+
+  await visiter('projets', '/projets', texte('Nouveau projet'));
+  await visiter('projet', `/projets/${ids.projet}`, texte('Infos du projet'));
+  await page.getByRole('button', { name: 'Déplier les infos du projet' }).click();
+  await verifier('projet-infos', texte('Réglages du Master'));
+  await visiter('chantier', `/projets/tache/${ids.chantier}`, texte('Prompt donné à Claude Code'));
+  await visiter('chantier-outils', `/projets/tache/${ids.chantier}/outils`, texte('IA conseillée'));
+  await visiter('discussions', '/atelier/discussions', texte('Nouvelle discussion'));
+  await visiter('discussion', `/atelier/discussions/${ids.discussion}`, texte('Fin du message large.'));
+  await page.getByRole('button', { name: /^IA : / }).click();
+  await verifier('choix-ia', page.getByRole('radio', { name: 'Gemini' }));
+  await visiter('agents', '/agents', texte('Où en est chaque chantier'));
+  await visiter('quotas', '/quotas', texte('Chiffres lus dans Claude Code'));
+  await visiter('reglages', '/reglages', texte('Mon serveur IA (toujours allumé, gratuit)'));
+  await visiter('autorisation', '/oauth/consent', texte('Lien d’autorisation incomplet'));
+  await contexte.close();
+}
+
 let failed = false;
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
@@ -152,6 +252,8 @@ try {
   await phone.waitForTimeout(600);
   await phone.screenshot({ path: `${out}7-telephone-dictee.png` });
   await phone.getByRole('button', { name: 'Arrêter la dictée' }).click();
+
+  await parcoursTelephone();
   console.log('Parcours navigateur réussi.');
 } catch (e) {
   failed = true;

@@ -19,6 +19,7 @@ import { Accent, Colors } from '@/constants/theme';
 import { HideSplashScreen } from '@/components/splash';
 import { SetupRequiredScreen } from '@/components/setup-required-screen';
 import { SignInScreen } from '@/components/sign-in-screen';
+import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
@@ -44,6 +45,7 @@ function navigationTheme(dark: boolean): Theme {
 }
 
 export default function RootLayout() {
+  useKeyboardViewport();
   const colorScheme = useColorScheme();
   const [displayLoaded, displayError] = useDisplayFonts({
     SpaceGrotesk_400Regular,

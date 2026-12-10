@@ -28,7 +28,7 @@ import { AiPicker } from '@/components/ai-picker';
 import { DictationWave, MicIcon } from '@/components/dictation-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
-import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
+import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { PickedFile } from '@/lib/chat';
 import { useDictation } from '@/lib/dictation';
@@ -86,7 +86,8 @@ type Props = {
 
 export function Composer({ inputRef, ...p }: Props) {
   const theme = useTheme();
-  const { height: screenHeight } = useWindowDimensions();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const narrow = screenWidth < 480;
   const maxHeight = Math.round(screenHeight * MAX_HEIGHT_RATIO);
   const full = p.files.length + p.pending.length >= MAX_ATTACHMENTS;
   useFilePaste(inputRef, !p.disabled, p.onFiles);
@@ -186,18 +187,22 @@ export function Composer({ inputRef, ...p }: Props) {
               role="button"
               aria-label="Annuler la dictée"
               onPress={dictation.cancel}
-              style={({ pressed }) => [styles.round, { borderColor: theme.border }, pressed && styles.pressed]}>
-              <ThemedText themeColor="textSecondary" style={styles.cross}>
-                ✕
-              </ThemedText>
+              style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+              <View style={[styles.round, { borderColor: theme.border }]}>
+                <ThemedText themeColor="textSecondary" style={styles.cross}>
+                  ✕
+                </ThemedText>
+              </View>
             </Pressable>
             <DictationWave level={dictation.level} color={theme.text} />
             <Pressable
               role="button"
               aria-label="Arrêter la dictée"
               onPress={dictation.stop}
-              style={({ pressed }) => [styles.send, pressed && styles.pressed]}>
-              <ThemedText style={styles.check}>✓</ThemedText>
+              style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+              <View style={styles.send}>
+                <ThemedText style={styles.check}>✓</ThemedText>
+              </View>
             </Pressable>
           </View>
         ) : (
@@ -208,31 +213,31 @@ export function Composer({ inputRef, ...p }: Props) {
                 aria-label="Joindre une photo ou un fichier"
                 onPress={pickFiles}
                 disabled={p.disabled || full}
-                style={({ pressed }) => [
-                  styles.round,
-                  { borderColor: theme.border },
-                  (p.disabled || full) && styles.off,
-                  pressed && styles.pressed,
-                ]}>
-                <ThemedText type="heading" themeColor="textSecondary" style={styles.plus}>
-                  +
-                </ThemedText>
+                style={({ pressed }) => [styles.touch, (p.disabled || full) && styles.off, pressed && styles.pressed]}>
+                <View style={[styles.round, { borderColor: theme.border }]}>
+                  <ThemedText type="heading" themeColor="textSecondary" style={styles.plus}>
+                    +
+                  </ThemedText>
+                </View>
               </Pressable>
-              {noTarget ? (
-                <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
-                  Aucune IA prête.{' '}
-                  <Link href="/reglages">
-                    <ThemedText type="linkPrimary">Réglages →</ThemedText>
-                  </Link>
-                </ThemedText>
-              ) : (
-                <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} canAddAi={p.canAddAi} />
-              )}
-              {p.effortLabel ? (
-                <ThemedText type="label" themeColor="textSecondary">
-                  {p.effortLabel}
-                </ThemedText>
-              ) : null}
+              {/* Téléphone : le niveau de réflexion passe sous le choix de l'IA, sinon le bouton est écrasé. */}
+              <View style={[styles.choice, narrow && styles.choiceNarrow]}>
+                {noTarget ? (
+                  <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
+                    Aucune IA prête.{' '}
+                    <Link href="/reglages">
+                      <ThemedText type="linkPrimary">Réglages →</ThemedText>
+                    </Link>
+                  </ThemedText>
+                ) : (
+                  <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} canAddAi={p.canAddAi} />
+                )}
+                {p.effortLabel ? (
+                  <ThemedText type="label" themeColor="textSecondary">
+                    {p.effortLabel}
+                  </ThemedText>
+                ) : null}
+              </View>
             </View>
             <View style={styles.actions}>
               {isWeb && (
@@ -240,7 +245,7 @@ export function Composer({ inputRef, ...p }: Props) {
                   role="button"
                   aria-label="Dicter un message"
                   onPress={dictation.start}
-                  style={({ pressed }) => [styles.mic, !dictation.supported && styles.off, pressed && styles.pressed]}>
+                  style={({ pressed }) => [styles.touch, !dictation.supported && styles.off, pressed && styles.pressed]}>
                   <MicIcon color={theme.textSecondary} />
                 </Pressable>
               )}
@@ -249,8 +254,10 @@ export function Composer({ inputRef, ...p }: Props) {
                   role="button"
                   aria-label="Arrêter la réponse"
                   onPress={p.onStop}
-                  style={({ pressed }) => [styles.send, pressed && styles.pressed]}>
-                  <View style={styles.stopSquare} />
+                  style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+                  <View style={styles.send}>
+                    <View style={styles.stopSquare} />
+                  </View>
                 </Pressable>
               ) : (
                 <Pressable
@@ -258,12 +265,14 @@ export function Composer({ inputRef, ...p }: Props) {
                   aria-label="Envoyer le message"
                   onPress={send}
                   disabled={!p.canSend || p.sending}
-                  style={({ pressed }) => [styles.send, (!p.canSend || p.sending) && styles.off, pressed && styles.pressed]}>
-                  {p.sending ? (
-                    <ActivityIndicator color={Accent.onPrimary} />
-                  ) : (
-                    <ThemedText style={styles.arrow}>↑</ThemedText>
-                  )}
+                  style={({ pressed }) => [styles.touch, (!p.canSend || p.sending) && styles.off, pressed && styles.pressed]}>
+                  <View style={styles.send}>
+                    {p.sending ? (
+                      <ActivityIndicator color={Accent.onPrimary} />
+                    ) : (
+                      <ThemedText style={styles.arrow}>↑</ThemedText>
+                    )}
+                  </View>
                 </Pressable>
               )}
             </View>
@@ -314,7 +323,6 @@ function FileCard({
           role="button"
           aria-label={`Retirer ${name}`}
           onPress={onRemove}
-          hitSlop={8}
           style={({ pressed }) => [styles.remove, pressed && styles.pressed]}>
           <ThemedText type="small" themeColor="textSecondary">
             ✕
@@ -329,7 +337,8 @@ function FileCard({
 
 const styles = StyleSheet.create({
   wrap: { gap: Spacing.two },
-  quick: { gap: Spacing.two },
+  // La marge verticale laisse aux étiquettes leur zone touchable de 44 px (la liste rogne ce qui dépasse).
+  quick: { gap: Spacing.two, paddingVertical: Spacing.one },
   frame: {
     borderWidth: 1,
     borderRadius: FRAME_RADIUS,
@@ -352,7 +361,8 @@ const styles = StyleSheet.create({
   cardThumb: { width: 40, height: 40, borderRadius: Radius.medium },
   cardIcon: { alignItems: 'center', justifyContent: 'center' },
   cardText: { flex: 1, minWidth: 0 },
-  remove: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  // 44 px à toucher, 24 px dans la mise en page.
+  remove: { width: Touch, height: Touch, margin: -10, alignItems: 'center', justifyContent: 'center' },
   input: {
     fontSize: 16,
     fontFamily: Fonts.body,
@@ -363,6 +373,10 @@ const styles = StyleSheet.create({
   },
   toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   tools: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minWidth: 0 },
+  choice: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  choiceNarrow: { flexDirection: 'column', alignItems: 'flex-start', gap: Spacing.half },
+  // Zone touchable de 44 px autour d'un rond de 36 px.
+  touch: { width: Touch, height: Touch, margin: -Spacing.one, alignItems: 'center', justifyContent: 'center' },
   round: {
     width: 36,
     height: 36,
@@ -373,8 +387,7 @@ const styles = StyleSheet.create({
   },
   plus: { lineHeight: 24 },
   cross: { fontSize: 16, lineHeight: 20 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one },
-  mic: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   check: { color: Accent.onPrimary, fontFamily: Fonts.bold, fontSize: 18, lineHeight: 22 },
   noAi: { flexShrink: 1 },
   send: {

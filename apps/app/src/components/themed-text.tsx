@@ -24,10 +24,12 @@ export type ThemedTextProps = TextProps & {
 export function ThemedText({ style, type = 'default', themeColor, ...rest }: ThemedTextProps) {
   const theme = useTheme();
   const color = type === 'linkPrimary' ? theme.accentText : theme[themeColor ?? 'text'];
-  return <Text style={[{ color }, styles[type], style]} {...rest} />;
+  return <Text style={[{ color }, styles.shrink, styles[type], style]} {...rest} />;
 }
 
 const styles = StyleSheet.create({
+  // Dans une rangée, un texte doit pouvoir se resserrer et passer à la ligne au lieu d'élargir la page.
+  shrink: { minWidth: 0 },
   small: { fontFamily: Fonts.body, fontSize: 14, lineHeight: 20 },
   smallBold: { fontFamily: Fonts.bold, fontSize: 14, lineHeight: 20 },
   default: { fontFamily: Fonts.body, fontSize: 16, lineHeight: 24 },

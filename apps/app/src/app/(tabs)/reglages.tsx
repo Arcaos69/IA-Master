@@ -13,7 +13,7 @@ import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing, Radius } from '@/constants/theme';
+import { Accent, Spacing, Radius, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useAuth } from '@/lib/auth';
 import { addApiKey, addSubscription, deleteAccount, listAccounts } from '@/lib/data';
@@ -91,7 +91,7 @@ function Subscriptions() {
           <ThemedText style={styles.grow}>
             {a.label} <ThemedText type="small" themeColor="textSecondary">· {LABELS.provider[a.provider]}</ThemedText>
           </ThemedText>
-          <Pressable role="button" aria-label={`Retirer ${a.label}`} hitSlop={8} onPress={() => act(() => deleteAccount(a.id))}>
+          <Pressable role="button" aria-label={`Retirer ${a.label}`} style={styles.remove} onPress={() => act(() => deleteAccount(a.id))}>
             <ThemedText type="small" style={styles.danger}>
               Retirer
             </ThemedText>
@@ -168,7 +168,7 @@ function ApiKeys() {
               · •••• {a.key_hint ?? '?'} · budget {Number(a.monthly_budget_usd)} $/mois
             </ThemedText>
           </ThemedText>
-          <Pressable role="button" aria-label={`Supprimer la clé ${a.label}`} hitSlop={8} onPress={() => act(() => deleteAccount(a.id))}>
+          <Pressable role="button" aria-label={`Supprimer la clé ${a.label}`} style={styles.remove} onPress={() => act(() => deleteAccount(a.id))}>
             <ThemedText type="small" style={styles.danger}>
               Supprimer
             </ThemedText>
@@ -224,7 +224,9 @@ const styles = StyleSheet.create({
   account: { alignItems: 'flex-start', gap: Spacing.one },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   line: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minHeight: 32 },
-  addLine: { flexDirection: 'row', alignItems: 'flex-end', gap: Spacing.two },
-  grow: { flex: 1 },
+  // Le bouton passe sous le champ quand la place manque.
+  addLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: Spacing.two },
+  grow: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 },
+  remove: { ...Tap, alignItems: 'flex-end' },
   danger: { color: Accent.danger },
 });

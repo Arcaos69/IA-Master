@@ -22,7 +22,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSeq
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
 import { QuotaGauge } from '@/components/quota-gauge';
 import { ThemedText } from '@/components/themed-text';
-import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
+import { Accent, projectColor, Radius, Spacing, Tap, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { openUrl } from '@/lib/github';
 
@@ -303,7 +303,7 @@ export function ChantierSheet({
             <ThemedText type="heading" style={styles.flex} numberOfLines={2}>
               {card.title}
             </ThemedText>
-            <Pressable role="button" aria-label="Fermer la fiche" hitSlop={8} onPress={onClose} style={styles.close}>
+            <Pressable role="button" aria-label="Fermer la fiche" onPress={onClose} style={styles.close}>
               <ThemedText type="label">Fermer</ThemedText>
             </Pressable>
           </View>
@@ -393,9 +393,9 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(22,20,15,0.55)', justifyContent: 'center', alignItems: 'center', padding: Spacing.three },
   sheet: { width: '100%', maxWidth: 640, maxHeight: '90%', borderWidth: 1, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.two },
   sheetBody: { gap: Spacing.three, paddingBottom: Spacing.three },
-  close: { minHeight: 32, justifyContent: 'center', paddingHorizontal: Spacing.two },
+  close: { ...Tap, alignItems: 'center', paddingHorizontal: Spacing.two },
   links: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, alignItems: 'center' },
-  link: { minHeight: 36, paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: Radius.small, justifyContent: 'center' },
+  link: { minHeight: Touch, paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: Radius.small, justifyContent: 'center' },
   tlRow: { flexDirection: 'row', gap: Spacing.three },
   tlRail: { alignItems: 'center', width: 12, paddingTop: Spacing.one },
   tlLine: { width: 2, flex: 1, marginTop: Spacing.one },

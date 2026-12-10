@@ -30,6 +30,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { targetKey } from '@/components/ai-picker';
 import { CodeBlock } from '@/components/code-block';
@@ -40,7 +41,7 @@ import { AutoNote, MasterContent, ReportCard } from '@/components/master-parts';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
-import { Accent, BottomTabInset, MaxContentWidth, Spacing, Radius } from '@/constants/theme';
+import { Accent, BottomTabInset, LinkTap, MaxContentWidth, Spacing, Radius, Tap } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
@@ -150,6 +151,7 @@ export function ChatView({
   /** Antoine est en bas de la conversation : la réponse qui s'écrit reste visible. S'il remonte lire, on ne le dérange pas. */
   const atEnd = useRef(true);
   const root = useRef<ComponentRef<typeof View>>(null);
+  const insets = useSafeAreaInsets();
 
   // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
   const draftReady = useRef<string | null>(null);
@@ -322,8 +324,17 @@ export function ChatView({
         <ScrollView
           ref={scroll}
           style={styles.flex}
-          contentContainerStyle={[styles.messages, compactTop && styles.messagesCompact]}
+          contentContainerStyle={[
+            styles.messages,
+            // Web : la barre d'onglets flottante descend de la hauteur de l'encoche, le contenu aussi.
+            isWeb && { paddingTop: Spacing.six + Spacing.four + insets.top },
+            compactTop && styles.messagesCompact,
+          ]}
           scrollEventThrottle={64}
+          // Clavier du téléphone qui s'ouvre : la liste rétrécit, le dernier message reste en vue.
+          onLayout={() => {
+            if (stickToEnd && atEnd.current) scroll.current?.scrollToEnd({ animated: false });
+          }}
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
             atEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
@@ -345,13 +356,13 @@ export function ChatView({
           {header ?? (
             <>
               {isWeb && (
-                <Link href="/atelier/discussions">
+                <Link href="/atelier/discussions" style={LinkTap}>
                   <ThemedText type="linkPrimary">← Discussions</ThemedText>
                 </Link>
               )}
               {chat && (
                 <View style={styles.titleRow}>
-                  <ThemedText type="subtitle" style={styles.flex}>
+                  <ThemedText type="subtitle" style={styles.title}>
                     {isWeb ? chat.title : ''}
                   </ThemedText>
                   <ConfirmDelete
@@ -405,7 +416,8 @@ export function ChatView({
             </ThemedText>
           </View>
         ) : (
-          <View style={styles.composer}>
+          // Web : barre du bas du téléphone (encoche) ajoutée à la marge.
+          <View style={[styles.composer, isWeb && { paddingBottom: Spacing.three + insets.bottom }]}>
             <Composer
               inputRef={input}
               text={text}
@@ -591,7 +603,7 @@ function AttachmentView({ attachment, mine }: { attachment: Attachment; mine: bo
       .then(openUrl)
       .catch(() => {});
   return (
-    <Pressable onPress={open} aria-label={`Ouvrir ${attachment.name}`} accessibilityRole="link">
+    <Pressable onPress={open} aria-label={`Ouvrir ${attachment.name}`} accessibilityRole="link" style={styles.attachment}>
       {isImage && url ? (
         <Image source={{ uri: url }} style={styles.thumb} resizeMode="cover" accessibilityLabel={attachment.name} />
       ) : (
@@ -605,7 +617,9 @@ function AttachmentView({ attachment, mine }: { attachment: Attachment; mine: bo
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  // Petit écran : « Supprimer la discussion » passe sous le titre au lieu de l'écraser.
+  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
+  title: { flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0 },
   messages: {
     width: '100%',
     maxWidth: MaxContentWidth,
@@ -650,7 +664,9 @@ const styles = StyleSheet.create({
   mineRow: { justifyContent: 'flex-end' },
   bubbleColumn: { maxWidth: '88%' },
   mineColumn: { alignItems: 'flex-end' },
-  bubble: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
+  // maxWidth : un long mot (adresse, chemin) dans ton message passe à la ligne au lieu de sortir de l'écran.
+  bubble: { maxWidth: '100%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
+  attachment: { ...Tap, maxWidth: '100%' },
   bubbleWide: { maxWidth: '100%', flex: 1 },
   actions: { flexDirection: 'row', paddingTop: Spacing.one },
   actionsMine: { justifyContent: 'flex-end' },

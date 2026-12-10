@@ -84,6 +84,6 @@ function redirect(url: string) {
 
 const styles = StyleSheet.create({
   card: { padding: Spacing.four, borderRadius: Radius.large, gap: Spacing.three },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: Spacing.two },
   error: { color: Accent.danger },
 });

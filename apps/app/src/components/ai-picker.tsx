@@ -10,14 +10,14 @@ import {
 } from '@ia-master/core';
 import { Link } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -42,6 +42,10 @@ type Props = {
 export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
+  const window = useWindowDimensions();
+  // La liste tient dans l'écran (clavier ouvert compris) et défile au-delà.
+  const panelHeight = Math.max(160, Math.min(480, Math.round(window.height - 260)));
+  const panelWidth = Math.min(300, window.width - 56);
   const current = targets.find((t) => targetKey(t) === choice?.key);
   const model = current?.profile.models.find((m) => m.id === choice?.model);
   const summary = current
@@ -86,8 +90,13 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
           style={[
             styles.panel,
             compact && styles.panelCompact,
+            compact && { width: panelWidth },
             { backgroundColor: theme.backgroundElement, borderColor: theme.border },
           ]}>
+          <ScrollView
+            style={[styles.scroll, { maxHeight: panelHeight }]}
+            contentContainerStyle={styles.panelContent}
+            keyboardShouldPersistTaps="handled">
           <ThemedText type="label" themeColor="textSecondary">
             Compte
           </ThemedText>
@@ -136,6 +145,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
               </View>
             </>
           )}
+          </ScrollView>
         </Animated.View>
       )}
       <Pressable
@@ -146,14 +156,16 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
           setWarning(null);
           setOpen((v) => !v);
         }}
-        style={({ pressed }) => [styles.trigger, { borderColor: theme.border }, pressed && styles.pressed]}>
-        {current && <OnlineDot online={current.online} />}
-        <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
-          {summary}
-        </ThemedText>
-        <ThemedText type="small" style={{ color: theme.accentText }}>
-          {open ? '▴' : '▾'}
-        </ThemedText>
+        style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+        <View style={[styles.trigger, { borderColor: theme.border }]}>
+          {current && <OnlineDot online={current.online} />}
+          <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
+            {summary}
+          </ThemedText>
+          <ThemedText type="small" style={{ color: theme.accentText }}>
+            {open ? '▴' : '▾'}
+          </ThemedText>
+        </View>
       </Pressable>
     </View>
   );
@@ -215,16 +227,17 @@ function AccountList({ targets, selectedKey, onPick, readings, now }: AccountLis
 
 const styles = StyleSheet.create({
   wrapper: { gap: Spacing.two, alignItems: 'flex-start' },
-  wrapperCompact: { position: 'relative', flexShrink: 1, minWidth: 0 },
-  // Largeur fixe (pas de maxWidth en %, qui se mesurerait sur le petit bouton) : elle tient sur un téléphone.
-  panelCompact: { position: 'absolute', bottom: '100%', left: 0, width: 270, marginBottom: Spacing.two, zIndex: 20 },
+  wrapperCompact: { position: 'relative', flexShrink: 1, minWidth: 0, maxWidth: '100%' },
+  // Largeur chiffrée (pas de maxWidth en %, qui se mesurerait sur le petit bouton). Alignée sur le bord gauche de la
+  // zone de saisie (le bouton « + » prend 36 px et 8 px d'écart avant ce choix).
+  panelCompact: { position: 'absolute', bottom: '100%', left: -(36 + Spacing.two), marginBottom: Spacing.two, zIndex: 20 },
   panel: {
     alignSelf: 'stretch',
     borderWidth: 1,
     borderRadius: Radius.large,
-    padding: Spacing.three,
-    gap: Spacing.one,
   },
+  scroll: { flexGrow: 0, flexShrink: 1, flexBasis: 'auto' },
+  panelContent: { padding: Spacing.three, gap: Spacing.one },
   account: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -240,6 +253,8 @@ const styles = StyleSheet.create({
   warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
   warningActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   models: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  // Zone touchable de 44 px autour d'un bouton de 36 px.
+  touch: { ...Tap, maxWidth: '100%', marginVertical: -Spacing.one },
   trigger: {
     flexDirection: 'row',
     alignItems: 'center',

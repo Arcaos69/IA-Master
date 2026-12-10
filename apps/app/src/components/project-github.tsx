@@ -17,7 +17,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useGithub } from '@/hooks/use-github';
 import { useTheme } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/errors';
@@ -52,7 +52,7 @@ export function ProjectGithub({
         <View style={[styles.pin, { backgroundColor: color }]} />
         <ThemedText type="label">GitHub</ThemedText>
         {repo && !picking && (
-          <Pressable role="link" aria-label={`Ouvrir ${repo} sur GitHub`} onPress={() => openUrl(repoUrlOf(ref!))} hitSlop={6}>
+          <Pressable role="link" aria-label={`Ouvrir ${repo} sur GitHub`} onPress={() => openUrl(repoUrlOf(ref!))} style={styles.tap}>
             <ThemedText type="code" style={{ color: theme.accentText }}>
               {repo}
             </ThemedText>
@@ -61,12 +61,12 @@ export function ProjectGithub({
         <View style={styles.flex} />
         {repo && !picking && (
           <>
-            <Pressable role="button" aria-label="Actualiser GitHub" onPress={activity.reload} hitSlop={8}>
+            <Pressable role="button" aria-label="Actualiser GitHub" onPress={activity.reload} style={styles.tap}>
               <ThemedText type="small" style={{ color: theme.accentText }}>
                 Actualiser
               </ThemedText>
             </Pressable>
-            <Pressable role="button" aria-label="Choisir un autre dépôt" onPress={() => setChanging(true)} hitSlop={8}>
+            <Pressable role="button" aria-label="Choisir un autre dépôt" onPress={() => setChanging(true)} style={styles.tap}>
               <ThemedText type="small" style={{ color: theme.accentText }}>
                 Changer
               </ThemedText>
@@ -293,7 +293,7 @@ function ActivityView({
           disabled={!job.url}
           aria-label={`Voir le contrôle en échec ${job.name}`}
           onPress={() => openUrl(job.url)}
-          style={({ pressed }) => pressed && styles.pressed}>
+          style={({ pressed }) => [styles.tap, pressed && styles.pressed]}>
           <ThemedText type="code" style={styles.danger}>
             ✕ {job.name}
           </ThemedText>
@@ -315,7 +315,7 @@ function ActivityView({
           />
         ))}
         {activity.commits.length > 5 && (
-          <Pressable role="button" onPress={() => setAll((v) => !v)} hitSlop={8}>
+          <Pressable role="button" onPress={() => setAll((v) => !v)} style={styles.tap}>
             <ThemedText type="small" style={styles.more}>
               {all ? 'Voir moins' : `Voir les ${activity.commits.length} commits`}
             </ThemedText>
@@ -398,7 +398,8 @@ function PullLine({ pull, now }: { pull: GithubPull; now: Date }) {
 
 const styles = StyleSheet.create({
   card: { borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.two, borderWidth: 1 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minHeight: 28 },
+  head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two, minHeight: 28 },
+  tap: { ...Tap, maxWidth: '100%' },
   pin: { width: 10, height: 10, borderRadius: 2 },
   flex: { flex: 1, minWidth: 0 },
   block: { gap: Spacing.two },

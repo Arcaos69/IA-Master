@@ -41,5 +41,6 @@ const styles = StyleSheet.create({
   wrapper: { gap: Spacing.one },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.one },
   swatchOuter: { padding: 3, borderWidth: 2, borderRadius: Radius.medium },
-  swatch: { width: 30, height: 30, borderRadius: Radius.small },
+  // 34 + marge et bordure = 44 px à toucher.
+  swatch: { width: 34, height: 34, borderRadius: Radius.small },
 });

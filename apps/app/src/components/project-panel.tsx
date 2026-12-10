@@ -26,7 +26,7 @@ import { Collapsible } from '@/components/ui/collapsible';
 import { ColorPicker } from '@/components/ui/color-picker';
 import { StatusBar } from '@/components/ui/status-bar';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
+import { Accent, projectColor, Radius, Spacing, Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { updateProject } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
@@ -137,7 +137,6 @@ function ChantiersCard({ tasks, color }: { tasks: Task[]; color: string }) {
           role="button"
           aria-label={showAll ? 'Replier les chantiers terminés' : `Afficher les ${done.length} chantiers terminés`}
           onPress={() => setShowAll((v) => !v)}
-          hitSlop={8}
           style={styles.more}>
           <ThemedText type="small" style={{ color: theme.accentText }}>
             {showAll ? 'Replier les terminés' : `Voir les ${done.length} terminés`}
@@ -170,14 +169,15 @@ function MasterSettings({ project, onChanged }: { project: Project; onChanged: (
     <ThemedView type="backgroundElement" style={[styles.card, { borderColor: theme.border }]}>
       <ThemedText type="label">Réglages du Master</ThemedText>
       <View style={styles.switchRow}>
-        <View style={styles.flex}>
+        {/* L'interrupteur est petit : toucher son texte le bascule aussi. */}
+        <Pressable accessible={false} focusable={false} onPress={() => toggle('auto_merge', !values.auto_merge)} style={styles.flex}>
           <ThemedText type="smallBold">Fusion automatique</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
             {values.auto_merge
               ? 'Le Master fusionne lui-même une PR quand il l’a relue et que tous les tests sont réussis.'
               : 'Coupée : le Master ne fusionne rien, c’est toi qui fusionnes depuis la page d’un chantier.'}
           </ThemedText>
-        </View>
+        </Pressable>
         <Switch
           aria-label="Fusion automatique"
           value={values.auto_merge}
@@ -186,12 +186,12 @@ function MasterSettings({ project, onChanged }: { project: Project; onChanged: (
         />
       </View>
       <View style={styles.switchRow}>
-        <View style={styles.flex}>
+        <Pressable accessible={false} focusable={false} onPress={() => toggle('claude_kit', !values.claude_kit)} style={styles.flex}>
           <ThemedText type="smallBold">Kit Claude Code</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
             Sonnet travaille, Opus conseille, sous-agents Haiku et deep-worker : installé tout seul dans chaque chantier.
           </ThemedText>
-        </View>
+        </Pressable>
         <Switch
           aria-label="Kit Claude Code"
           value={values.claude_kit}
@@ -289,7 +289,7 @@ function EditProject({ project, onClose, onSaved }: { project: Project; onClose:
 
 const styles = StyleSheet.create({
   panel: { gap: Spacing.three },
-  flex: { flex: 1, gap: Spacing.one },
+  flex: { flex: 1, minWidth: 0, gap: Spacing.one },
   header: { gap: Spacing.three },
   headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
   swatch: { width: 12, alignSelf: 'stretch', borderRadius: Radius.small },
@@ -298,7 +298,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.two, borderWidth: 1 },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   pin: { width: 10, height: 10, borderRadius: 2 },
-  more: { minHeight: 32, justifyContent: 'center' },
+  more: Tap,
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   form: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   formActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },

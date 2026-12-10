@@ -9,7 +9,7 @@ import { ExternalLink } from '@/components/external-link';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Radius, Spacing } from '@/constants/theme';
+import { Accent, LinkTap, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/errors';
 import { addAi } from '@/lib/server';
@@ -73,7 +73,7 @@ function AiCard({ ai, engineId, online, added, onAdded }: Props & { ai: FreeAi }
       )}
       {!soon && !isAdded && (
         <>
-          <ExternalLink href={ai.url as Href & string}>
+          <ExternalLink href={ai.url as Href & string} style={LinkTap}>
             <ThemedText type="linkPrimary">Créer ma clé gratuite ↗</ThemedText>
           </ExternalLink>
           <TextField

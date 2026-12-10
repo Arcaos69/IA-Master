@@ -56,6 +56,6 @@ export function QuotaGauge({ reading, now, compact }: { reading: QuotaReading; n
 const styles = StyleSheet.create({
   wrapper: { gap: Spacing.one },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  flex: { flex: 1 },
+  flex: { flex: 1, minWidth: 0 },
   dot: { width: 8, height: 8, borderRadius: 2 },
 });

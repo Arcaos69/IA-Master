@@ -118,7 +118,7 @@ const styles = StyleSheet.create({
   best: { borderLeftWidth: 4, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.one },
   card: { borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.three },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  flex: { flex: 1 },
+  flex: { flex: 1, minWidth: 0 },
   resume: { gap: Spacing.one },
   error: { color: Accent.danger },
 });

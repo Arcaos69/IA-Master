@@ -1,9 +1,9 @@
 import * as Clipboard from 'expo-clipboard';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Radius, Spacing } from '@/constants/theme';
+import { Radius, Spacing, Tap } from '@/constants/theme';
 
 type Props = {
   /** Texte à mettre dans le presse-papiers. */
@@ -36,15 +36,18 @@ export function CopyButton({ text, label, style, textStyle }: Props) {
       role="button"
       aria-label={copied ? 'Copié' : label}
       onPress={copy}
-      style={({ pressed }) => [styles.button, style, pressed && styles.pressed]}>
-      <ThemedText type="label" style={textStyle}>
-        {copied ? 'Copié ✓' : 'Copier'}
-      </ThemedText>
+      style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+      <View style={[styles.button, style]}>
+        <ThemedText type="label" style={textStyle}>
+          {copied ? 'Copié ✓' : 'Copier'}
+        </ThemedText>
+      </View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  button: { minHeight: 32, paddingHorizontal: Spacing.three, borderRadius: Radius.small, justifyContent: 'center' },
+  touch: { ...Tap, marginVertical: -Spacing.one },
+  button: {minHeight: 32, paddingHorizontal: Spacing.three, borderRadius: Radius.small, justifyContent: 'center' },
   pressed: { opacity: 0.7 },
 });
