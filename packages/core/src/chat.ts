@@ -110,7 +110,26 @@ export function chatTitleFrom(text: string, max = 60): string {
 
 const FINISHED_STATUSES: readonly string[] = ['done', 'error', 'cancelled'];
 
-type Mergeable = { id: string; created_at: string; updated_at?: string | null; status?: string | null };
+type Mergeable = { id: string; created_at: string; updated_at?: string | null; status?: string | null; role?: string | null };
+
+/** Microsecondes d'une date Postgres (« …T08:16:41.123456+00:00 »), que Date.parse arrondit à la milliseconde. */
+function micros(iso: string): number {
+  const m = /\.(\d+)/.exec(iso);
+  return m ? Number(m[1].padEnd(6, '0').slice(3, 6)) : 0;
+}
+
+/**
+ * Ordre d'affichage d'une conversation : date de création, puis, à date égale, le message d'Antoine avant la réponse
+ * (avant décembre 2026, la question et sa réponse en attente naissaient dans la même transaction, donc à la même date).
+ */
+export function compareMessages(a: Mergeable, b: Mergeable): number {
+  const ta = Date.parse(a.created_at);
+  const tb = Date.parse(b.created_at);
+  const byTime =
+    Number.isFinite(ta) && Number.isFinite(tb) ? ta - tb || micros(a.created_at) - micros(b.created_at) : a.created_at.localeCompare(b.created_at);
+  if (byTime) return byTime;
+  return Number(a.role === 'assistant') - Number(b.role === 'assistant');
+}
 
 /**
  * Ajoute ou met à jour un message dans la liste affichée, sans jamais revenir en arrière : le temps réel et la relecture
@@ -121,7 +140,7 @@ export function mergeMessage<T extends Mergeable>(list: readonly T[], message: T
   const i = list.findIndex((m) => m.id === message.id);
   if (i >= 0 && isOlder(message, list[i])) return list as T[];
   const next = i >= 0 ? list.map((m, j) => (j === i ? { ...m, ...message } : m)) : [...list, message];
-  return next.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  return next.sort(compareMessages);
 }
 
 /** Fusionne une relecture complète de la conversation avec ce qui est déjà affiché. */

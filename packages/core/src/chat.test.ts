@@ -129,6 +129,18 @@ test('mergeMessage : une version plus ancienne ne fait pas reculer le texte', ()
   assert.deepEqual(list.map((m) => m.id), ['b', 'a']);
 });
 
+test('mergeMessage : la question toujours avant sa réponse', () => {
+  const t = '2026-12-10T08:16:41.123456+00:00';
+  // Ancienne conversation : même date à la microseconde, la réponse arrive en premier (temps réel).
+  let list = mergeMessage([], { id: 'r', role: 'assistant', created_at: t, status: 'pending' });
+  list = mergeMessage(list, { id: 'q', role: 'user', created_at: t, status: 'done' });
+  assert.deepEqual(list.map((m) => m.id), ['q', 'r']);
+  // Les microsecondes comptent (Date.parse s'arrête à la milliseconde), quel que soit le format de la date.
+  list = mergeMessage([], { id: 'r', role: 'assistant', created_at: '2026-12-10T08:16:41.123457+00:00', status: 'pending' });
+  list = mergeMessage(list, { id: 'q', role: 'user', created_at: '2026-12-10 08:16:41.123456Z', status: 'done' });
+  assert.deepEqual(list.map((m) => m.id), ['q', 'r']);
+});
+
 test('mergeMessages : relecture fusionnée, messages supprimés retirés', () => {
   const a = { id: 'a', created_at: '1', status: 'running', content: 'long texte', updated_at: '2026-12-09T10:00:02Z' };
   const b = { id: 'b', created_at: '2', status: 'done', content: 'x', updated_at: '2026-12-09T10:00:00Z' };

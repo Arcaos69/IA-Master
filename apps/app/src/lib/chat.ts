@@ -71,6 +71,8 @@ export async function listMessages(chatId: string): Promise<ChatMessage[]> {
     .select('*')
     .eq('chat_id', chatId)
     .order('created_at')
+    // À date égale (anciens messages), la question d'Antoine (« user ») avant la réponse (« assistant »).
+    .order('role', { ascending: false })
     .limit(500);
   if (error) throw error;
   return data;
