@@ -223,7 +223,7 @@ export type QuotaReading = {
   id: string;
   owner_id: string;
   engine_id: string;
-  /** Compte concerné (« claude-1 », « claude-2 », « antigravity »). */
+  /** Compte concerné (« claude-1 », « claude-2 », « antigravity », « groq »…). */
   profile_id: string;
   tool: EngineTool;
   /** Clé de la fenêtre : « five_hour », « seven_day »… ou « gemini:<groupe>:5h ». */
@@ -278,7 +278,8 @@ export type EngineCommand = {
   id: string;
   owner_id: string;
   engine_id: string;
-  kind: 'login' | 'logout' | 'update' | 'refresh';
+  /** add_ai : ajout d'une IA gratuite (la clé passe un instant par `code`) ; logout la retire. */
+  kind: 'login' | 'logout' | 'update' | 'refresh' | 'add_ai';
   profile_id: string | null;
   status: EngineCommandStatus;
   /** Lien officiel de connexion (Anthropic ou Google) à ouvrir. */

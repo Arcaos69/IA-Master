@@ -1,11 +1,13 @@
 // Détecte, sur ce PC, quels outils officiels sont installés et connectés à un compte.
-import type { EngineProfile } from '@ia-master/core';
+import { API_TOOLS, type EngineProfile } from '@ia-master/core';
 
+import { readKey } from './api-keys.ts';
 import { claudeConfigDir, type EngineConfig } from './config.ts';
 import { parseJsonLine } from './events.ts';
 import { resolveCommand, runTool } from './process.ts';
 import { CLAUDE_ENV_TO_REMOVE, CLAUDE_MODELS } from './tools/claude.ts';
 import { parseAntigravityModels } from './tools/antigravity.ts';
+import { detectApiProfile } from './tools/openai.ts';
 
 export const ANTIGRAVITY_PROFILE_ID = 'antigravity';
 
@@ -61,10 +63,15 @@ export async function detectAntigravity(): Promise<EngineProfile> {
   }
 }
 
-export async function detectProfiles(cfg: EngineConfig): Promise<EngineProfile[]> {
+export async function detectProfiles(cfg: EngineConfig, fetchImpl: typeof fetch = fetch): Promise<EngineProfile[]> {
   const list = await Promise.all([
     ...cfg.claudeProfiles.map((p) => detectClaude(p)),
     ...(cfg.antigravity ? [detectAntigravity()] : []),
+    // IA gratuites dont la clé est enregistrée, après les comptes (jamais le choix par défaut devant eux).
+    ...API_TOOLS.flatMap((tool) => {
+      const key = readKey(tool);
+      return key ? [detectApiProfile(tool, key, fetchImpl)] : [];
+    }),
   ]);
   return list;
 }

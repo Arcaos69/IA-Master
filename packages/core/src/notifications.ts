@@ -3,6 +3,7 @@
 // l'app pour afficher les réglages. Les tests sont dans notifications.test.ts.
 import { chatPath, ENGINE_ONLINE_MS, shortProfileLabel } from './chat.ts';
 import type { Chat, Engine, QuotaReading } from './database.ts';
+import { FREE_AI_CATALOG } from './free-ai.ts';
 import { formatDuration, viewQuota } from './quotas.ts';
 
 // ---------------------------------------------------------------------------
@@ -180,7 +181,8 @@ export function accountName(profileId: string, engines: Pick<Engine, 'profiles'>
   }
   const claude = /^claude-(\d+)$/.exec(profileId);
   if (claude) return `Claude ${claude[1]}`;
-  return profileId === 'antigravity' ? 'Gemini' : profileId;
+  if (profileId === 'antigravity') return 'Gemini';
+  return FREE_AI_CATALOG.find((a) => a.id === profileId)?.name ?? profileId;
 }
 
 /** « 14 h 32 », à l'heure de Paris. */

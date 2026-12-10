@@ -28,9 +28,17 @@ export type WorkChannel = (typeof WORK_CHANNELS)[number];
 export const AI_PROVIDERS = ['anthropic', 'google', 'mistral', 'groq', 'openrouter', 'other'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
-/** Outils officiels que le moteur local sait faire fonctionner. */
-export const ENGINE_TOOLS = ['claude', 'antigravity'] as const;
+/** IA gratuites jointes par leur API (compatible OpenAI) avec une clé, sans outil officiel. */
+export const API_TOOLS = ['groq', 'openrouter'] as const;
+export type ApiTool = (typeof API_TOOLS)[number];
+
+/** Ce que le moteur sait faire fonctionner : les outils officiels et les API gratuites. */
+export const ENGINE_TOOLS = ['claude', 'antigravity', ...API_TOOLS] as const;
 export type EngineTool = (typeof ENGINE_TOOLS)[number];
+
+export function isApiTool(tool: string | null | undefined): tool is ApiTool {
+  return (API_TOOLS as readonly string[]).includes(tool ?? '');
+}
 
 export const ACCOUNT_KINDS = ['subscription', 'api_key'] as const;
 export type AccountKind = (typeof ACCOUNT_KINDS)[number];

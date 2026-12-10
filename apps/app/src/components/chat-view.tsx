@@ -428,6 +428,7 @@ export function ChatView({
               choice={choice}
               onChoice={setChoice}
               effortLabel={pilot?.effortLabel}
+              canAddAi={!pilot}
               quickActions={quickActions}
               onQuickAction={(a) => {
                 if (a.send) send(a.send);

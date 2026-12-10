@@ -1,9 +1,10 @@
-import type { Engine, EngineCommand, EngineProfile } from '@ia-master/core';
+import { type Engine, type EngineCommand, type EngineProfile, isApiTool } from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useState } from 'react';
 import { Linking, Platform, StyleSheet, View } from 'react-native';
 
+import { AiCatalog } from '@/components/ai-catalog';
 import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -134,6 +135,7 @@ export function ServerCard() {
             replaced={!isOnline(server) && servers.some((other) => other.id !== server.id && isOnline(other))}
             commands={commands.filter((c) => c.engine_id === server.id)}
             act={act}
+            refresh={() => act(async () => {})}
           />
         ))
       )}
@@ -152,6 +154,7 @@ function ServerItem({
   replaced,
   commands,
   act,
+  refresh: reloadAll,
 }: {
   server: Engine;
   online: boolean;
@@ -159,7 +162,10 @@ function ServerItem({
   replaced?: boolean;
   commands: EngineCommand[];
   act: (a: () => Promise<void>) => Promise<void>;
+  /** Relit le serveur et ses commandes (après l'ajout d'une IA). */
+  refresh: () => Promise<void>;
 }) {
+  const [catalog, setCatalog] = useState(false);
   const latest = (kind: EngineCommand['kind'], profileId: string | null = null) =>
     commands.find((c) => c.kind === kind && (profileId === null || c.profile_id === profileId));
   const refresh = latest('refresh');
@@ -187,9 +193,22 @@ function ServerItem({
           de ton hébergeur (Instances, puis « Reboot »).
         </ThemedText>
       )}
-      {!replaced && server.profiles.map((p) => (
-        <ProfileRow key={p.id} server={server} profile={p} online={online} login={latest('login', p.id)} act={act} />
-      ))}
+      {!replaced &&
+        server.profiles.map((p) =>
+          isApiTool(p.tool) ? (
+            <ApiRow key={p.id} server={server} profile={p} online={online} removal={latest('logout', p.id)} act={act} />
+          ) : (
+            <ProfileRow key={p.id} server={server} profile={p} online={online} login={latest('login', p.id)} act={act} />
+          ),
+        )}
+      {!replaced && (
+        <View style={styles.row}>
+          <Button variant="outline" label={catalog ? 'Fermer le catalogue' : 'Ajouter une IA'} onPress={() => setCatalog((v) => !v)} />
+        </View>
+      )}
+      {!replaced && catalog && (
+        <AiCatalog engineId={server.id} online={online} added={server.profiles.map((p) => p.id)} onAdded={reloadAll} />
+      )}
       {online && (
         <View style={styles.row}>
           <Button variant="secondary" label="Vérifier les comptes" onPress={() => act(() => sendCommand(server.id, 'refresh'))} />
@@ -207,6 +226,48 @@ function ServerItem({
       )}
       {!online && (
         <Button variant="secondary" label="Retirer ce serveur" onPress={() => act(() => deleteEngine(server.id))} />
+      )}
+    </View>
+  );
+}
+
+/** IA gratuite ajoutée avec une clé : rien à connecter, seulement la retirer (le serveur efface la clé). */
+function ApiRow({
+  server,
+  profile,
+  online,
+  removal,
+  act,
+}: {
+  server: Engine;
+  profile: EngineProfile;
+  online: boolean;
+  removal: EngineCommand | undefined;
+  act: (a: () => Promise<void>) => Promise<void>;
+}) {
+  const active = removal && (removal.status === 'pending' || removal.status === 'running');
+
+  return (
+    <View style={styles.profile}>
+      <View style={styles.row}>
+        <ThemedText type="small" themeColor={profile.ready ? 'text' : 'textSecondary'}>
+          {profile.ready ? '✓' : '✗'} {profile.label}
+        </ThemedText>
+        {online && (
+          <Button
+            variant="secondary"
+            label="Retirer"
+            aria-label={`Retirer ${profile.label}`}
+            loading={active}
+            onPress={() => act(() => sendCommand(server.id, 'logout', profile.id))}
+          />
+        )}
+      </View>
+      {removal?.status === 'error' && <ThemedText style={styles.error}>{removal.message}</ThemedText>}
+      {!profile.ready && profile.detail && (
+        <ThemedText type="small" themeColor="textSecondary">
+          {profile.detail}
+        </ThemedText>
       )}
     </View>
   );

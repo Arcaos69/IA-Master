@@ -1,4 +1,4 @@
-import { bestClaudeAccount, formatDuration, formatParisClock, shortProfileLabel } from '@ia-master/core';
+import { bestClaudeAccount, formatDuration, formatParisClock, isApiTool, shortProfileLabel } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -21,7 +21,9 @@ export default function QuotasScreen() {
   const { readings, resumes, cancel, loading, error, now } = useQuotas();
 
   // Un compte par profil connu (moteur) ou mesuré, Claude d'abord.
-  const ids = Array.from(new Set([...targets.map((t) => t.profile.id), ...readings.map((r) => r.profile_id)])).sort(
+  // Les IA gratuites (Groq, OpenRouter) n'ont pas de quota mesuré : elles ne sont pas des comptes à suivre.
+  const measurable = targets.filter((t) => !isApiTool(t.profile.tool));
+  const ids = Array.from(new Set([...measurable.map((t) => t.profile.id), ...readings.map((r) => r.profile_id)])).sort(
     (a, b) => Number(a === 'antigravity') - Number(b === 'antigravity') || a.localeCompare(b),
   );
   const label = (id: string) =>

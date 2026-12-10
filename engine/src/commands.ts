@@ -1,12 +1,15 @@
 // Commandes envoyées depuis l'app à ce moteur : connecter ou déconnecter un compte, vérifier les
 // comptes, se mettre à jour. Indispensable pour le serveur dans le cloud, qui n'a ni écran ni clavier.
-import type { EngineCommand, EngineProfile } from '@ia-master/core';
+import { type ApiTool, type EngineCommand, type EngineProfile, isApiTool } from '@ia-master/core';
 
+import { isPlausibleKey, removeKey, saveKey } from './api-keys.ts';
 import { claudeConfigDir } from './config.ts';
 import { ANTIGRAVITY_PROFILE_ID } from './detect.ts';
 import { type AutoAnswer, relayLogin } from './login.ts';
 import { IS_WINDOWS, type Resolved, resolveCommand, runTool } from './process.ts';
+import { redactSecrets } from './redact.ts';
 import { CLAUDE_ENV_TO_REMOVE } from './tools/claude.ts';
+import { checkKey } from './tools/openai.ts';
 import type { Db } from './supabase.ts';
 
 export type CommandPatch = Partial<Pick<EngineCommand, 'status' | 'url' | 'code' | 'message'>>;
@@ -39,6 +42,8 @@ export type CommandDeps = {
   log: (msg: string) => void;
   codePollMs?: number;
   loginTimeoutMs?: number;
+  keyTimeoutMs?: number;
+  fetchImpl?: typeof fetch;
 };
 
 /** Connexion officielle : `claude auth login` (un dossier de configuration par compte) ou Antigravity. */
@@ -100,6 +105,34 @@ function waitCodeFrom(store: CommandStore, id: string, pollMs: number) {
   };
 }
 
+/**
+ * Ajout d'une IA gratuite. Le moteur passe la commande en « waiting_code » sans lien : l'app n'envoie la clé qu'à ce
+ * moment-là (un moteur trop ancien ne répond pas ainsi et ne la reçoit jamais). Elle est effacée de la base dès sa
+ * lecture, avant même d'être vérifiée.
+ */
+async function addAi(cmd: EngineCommand, tool: ApiTool, d: CommandDeps): Promise<void> {
+  await d.store.update(cmd.id, { status: 'waiting_code', url: null });
+  const timeout = AbortSignal.timeout(d.keyTimeoutMs ?? 2 * 60_000);
+  const key = (await waitCodeFrom(d.store, cmd.id, d.codePollMs ?? 1_000)(timeout))?.trim();
+  if (!key) {
+    if ((await d.store.read(cmd.id))?.status === 'cancelled') return;
+    throw new Error('Clé non reçue. Recommence.');
+  }
+  await d.store.update(cmd.id, { status: 'code_sent', code: null });
+  try {
+    if (!isPlausibleKey(key)) throw new Error('Ce texte n’est pas une clé : copie-la en entier, sans espace.');
+    const check = await checkKey(tool, key, d.fetchImpl);
+    if (!check.ok) throw new Error(check.message);
+    saveKey(tool, key);
+    const profile = (await d.redetect()).find((p) => p.id === tool);
+    if (!profile?.ready) throw new Error(profile?.detail ?? 'La clé est enregistrée mais l’IA n’est pas prête.');
+    d.log(`✓ ${profile.label} ajouté.`);
+    await d.store.update(cmd.id, { status: 'done', code: null, message: `${profile.label} est prêt.` });
+  } catch (e) {
+    throw new Error(redactSecrets(e instanceof Error ? e.message : String(e), [key]));
+  }
+}
+
 export async function processCommand(cmd: EngineCommand, d: CommandDeps): Promise<void> {
   if (!(await d.store.claim(cmd.id))) return;
   const fail = (message: string) => d.store.update(cmd.id, { status: 'error', message, code: null });
@@ -118,6 +151,19 @@ export async function processCommand(cmd: EngineCommand, d: CommandDeps): Promis
     const profileId = cmd.profile_id ?? '';
     const label = d.profiles().find((p) => p.id === profileId)?.label ?? profileId;
     if (!profileId) return void (await fail('Compte non précisé.'));
+
+    if (cmd.kind === 'add_ai') {
+      if (!isApiTool(profileId)) return void (await fail('Cette IA n’est pas encore disponible.'));
+      return await addAi(cmd, profileId, d);
+    }
+
+    if (isApiTool(profileId)) {
+      if (cmd.kind !== 'logout') return void (await fail('Cette IA s’ajoute avec une clé, sans connexion.'));
+      removeKey(profileId);
+      await d.redetect();
+      await d.store.update(cmd.id, { status: 'done', message: `${label} retiré : sa clé est effacée du serveur.` });
+      return;
+    }
 
     if (cmd.kind === 'logout') {
       await d.logout(profileId);

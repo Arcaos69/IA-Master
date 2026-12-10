@@ -1,4 +1,4 @@
-import { parseRepoUrl, repoFullName, shortProfileLabel, weekActivity } from '@ia-master/core';
+import { isApiTool, parseRepoUrl, repoFullName, shortProfileLabel, weekActivity } from '@ia-master/core';
 import { Link, Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -64,7 +64,9 @@ export default function AtelierScreen() {
   const last = chats.data?.[0];
   const recent = chats.data?.slice(1, 4) ?? [];
   // Un compte par profil connu, Claude d'abord, Gemini (secours manuel) en dernier.
-  const accounts = Array.from(new Set([...targets.map((t) => t.profile.id), ...quotas.readings.map((r) => r.profile_id)]))
+  // Sans les IA gratuites (Groq, OpenRouter), qui n'ont pas de quota mesuré.
+  const measurable = targets.filter((t) => !isApiTool(t.profile.tool));
+  const accounts = Array.from(new Set([...measurable.map((t) => t.profile.id), ...quotas.readings.map((r) => r.profile_id)]))
     .sort((a, b) => Number(a === 'antigravity') - Number(b === 'antigravity') || a.localeCompare(b))
     .map((id) => ({
       id,

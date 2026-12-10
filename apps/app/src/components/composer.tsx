@@ -78,6 +78,8 @@ type Props = {
   choice: { key: string; model: string } | null;
   onChoice: (choice: { key: string; model: string }) => void;
   effortLabel?: string;
+  /** Le choix de l'IA propose d'en ajouter une. */
+  canAddAi?: boolean;
   quickActions?: readonly QuickAction[];
   onQuickAction: (action: QuickAction) => void;
 };
@@ -224,7 +226,7 @@ export function Composer({ inputRef, ...p }: Props) {
                   </Link>
                 </ThemedText>
               ) : (
-                <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} />
+                <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} canAddAi={p.canAddAi} />
               )}
               {p.effortLabel ? (
                 <ThemedText type="label" themeColor="textSecondary">

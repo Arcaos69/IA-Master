@@ -8,6 +8,7 @@ import {
   type ChatTarget,
   type QuotaReading,
 } from '@ia-master/core';
+import { Link } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
@@ -30,13 +31,15 @@ type Props = {
   onChange: (choice: Choice) => void;
   /** Dans une rangée d'outils (zone de saisie) : la liste s'ouvre au-dessus du bouton sans pousser le reste. */
   compact?: boolean;
+  /** Lien « + Ajouter une IA » (pas dans une conversation réservée à Claude). */
+  canAddAi?: boolean;
 };
 
 /**
  * Choix de l'IA en un seul bouton compact (« Claude 1 · Opus ▾ »).
  * Le toucher ouvre la liste des comptes puis, pour le compte choisi, ses modèles.
  */
-export function AiPicker({ targets, choice, onChange, compact }: Props) {
+export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
   const current = targets.find((t) => targetKey(t) === choice?.key);
@@ -89,6 +92,11 @@ export function AiPicker({ targets, choice, onChange, compact }: Props) {
             Compte
           </ThemedText>
           <AccountList targets={targets} selectedKey={choice?.key} onPick={tryAccount} readings={readings} now={now} />
+          {canAddAi && (
+            <Link href="/reglages" onPress={() => setOpen(false)} style={styles.addAi}>
+              <ThemedText type="linkPrimary">+ Ajouter une IA</ThemedText>
+            </Link>
+          )}
           {warning && (
             <Animated.View
               entering={FadeIn.duration(150)}
@@ -227,6 +235,7 @@ const styles = StyleSheet.create({
   },
   accountText: { flex: 1, minWidth: 0 },
   tick: { width: 8, height: 8, borderRadius: 2, backgroundColor: Accent.primary },
+  addAi: { paddingHorizontal: Spacing.two, paddingVertical: Spacing.two },
   modelsTitle: { marginTop: Spacing.two },
   warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
   warningActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
