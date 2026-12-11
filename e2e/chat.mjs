@@ -180,6 +180,90 @@ async function parcoursTelephone() {
   if (problemes.length) throw new Error(`Téléphone : ${problemes.length} page(s) en échec.\n${problemes.join('\n')}`);
 }
 
+/** Un projet dont le Master attend une réponse, avec une question et des choix longs. */
+async function donneesQuestion() {
+  const moi = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } });
+  const connexion = await moi.auth.signInWithPassword({ email, password });
+  if (connexion.error) throw connexion.error;
+  const ajouter = async (table, ligne) => {
+    const { data, error } = await moi.from(table).insert(ligne).select('id').single();
+    if (error) throw new Error(`${table} : ${error.message}`);
+    return data.id;
+  };
+  const long = 'refonte-complete-de-l-affichage-sur-les-petits-telephones';
+  const question = `Faut-il publier ${long} maintenant ou attendre la semaine prochaine ?`;
+  const conseille = `Publier maintenant ${long}`;
+  const texte = [
+    question,
+    `Pourquoi : le chantier ${long} est arrêté tant que tu n’as pas choisi, rien d’autre n’avance.`,
+    `- ${conseille} (conseillé)`,
+    `- Attendre ${long}/${long}`,
+    '- Ne rien publier du tout pour le moment et en reparler',
+    '- Je ne sais pas, explique-moi',
+  ].join('\n');
+  const projet = await ajouter('projects', { name: 'Projet à question' });
+  const discussion = await ajouter('chats', { project_id: projet, kind: 'master', title: 'Master · Projet à question' });
+  await ajouter('chat_messages', {
+    chat_id: discussion,
+    role: 'assistant',
+    status: 'done',
+    content: ['Il me faut ta décision.', '', '```question', JSON.stringify({ texte }), '```'].join('\n'),
+    actions: [{ kind: 'question', status: 'done', message: texte }],
+  });
+  return { projet, question, conseille };
+}
+
+/** Question en attente, en 360 px : alertes partout, réponse d'un appui, puis plus d'alerte. */
+async function parcoursQuestion() {
+  const { question, conseille } = await donneesQuestion();
+  const contexte = await browser.newContext({ viewport: { width: 360, height: 780 }, isMobile: true, hasTouch: true });
+  const page = await contexte.newPage();
+  page.on('pageerror', (e) => console.log('Erreur de page (question) :', e.message));
+  await page.goto(BASE_URL);
+  await page.getByLabel('E-mail').fill(email);
+  await page.getByLabel('Mot de passe').fill(password);
+  await page.getByRole('button', { name: 'Se connecter' }).click();
+
+  const visible = (t, options) => page.getByText(t, options).filter({ visible: true }).first();
+  const pastille = page.getByLabel('Projets, 1 question attend ta réponse');
+  await visible('Le Master attend ta réponse').waitFor({ timeout: 30_000 });
+  await pastille.waitFor();
+  await page.waitForFunction(() => document.title.startsWith('(1) '));
+  await page.waitForTimeout(800);
+  await verifierLargeur(page, 'atelier-question');
+  await page.screenshot({ path: `${out}question-atelier.png` });
+
+  await pastille.click();
+  await visible('Attend ta réponse', { exact: true }).waitFor();
+  await verifierLargeur(page, 'projets-question');
+
+  // L'accueil resté ouvert en arrière-plan a aussi son titre « Atelier » : on touche l'onglet, seul visible.
+  await visible('Atelier', { exact: true }).click();
+  await page.getByRole('button', { name: 'Répondre', exact: true }).click();
+  const panneau = page.getByRole('group', { name: 'Question du Master en attente' });
+  await panneau.waitFor({ timeout: 30_000 });
+  const saisie = page.getByLabel('Ton message', { exact: true }).filter({ visible: true });
+  await saisie.fill('brouillon gardé');
+  await page.waitForTimeout(800);
+  await verifierLargeur(page, 'projet-question');
+  await page.screenshot({ path: `${out}question-panneau.png` });
+
+  await page.getByRole('button', { name: `${conseille} (conseillé)`, exact: true }).click({ timeout: 30_000 });
+  await visible(`Réponse à ta question « ${question} » : ${conseille}`, { exact: true }).waitFor({ timeout: 15_000 });
+  await panneau.waitFor({ state: 'hidden' });
+  await pastille.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !document.title.startsWith('('));
+  await visible('Répondu', { exact: true }).waitFor();
+  await valeurAttendue(saisie, 'brouillon gardé');
+  await page.screenshot({ path: `${out}question-repondue.png` });
+
+  await page.goto(BASE_URL);
+  await visible('Toutes les discussions').waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1500);
+  if (await page.getByText('Le Master attend ta réponse').count()) throw new Error('La carte de la question reste dans l’Atelier');
+  await contexte.close();
+}
+
 /** Écran d'ouverture : dans le HTML dès le départ, puis effacé, et l'écran de connexion répond aux clics. */
 async function verifierOuverture() {
   const html = await (await fetch(BASE_URL)).text();
@@ -297,6 +381,8 @@ try {
   await phone.getByRole('button', { name: 'Arrêter la dictée' }).click();
 
   await parcoursTelephone();
+  // En dernier : les parcours précédents supposent qu'aucune question n'attend.
+  await parcoursQuestion();
   console.log('Parcours navigateur réussi.');
 } catch (e) {
   failed = true;

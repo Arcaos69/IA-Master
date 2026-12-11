@@ -8,6 +8,9 @@ import {
   type ChatMessage,
   type ParsedBlock,
   parseAutoMessage,
+  parseQuestion,
+  QUESTION_STATE_LABELS,
+  type QuestionState,
   splitMasterMessage,
   UNCLOSED_BLOCK_ERROR,
 } from '@ia-master/core';
@@ -36,8 +39,10 @@ type Phase = 'writing' | 'waiting' | 'never';
 
 type Look = { tone: ChantierTone; label: string };
 
+const QUESTION_TONES: Record<QuestionState, ChantierTone> = { open: 'attention', answered: 'done', replaced: 'muted' };
+
 /** Pastille et mot qui disent où en est une action (tout est écrit en toutes lettres à côté de la pastille). */
-export function actionLook(kind: BlockKind, result: ActionResult | undefined, phase: Phase): Look {
+export function actionLook(kind: BlockKind, result: ActionResult | undefined, phase: Phase, question: QuestionState = 'open'): Look {
   if (!result) {
     if (phase === 'writing') return { tone: 'waiting', label: 'En préparation' };
     if (phase === 'waiting') return { tone: 'active', label: 'Le moteur s’en occupe' };
@@ -45,7 +50,9 @@ export function actionLook(kind: BlockKind, result: ActionResult | undefined, ph
   }
   switch (result.status) {
     case 'done':
-      return kind === 'question' ? { tone: 'attention', label: 'À toi de répondre' } : { tone: 'done', label: 'Fait' };
+      return kind === 'question'
+        ? { tone: QUESTION_TONES[question], label: QUESTION_STATE_LABELS[question] }
+        : { tone: 'done', label: 'Fait' };
     case 'queued':
       return { tone: 'active', label: kind === 'fusionner' ? 'En attente des tests' : 'En file' };
     case 'refused':
@@ -73,19 +80,43 @@ function actionTitle(parsed: ParsedBlock): string {
     case 'note':
       return block.texte;
     case 'question':
-      return block.texte;
+      return parseQuestion(block.texte).question;
   }
 }
 
+/** Le reste d'une question (pourquoi, choix), en texte : les boutons sont dans le panneau épinglé. */
+function questionDetail(texte: string): string {
+  const { why, choices } = parseQuestion(texte);
+  return [why && `Pourquoi : ${why}`, ...choices.map((c) => `• ${c.label}${c.recommended ? ' (conseillé)' : ''}`)]
+    .filter(Boolean)
+    .join('\n');
+}
+
 /** Une action du Master : son type, ce qu'il a demandé, et le résultat écrit par le moteur. */
-export function ActionCard({ parsed, result, phase }: { parsed: ParsedBlock; result?: ActionResult; phase: Phase }) {
+export function ActionCard({
+  parsed,
+  result,
+  phase,
+  question,
+}: {
+  parsed: ParsedBlock;
+  result?: ActionResult;
+  phase: Phase;
+  question?: QuestionState;
+}) {
   const theme = useTheme();
   const kind = parsed.lang;
-  const look = actionLook(kind, parsed.ok ? result : { kind, status: 'invalid', message: parsed.error }, phase);
+  const look = actionLook(kind, parsed.ok ? result : { kind, status: 'invalid', message: parsed.error }, phase, question);
   const { color } = toneLook(look.tone);
   const block = parsed.ok ? parsed.block : null;
   const prompt = block && (block.kind === 'chantier' || block.kind === 'corriger') ? block.prompt : '';
-  const detail = !parsed.ok ? parsed.error : block?.kind === 'question' || block?.kind === 'note' ? '' : result?.message;
+  const detail = !parsed.ok
+    ? parsed.error
+    : block?.kind === 'question'
+      ? questionDetail(block.texte)
+      : block?.kind === 'note'
+        ? ''
+        : result?.message;
   const chantierId = result?.chantier_id;
   return (
     <View
@@ -122,8 +153,19 @@ export function ActionCard({ parsed, result, phase }: { parsed: ParsedBlock; res
 }
 
 /** Réponse du Master : texte, blocs de code avec « Copier », et cartes d'action à la place des blocs balisés. */
-export function MasterContent({ message, writing }: { message: Pick<ChatMessage, 'content' | 'actions' | 'status'>; writing: boolean }) {
+export function MasterContent({
+  message,
+  writing,
+  question,
+}: {
+  message: Pick<ChatMessage, 'content' | 'actions' | 'status'>;
+  writing: boolean;
+  /** Où en est la dernière question posée par cette réponse. */
+  question?: QuestionState;
+}) {
   const parts = splitMasterMessage(message.content ?? '');
+  // Plusieurs questions dans la même réponse : seule la dernière compte, les précédentes sont remplacées.
+  const lastQuestion = (message.actions ?? []).map((a) => a.kind === 'question' && a.status === 'done').lastIndexOf(true);
   const phase: Phase = message.status === 'pending' || message.status === 'running' ? 'writing' : message.status === 'done' ? 'waiting' : 'never';
   return (
     <>
@@ -142,7 +184,15 @@ export function MasterContent({ message, writing }: { message: Pick<ChatMessage,
             </ThemedText>
           );
         }
-        return <ActionCard key={i} parsed={p.parsed} result={message.actions?.[p.parsed.index]} phase={phase} />;
+        return (
+          <ActionCard
+            key={i}
+            parsed={p.parsed}
+            result={message.actions?.[p.parsed.index]}
+            phase={phase}
+            question={p.parsed.index === lastQuestion ? question : 'replaced'}
+          />
+        );
       })}
     </>
   );

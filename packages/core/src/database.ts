@@ -371,6 +371,23 @@ export type GithubDeviceFlowRow = {
   created_at: string;
 };
 
+/**
+ * Une question du Master qui attend Antoine (vue open_questions, migration 20261211100000_questions_ouvertes.sql) :
+ * au plus une par projet, la plus récente, tant qu'il n'a rien écrit après.
+ */
+export type OpenQuestion = {
+  /** Réponse du Master qui porte la question. */
+  message_id: string;
+  chat_id: string;
+  owner_id: string;
+  project_id: string;
+  project_name: string;
+  project_color: string;
+  /** Texte du bloc « question » (voir parseQuestion). */
+  question: string;
+  asked_at: string;
+};
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -422,7 +439,9 @@ export type Database = {
           Partial<Pick<GithubDeviceFlowRow, 'interval_s' | 'next_poll_at'>>
       >;
     };
-    Views: Record<never, never>;
+    Views: {
+      open_questions: { Row: OpenQuestion; Relationships: [] };
+    };
     Functions: {
       set_provider_key: { Args: { p_account_id: string; p_api_key: string }; Returns: undefined };
       /** Réservé au service_role (fonctions serveur). */

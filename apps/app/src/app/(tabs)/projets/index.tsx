@@ -14,10 +14,13 @@ import { TextField } from '@/components/ui/text-field';
 import { Accent, ProjectColors, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { createProject, listProjects } from '@/lib/data';
+import { useOpenQuestions } from '@/lib/open-questions';
 
 export default function ProjetsScreen() {
   const projects = useAsync(listProjects);
   const [creating, setCreating] = useState(false);
+  const { questions } = useOpenQuestions();
+  const waiting = new Set(questions.map((q) => q.project_id));
 
   return (
     <Screen title="Projets">
@@ -73,6 +76,13 @@ export default function ProjetsScreen() {
                         {project.totalTasks ? `${percent}%` : '—'}
                       </ThemedText>
                     </View>
+                    {waiting.has(project.id) && (
+                      <View style={styles.waiting}>
+                        <ThemedText type="label" style={styles.waitingText}>
+                          Attend ta réponse
+                        </ThemedText>
+                      </View>
+                    )}
                     <StatusBar counts={project.byStatus} color={color} />
                     <ThemedText type="code" themeColor="textSecondary">
                       {project.totalTasks === 0
@@ -143,6 +153,14 @@ const styles = StyleSheet.create({
   cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
   flex: { flex: 1, gap: Spacing.half },
   pressed: { opacity: 0.7 },
+  waiting: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.one,
+    borderRadius: Radius.small,
+    backgroundColor: Accent.primary,
+  },
+  waitingText: { color: Accent.onPrimary },
   empty: { padding: Spacing.four, borderRadius: Radius.large, gap: Spacing.two },
   form: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.three },
   formActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.two },

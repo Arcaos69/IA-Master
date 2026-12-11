@@ -16,6 +16,7 @@ import {
 } from './master.ts';
 import { fixtureNote, fixtureProject, fixtureTask } from './fixtures.ts';
 import { parseMasterBlocks } from './master-blocks.ts';
+import { parseQuestion } from './question.ts';
 
 test('le Master tourne sur Opus en effort élevé, ses chantiers sur Sonnet', () => {
   assert.equal(MASTER_MODEL, 'opus');
@@ -55,6 +56,23 @@ test('les exemples du contexte sont de vrais blocs : ils passent l’analyse str
   const blocks = parseMasterBlocks(text);
   assert.deepEqual(blocks.map((b) => b.lang), [...BLOCK_KINDS]);
   for (const b of blocks) assert.ok(b.ok, `${b.lang} : ${b.ok ? '' : b.error}`);
+});
+
+test('les consignes du Master pour poser une question, et son exemple dans la forme attendue', () => {
+  const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
+  assert.match(text, /Une seule question à la fois, toujours avec un bloc question/);
+  assert.match(text, /sans lire le reste de la conversation/);
+  assert.match(text, /aucun jargon/);
+  assert.match(text, /ce qui est arrêté en attendant/);
+  assert.match(text, /repose la question avec un nouveau bloc question/);
+  assert.match(text, /Ne dis jamais que le travail continue/);
+  assert.doesNotMatch(text, /2 questions/);
+  const example = parseMasterBlocks(text).find((b) => b.ok && b.block.kind === 'question');
+  assert.ok(example?.ok && example.block.kind === 'question');
+  const parsed = parseQuestion(example.block.texte);
+  assert.equal(parsed.choices.length, 2);
+  assert.equal(parsed.choices.filter((c) => c.recommended).length, 1);
+  assert.ok(parsed.why);
 });
 
 test('l’état des chantiers dit exactement où en est chacun', () => {
@@ -109,6 +127,7 @@ test('le contexte d’un chantier : mission, branche, pas de poussée, pas de se
   assert.match(text, /Tu ne pousses pas/);
   assert.match(text, /aucun accès à GitHub/);
   assert.match(text, /Aucun secret dans le dépôt/);
+  assert.match(text, /\.github\/workflows que si la mission le demande explicitement/);
   assert.match(text, /Ce qui a changé.*Ce qui a été vérifié.*Risques restants/s);
   assert.match(text, /session précédente interrompue/);
   assert.match(WORKER_CONTINUE_PROMPT, /git status/);

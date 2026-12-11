@@ -3,6 +3,7 @@ import {
   sortChantiers,
   type AiProvider,
   type Note,
+  type OpenQuestion,
   type Project,
   type ProviderAccount,
   type Run,
@@ -273,6 +274,13 @@ export async function listActiveChantiers(): Promise<ReviewTask[]> {
     .limit(5);
   if (error) throw error;
   return withProject(data);
+}
+
+/** Questions du Master qui attendent Antoine (au plus une par projet), la plus ancienne d'abord. */
+export async function listOpenQuestions(): Promise<OpenQuestion[]> {
+  const { data, error } = await client().from('open_questions').select('*').order('asked_at');
+  if (error) throw error;
+  return data;
 }
 
 /** Horodatage des messages que tu as envoyés ces 7 derniers jours (pour la bande d'activité). */

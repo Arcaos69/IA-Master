@@ -28,8 +28,20 @@ self.addEventListener('push', (event) => {
     options.tag = data.tag;
     options.renotify = true;
   }
+  // Antoine est attendu : la notification reste jusqu'à ce qu'il la touche, vibre, et l'icône de l'app est marquée.
+  const urgent = data.urgent === true;
+  if (urgent) {
+    options.requireInteraction = true;
+    options.vibrate = [200, 100, 200];
+  }
   const title = typeof data.title === 'string' && data.title ? data.title : 'IA Master';
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(title, options),
+      // Pastille sur l'icône de l'app installée, quand le navigateur sait le faire (l'app y met le nombre à l'ouverture).
+      urgent && self.navigator.setAppBadge ? self.navigator.setAppBadge().catch(() => {}) : null,
+    ]),
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {

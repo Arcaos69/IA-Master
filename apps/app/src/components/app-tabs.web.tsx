@@ -11,11 +11,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Accent, MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { useOpenQuestions } from '@/lib/open-questions';
 
 import { BrandIcon } from './brand-icon';
 import { ThemedText } from './themed-text';
 
 export default function AppTabs() {
+  const waiting = useOpenQuestions().questions.length;
   return (
     <Tabs>
       <TabSlot style={{ height: '100%' }} />
@@ -25,7 +27,7 @@ export default function AppTabs() {
             <TabButton>Atelier</TabButton>
           </TabTrigger>
           <TabTrigger name="projets" href="/projets" asChild>
-            <TabButton>Projets</TabButton>
+            <TabButton badge={waiting}>Projets</TabButton>
           </TabTrigger>
           <TabTrigger name="agents" href="/agents" asChild>
             <TabButton>Agents</TabButton>
@@ -42,12 +44,15 @@ export default function AppTabs() {
   );
 }
 
-/** Onglet : texte en mono, souligné vermillon quand il est actif. */
-export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps) {
+/** Onglet : texte en mono, souligné vermillon quand il est actif. `badge` : questions qui attendent Antoine. */
+export function TabButton({ children, isFocused, badge = 0, ...props }: TabTriggerSlotProps & { badge?: number }) {
   const narrow = useWindowDimensions().width < NARROW_MAX;
   return (
     <Pressable
       {...(props as PressableProps)}
+      aria-label={
+        badge ? `${String(children)}, ${badge} question${badge > 1 ? 's attendent' : ' attend'} ta réponse` : undefined
+      }
       style={({ pressed }) => [styles.tabButton, narrow && styles.tabNarrow, pressed && styles.pressed]}>
       <ThemedText
         type="label"
@@ -57,6 +62,14 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
         {children}
       </ThemedText>
       <View style={[styles.underline, isFocused && { backgroundColor: Accent.primary }]} />
+      {badge > 0 && (
+        // Posée dans le coin : elle ne prend pas de largeur au libellé sur un écran de 360 px.
+        <View aria-hidden style={styles.badge}>
+          <ThemedText type="label" style={styles.badgeText}>
+            {badge}
+          </ThemedText>
+        </View>
+      )}
     </Pressable>
   );
 }
@@ -125,4 +138,17 @@ const styles = StyleSheet.create({
     gap: Spacing.one,
   },
   underline: { height: 2, width: '100%', borderRadius: 1, backgroundColor: 'transparent' },
+  badge: {
+    position: 'absolute',
+    top: -2,
+    right: 0,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: Spacing.one,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Accent.primary,
+  },
+  badgeText: { color: Accent.onPrimary, letterSpacing: 0 },
 });

@@ -12,9 +12,12 @@ import {
   MAX_ATTACHMENTS,
   mergeMessage,
   mergeMessages,
+  latestQuestion,
+  questionState,
   type Attachment,
   type Chat,
   type ChatMessage,
+  type QuestionState,
 } from '@ia-master/core';
 import { Link, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
@@ -38,6 +41,7 @@ import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, ReportCard } from '@/components/master-parts';
+import { QuestionPanel } from '@/components/question-parts';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
@@ -58,6 +62,7 @@ import {
   type PickedFile,
 } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
+import { useOpenQuestions } from '@/lib/open-questions';
 import { useFileDrop } from '@/lib/web-files';
 
 export type { QuickAction };
@@ -199,6 +204,20 @@ export function ChatView({
 
   const active = messages.find((m) => m.role === 'assistant' && ACTIVE.includes(m.status));
 
+  // Question du Master en attente : la liste partagée fait foi ; les messages déjà reçus la retirent sans attendre.
+  const { questions, refresh: refreshQuestions } = useOpenQuestions();
+  const waiting = master ? questions.find((q) => q.chat_id === chatId) : undefined;
+  const pinned = waiting && questionState(messages, waiting.message_id) === 'open' ? waiting : undefined;
+  // Une question vient d'arriver dans la conversation : on relit tout de suite, sans attendre la relecture régulière.
+  const lastAsked = master
+    ? [...messages].reverse().find((m) => m.role === 'assistant' && m.status === 'done' && latestQuestion(m.actions) !== null)?.id
+    : undefined;
+  useEffect(() => {
+    if (lastAsked) refreshQuestions();
+  }, [lastAsked, refreshQuestions]);
+  /** Un seul envoi à la fois, même si deux appuis arrivent avant que l'écran se mette à jour. */
+  const sendLock = useRef(false);
+
   // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites) : on ira jusqu'en bas.
   const wantEnd = useRef(true);
   const last = messages[messages.length - 1];
@@ -280,9 +299,13 @@ export function ChatView({
 
   const dragging = useFileDrop(root, !readOnly && !!chat, onFiles);
 
-  async function send(preset?: string) {
+  /** `answer` : réponse à une question d'un seul appui, sans toucher au brouillon ni aux fichiers joints. */
+  async function send(preset?: string, answer = false) {
     const content = (preset ?? text).trim();
-    if ((!content && files.length === 0) || pending.length > 0 || !chat || !target || !choice) return;
+    const attached = answer ? [] : files;
+    if ((!content && attached.length === 0) || (!answer && pending.length > 0) || !chat || !target || !choice) return;
+    if (sendLock.current) return;
+    sendLock.current = true;
     setSending(true);
     setError(null);
     try {
@@ -293,19 +316,34 @@ export function ChatView({
         profileId: target.profile.id,
         model: choice.model,
         isFirst: messages.length === 0,
-        attachments: files,
+        attachments: attached,
       });
       if (preset === undefined) setText('');
-      Object.values(previews).forEach((u) => forgetPreview(u));
-      setPreviews({});
-      setFiles([]);
+      if (!answer) {
+        Object.values(previews).forEach((u) => forgetPreview(u));
+        setPreviews({});
+        setFiles([]);
+      }
+      refreshQuestions();
       await reload();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
+      sendLock.current = false;
       setSending(false);
     }
   }
+
+  // Pourquoi les boutons de réponse sont désactivés (null : on peut répondre).
+  const answerBlocked = sending
+    ? 'Envoi en cours…'
+    : active
+      ? 'Le Master écrit : attends la fin de sa réponse.'
+      : !chat || enginesLoading
+        ? 'Recherche de ton IA…'
+        : !target || !choice
+          ? 'Aucune IA Claude disponible : vérifie ton serveur dans Réglages.'
+          : null;
 
   async function stop() {
     if (!active) return;
@@ -404,10 +442,21 @@ export function ChatView({
                 master={master}
                 userLabel={userLabel}
                 showActions={m.id === last?.id}
+                question={master && latestQuestion(m.actions) !== null ? questionState(messages, m.id) : undefined}
               />
             ),
           )}
         </ScrollView>
+
+        {pinned && !readOnly ? (
+          <QuestionPanel
+            key={pinned.message_id}
+            text={pinned.question}
+            blocked={answerBlocked}
+            note={target && !target.online ? 'Ton serveur IA est hors ligne : ta réponse partira à son retour.' : null}
+            onAnswer={(message) => send(message, true)}
+          />
+        ) : null}
 
         {readOnly ? (
           <View style={styles.composer}>
@@ -441,7 +490,8 @@ export function ChatView({
               onChoice={setChoice}
               effortLabel={pilot?.effortLabel}
               canAddAi={!pilot}
-              quickActions={quickActions}
+              // Question en attente : les raccourcis laissent la place (et n'y répondent pas par mégarde).
+              quickActions={pinned ? undefined : quickActions}
               onQuickAction={(a) => {
                 if (a.send) send(a.send);
                 else if (a.prefill !== undefined) {
@@ -477,6 +527,7 @@ function Bubble({
   master,
   userLabel,
   showActions,
+  question,
 }: {
   message: ChatMessage;
   label: string;
@@ -485,6 +536,8 @@ function Bubble({
   userLabel?: string;
   /** Dernier message de la discussion : sa barre d'actions reste visible sur le web. */
   showActions?: boolean;
+  /** Où en est la question posée par ce message du Master. */
+  question?: QuestionState;
 }) {
   const [hover, setHover] = useState(false);
   const copyText = messageCopyText(message);
@@ -535,7 +588,7 @@ function Bubble({
               {message.content}
             </ThemedText>
           ) : master ? (
-            <MasterContent message={{ ...message, content }} writing={status === 'running'} />
+            <MasterContent message={{ ...message, content }} writing={status === 'running'} question={question} />
           ) : (
             <MessageContent text={content} writing={status === 'running'} />
           )
