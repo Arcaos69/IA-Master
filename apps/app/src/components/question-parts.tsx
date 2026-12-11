@@ -1,6 +1,6 @@
 // La question du Master qu'Antoine ne doit pas rater : grande carte de l'Atelier et panneau épinglé au-dessus de la
 // zone de saisie, avec un bouton par choix.
-import { answerMessage, type OpenQuestion, parseQuestion } from '@ia-master/core';
+import { answerMessage, type OpenQuestion, parseQuestion, type QuestionChoice } from '@ia-master/core';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -106,29 +106,7 @@ export function QuestionPanel({
                 Pourquoi : {why}
               </ThemedText>
             ) : null}
-            {choices.map((choice, i) => (
-              <Pressable
-                key={i}
-                role="button"
-                aria-label={choice.recommended ? `${choice.label} (conseillé)` : choice.label}
-                disabled={!!blocked}
-                onPress={() => onAnswer(answerMessage(question, choice.label))}
-                style={({ pressed }) => [
-                  styles.choice,
-                  choice.recommended ? styles.recommended : { borderColor: theme.border },
-                  pressed && styles.pressed,
-                  !!blocked && styles.off,
-                ]}>
-                <ThemedText type="smallBold" style={[styles.choiceText, choice.recommended && styles.onSignal]}>
-                  {choice.label}
-                </ThemedText>
-                {choice.recommended && (
-                  <ThemedText type="label" style={styles.onSignal}>
-                    Conseillé
-                  </ThemedText>
-                )}
-              </Pressable>
-            ))}
+            <QuestionChoices question={question} choices={choices} blocked={blocked} onAnswer={onAnswer} />
             {blocked || note ? (
               <ThemedText type="small" role="status" style={{ color: theme.accentText }}>
                 {blocked ?? note}
@@ -140,6 +118,57 @@ export function QuestionPanel({
           </ScrollView>
         )}
       </View>
+    </View>
+  );
+}
+
+/**
+ * Un bouton par choix, comme les questions de Claude : un appui envoie la réponse. Sans `onAnswer` (question déjà
+ * répondue ou remplacée, lecture seule), les choix restent visibles mais ne se touchent plus.
+ */
+export function QuestionChoices({
+  question,
+  choices,
+  blocked,
+  onAnswer,
+}: {
+  question: string;
+  choices: QuestionChoice[];
+  blocked?: string | null;
+  onAnswer?: (message: string) => void;
+}) {
+  const theme = useTheme();
+  const off = !onAnswer || !!blocked;
+  return (
+    <View role="list" style={styles.choices}>
+      {choices.map((choice, i) => (
+        <Pressable
+          key={i}
+          role="button"
+          aria-label={choice.recommended ? `${choice.label} (conseillé)` : choice.label}
+          aria-disabled={off}
+          disabled={off}
+          onPress={() => onAnswer?.(answerMessage(question, choice.label))}
+          style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+            styles.choice,
+            choice.recommended ? styles.recommended : { borderColor: theme.border },
+            !off && hovered && styles.hovered,
+            pressed && styles.pressed,
+            off && styles.off,
+          ]}>
+          <ThemedText type="label" style={[styles.number, choice.recommended ? styles.onSignal : { color: theme.textSecondary }]}>
+            {i + 1}
+          </ThemedText>
+          <ThemedText type="smallBold" style={[styles.choiceText, choice.recommended && styles.onSignal]}>
+            {choice.label}
+          </ThemedText>
+          {choice.recommended && (
+            <ThemedText type="label" style={styles.onSignal}>
+              Conseillé
+            </ThemedText>
+          )}
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -181,10 +210,8 @@ const styles = StyleSheet.create({
   body: { paddingHorizontal: Spacing.three, paddingBottom: Spacing.three, gap: Spacing.two },
   choice: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    columnGap: Spacing.three,
+    columnGap: Spacing.two,
     minHeight: Tap.minHeight,
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
@@ -192,7 +219,10 @@ const styles = StyleSheet.create({
     borderRadius: Radius.medium,
   },
   recommended: { backgroundColor: Accent.primary, borderColor: Accent.primary },
-  choiceText: { flexShrink: 1 },
+  choices: { gap: Spacing.two },
+  number: { minWidth: 14 },
+  choiceText: { flex: 1, minWidth: 0 },
+  hovered: { opacity: 0.85 },
   pressed: { opacity: 0.7 },
   off: { opacity: 0.45 },
 });

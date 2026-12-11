@@ -20,6 +20,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { CodeBlock } from '@/components/code-block';
 import { MarkdownView } from '@/components/markdown-view';
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
+import { QuestionChoices } from '@/components/question-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -84,13 +85,8 @@ function actionTitle(parsed: ParsedBlock): string {
   }
 }
 
-/** Le reste d'une question (pourquoi, choix), en texte : les boutons sont dans le panneau épinglé. */
-function questionDetail(texte: string): string {
-  const { why, choices } = parseQuestion(texte);
-  return [why && `Pourquoi : ${why}`, ...choices.map((c) => `• ${c.label}${c.recommended ? ' (conseillé)' : ''}`)]
-    .filter(Boolean)
-    .join('\n');
-}
+/** Réponse par un choix : seulement tant que la question attend (sinon les choix restent visibles, inactifs). */
+export type QuestionAnswer = { blocked: string | null; onAnswer: (message: string) => void };
 
 /** Une action du Master : son type, ce qu'il a demandé, et le résultat écrit par le moteur. */
 export function ActionCard({
@@ -98,11 +94,13 @@ export function ActionCard({
   result,
   phase,
   question,
+  answer,
 }: {
   parsed: ParsedBlock;
   result?: ActionResult;
   phase: Phase;
   question?: QuestionState;
+  answer?: QuestionAnswer;
 }) {
   const theme = useTheme();
   const kind = parsed.lang;
@@ -110,10 +108,12 @@ export function ActionCard({
   const { color } = toneLook(look.tone);
   const block = parsed.ok ? parsed.block : null;
   const prompt = block && (block.kind === 'chantier' || block.kind === 'corriger') ? block.prompt : '';
+  const asked = block?.kind === 'question' ? parseQuestion(block.texte) : null;
+  const canAnswer = asked && result?.status === 'done' && question === 'open' ? answer : undefined;
   const detail = !parsed.ok
     ? parsed.error
-    : block?.kind === 'question'
-      ? questionDetail(block.texte)
+    : asked
+      ? asked.why && `Pourquoi : ${asked.why}`
       : block?.kind === 'note'
         ? ''
         : result?.message;
@@ -140,6 +140,14 @@ export function ActionCard({
           {detail}
         </ThemedText>
       ) : null}
+      {asked && asked.choices.length > 0 ? (
+        <QuestionChoices
+          question={asked.question}
+          choices={asked.choices}
+          blocked={canAnswer?.blocked}
+          onAnswer={canAnswer?.onAnswer}
+        />
+      ) : null}
       {prompt ? <Fold title="Prompt pour Claude Code" text={prompt} empty="" /> : null}
       {chantierId ? (
         <Link href={`/projets/tache/${chantierId}`} asChild>
@@ -157,11 +165,14 @@ export function MasterContent({
   message,
   writing,
   question,
+  answer,
 }: {
   message: Pick<ChatMessage, 'content' | 'actions' | 'status'>;
   writing: boolean;
   /** Où en est la dernière question posée par cette réponse. */
   question?: QuestionState;
+  /** Pour répondre d'un appui aux choix de la question ouverte. */
+  answer?: QuestionAnswer;
 }) {
   const parts = splitMasterMessage(message.content ?? '');
   // Plusieurs questions dans la même réponse : seule la dernière compte, les précédentes sont remplacées.
@@ -191,6 +202,7 @@ export function MasterContent({
             result={message.actions?.[p.parsed.index]}
             phase={phase}
             question={p.parsed.index === lastQuestion ? question : 'replaced'}
+            answer={p.parsed.index === lastQuestion ? answer : undefined}
           />
         );
       })}
