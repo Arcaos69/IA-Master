@@ -1,11 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>IA Master</title>
-  <rect width="1024" height="1024" rx="225.3" fill="#16140F"/>
-  <path d="M512.0 547.4L512.0 264.2M512.0 547.4L757.2 689.0M512.0 547.4L266.8 689.0" stroke="#FF5A1F" stroke-width="45.3" stroke-linecap="round"/>
-  <g fill="#FF5A1F">
-    <circle cx="512.0" cy="547.4" r="124.6"/>
-    <circle cx="512.0" cy="264.2" r="76.5"/>
-    <circle cx="757.2" cy="689.0" r="76.5"/>
-    <circle cx="266.8" cy="689.0" r="76.5"/>
-  </g>
+  <rect width="512" height="512" rx="116" fill="#16140F"/>
+  <polygon points="122,382 122,148 256,276 390,148 390,382 328,382 328,276.7 256,345.4 184,276.7 184,382" fill="#F4EFE4" stroke="#F4EFE4" stroke-width="16" stroke-linejoin="round"/>
+  <circle cx="256" cy="164" r="44" fill="#FF5A1F"/>
 </svg>

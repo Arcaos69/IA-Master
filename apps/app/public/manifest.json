@@ -5,9 +5,9 @@
   "description": "Projets et IA au même endroit",
   "lang": "fr",
   "icons": [
-    { "src": "/icons/ia-master-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
-    { "src": "/icons/ia-master-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
-    { "src": "/icons/ia-master-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
+    { "src": "/icons/ia-master-m-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "/icons/ia-master-m-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "/icons/ia-master-m-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
   ],
   "start_url": "/projets",
   "display": "standalone",

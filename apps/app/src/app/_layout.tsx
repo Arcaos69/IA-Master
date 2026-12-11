@@ -11,14 +11,11 @@ import {
   useFonts as useDisplayFonts,
 } from '@expo-google-fonts/space-grotesk';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, type Theme } from 'expo-router';
-import { Image } from 'expo-image';
-import * as SplashScreen from 'expo-splash-screen';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, useColorScheme } from 'react-native';
-import Animated, { FadeIn } from 'react-native-reanimated';
 
-import { Accent, Colors, Fonts, Spacing } from '@/constants/theme';
-import { HideSplashScreen } from '@/components/splash';
+import { Accent, Colors } from '@/constants/theme';
+import { OpeningScreen } from '@/components/splash';
 import { SetupRequiredScreen } from '@/components/setup-required-screen';
 import { SignInScreen } from '@/components/sign-in-screen';
 import { ThemedText } from '@/components/themed-text';
@@ -26,8 +23,6 @@ import { ThemedView } from '@/components/themed-view';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { isSupabaseConfigured } from '@/lib/supabase';
-
-SplashScreen.preventAutoHideAsync();
 
 /** En-têtes et fonds de navigation aux couleurs de l'atelier. */
 function navigationTheme(dark: boolean): Theme {
@@ -60,46 +55,48 @@ export default function RootLayout() {
   const [monoLoaded, monoError] = useMonoFonts({ JetBrainsMono_500Medium, JetBrainsMono_700Bold });
   // En cas d'échec de chargement, l'app s'affiche quand même avec les polices du système.
   const fontsReady = (displayLoaded || !!displayError) && (monoLoaded || !!monoError);
-  if (!fontsReady) return null;
+  const [sessionKnown, setSessionKnown] = useState(false);
 
   return (
-    <ThemeProvider value={navigationTheme(colorScheme === 'dark')}>
-      <HideSplashScreen />
-      <AuthProvider>
-        <AuthGate>
-          {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
-          <Stack screenOptions={{ headerShown: false }} />
-        </AuthGate>
-      </AuthProvider>
-    </ThemeProvider>
+    <>
+      {fontsReady && (
+        <ThemeProvider value={navigationTheme(colorScheme === 'dark')}>
+          <AuthProvider>
+            <AuthGate onSessionKnown={setSessionKnown}>
+              {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
+              <Stack screenOptions={{ headerShown: false }} />
+            </AuthGate>
+          </AuthProvider>
+        </ThemeProvider>
+      )}
+      {/* Par-dessus l'app, du lancement jusqu'à ce qu'elle soit prête. */}
+      <OpeningScreen fontsReady={fontsReady} ready={fontsReady && sessionKnown} />
+    </>
   );
 }
 
 /** Seul un utilisateur connecté voit l'application. */
-function AuthGate({ children }: { children: ReactNode }) {
+function AuthGate({ children, onSessionKnown }: { children: ReactNode; onSessionKnown: (known: boolean) => void }) {
   const { session, loading } = useAuth();
+  const known = !isSupabaseConfigured || !loading;
+
+  useEffect(() => {
+    if (known) onSessionKnown(true);
+  }, [known, onSessionKnown]);
+
   if (!isSupabaseConfigured) return <SetupRequiredScreen />;
-  if (loading) return <LoadingScreen />;
+  // Caché par l'écran d'ouverture ; ne se voit que si la session tarde au-delà de son délai de sécurité.
+  if (loading) {
+    return (
+      <ThemedView style={styles.waiting}>
+        <ThemedText themeColor="textSecondary">Connexion en cours…</ThemedText>
+      </ThemedView>
+    );
+  }
   if (!session) return <SignInScreen />;
   return children;
 }
 
-/** Affiché le temps de retrouver la session : le logo et le nom, rien d'autre. */
-function LoadingScreen() {
-  return (
-    <ThemedView style={styles.loading}>
-      <Animated.View entering={FadeIn.duration(400)} style={styles.brand}>
-        <Image source={require('@/assets/images/splash-icon.png')} style={styles.logo} accessible={false} />
-        <ThemedText style={styles.name}>IA Master</ThemedText>
-      </Animated.View>
-    </ThemedView>
-  );
-}
-
 const styles = StyleSheet.create({
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  brand: { alignItems: 'center', gap: Spacing.three },
-  // Le motif occupe environ 85 % de l'image : 112 px donnent un logo d'environ 96 px.
-  logo: { width: 112, height: 112 },
-  name: { fontFamily: Fonts.display, fontSize: 22, lineHeight: 28 },
+  waiting: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

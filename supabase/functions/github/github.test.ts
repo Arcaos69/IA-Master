@@ -63,6 +63,8 @@ function setup(
         refresh_token: (a.p_refresh as string | null) ?? null,
         expires_at: (a.p_expires_at as string | null) ?? null,
       });
+      // Comme en SQL : une reconnexion remplace la ligne.
+      tables.github_connections = tables.github_connections.filter((r) => r.owner_id !== a.p_owner);
       tables.github_connections.push({
         owner_id: a.p_owner,
         login: a.p_login,
@@ -230,11 +232,12 @@ Deno.test('start : demande le code à GitHub avec l’identifiant public et les 
     verification_uri: 'https://github.com/login/device',
     interval: 5,
     expires_in: 900,
+    flow: new Date(NOW + 900_000).toISOString(),
   });
   assertNoSecret(res.body);
   const [call] = t.calls;
   assertEquals(call.method, 'POST');
-  assertEquals(call.form, { client_id: 'Ov23livT6cTarMGCxsKH', scope: 'repo read:user' });
+  assertEquals(call.form, { client_id: 'Ov23livT6cTarMGCxsKH', scope: 'repo read:user workflow' });
   assertFalse('client_secret' in (call.form ?? {}), 'jamais de client_secret');
   assertEquals(call.headers.accept, 'application/json');
   assertEquals(call.headers['user-agent'], 'IA-Master');
@@ -430,7 +433,10 @@ Deno.test('poll : code expiré, refusé, inconnu, ou délai dépassé', async ()
     await t.call({ action: 'start' });
     t.clock(6000);
     assertEquals((await t.call({ action: 'poll' })).body, { status });
-    assertEquals(t.tables.github_device_flows.length, 0, error);
+    // La demande est terminée : la question suivante ne va plus jusqu’à GitHub.
+    t.clock(20_000);
+    assertEquals((await t.call({ action: 'poll' })).body, { status: 'expired' }, error);
+    assertEquals(t.calls.filter((c) => c.url.endsWith('/access_token')).length, 1, error);
     assertEquals(t.saved.length, 0);
   }
   const late = setup({ connected: false, handlers: [deviceCode, accessToken({ error: 'authorization_pending' })] });
@@ -450,6 +456,63 @@ Deno.test('poll : code expiré, refusé, inconnu, ou délai dépassé', async ()
   assertEquals((await odd.call({ action: 'poll' })).status, 502);
 });
 
+Deno.test('reconnexion alors qu’une connexion existe : en attente, puis jeton et droits remplacés', async () => {
+  let reply: Record<string, unknown> = { error: 'authorization_pending' };
+  const t = setup({
+    handlers: [deviceCode, (c) => (c.url.endsWith('/access_token') ? json(reply) : undefined), profile],
+  });
+  const { flow } = (await t.call({ action: 'start' })).body;
+  t.clock(6000);
+  assertEquals((await t.call({ action: 'poll', flow })).body.status, 'pending');
+  // Tant que rien n’est accepté, l’ancienne connexion reste telle quelle.
+  assertEquals(t.creds.get(ME)?.token, TOKEN);
+  assertEquals((await t.call({ action: 'status' })).body.has_workflow_scope, false);
+
+  reply = { access_token: NEW_TOKEN, scope: 'read:user,repo,workflow' };
+  t.clock(12_000);
+  const res = await t.call({ action: 'poll', flow });
+  assertEquals(res.body.status, 'connected');
+  assertNoSecret(res.body);
+  assertEquals(t.creds.get(ME)?.token, NEW_TOKEN);
+  const after = (await t.call({ action: 'status' })).body;
+  assertEquals(after.scopes, ['read:user', 'repo', 'workflow']);
+  assertEquals(after.has_workflow_scope, true);
+  assertEquals(t.tables.github_connections.length, 1);
+  assertEquals(t.tables.github_device_flows.length, 0);
+});
+
+Deno.test('demande expirée ou refusée avec une ancienne connexion : jamais « connected »', async () => {
+  const late = setup({ handlers: [deviceCode] });
+  const { flow } = (await late.call({ action: 'start' })).body;
+  late.clock(901_000);
+  // Même répété (réponse perdue en route, autre onglet).
+  for (let i = 0; i < 2; i++) assertEquals((await late.call({ action: 'poll', flow })).body, { status: 'expired' });
+  assertEquals((await late.call({ action: 'poll' })).body, { status: 'expired' });
+
+  for (const [error, status] of [['expired_token', 'expired'], ['access_denied', 'denied']] as const) {
+    const t = setup({ handlers: [deviceCode, accessToken({ error })] });
+    const started = (await t.call({ action: 'start' })).body;
+    t.clock(6000);
+    assertEquals((await t.call({ action: 'poll', flow: started.flow })).body, { status });
+    assertEquals((await t.call({ action: 'poll', flow: started.flow })).body, { status: 'expired' });
+    assertEquals(t.creds.get(ME)?.token, TOKEN, 'l’ancienne connexion reste');
+    assertEquals(t.saved.length, 0);
+  }
+});
+
+Deno.test('demande remplacée : l’ancien écran lit « expired » sans toucher à la nouvelle', async () => {
+  const t = setup({ handlers: [deviceCode, accessToken({ error: 'authorization_pending' })] });
+  const first = (await t.call({ action: 'start' })).body;
+  t.clock(1000);
+  const second = (await t.call({ action: 'start' })).body;
+  assertNotEquals(first.flow, second.flow);
+  t.clock(10_000);
+  assertEquals((await t.call({ action: 'poll', flow: first.flow })).body, { status: 'expired' });
+  assertEquals(t.calls.filter((c) => c.url.endsWith('/access_token')).length, 0);
+  assertEquals((await t.call({ action: 'poll', flow: second.flow })).body.status, 'pending');
+  assertEquals(t.tables.github_device_flows.length, 1);
+});
+
 Deno.test('status : non connecté, connecté, jeton expiré', async () => {
   assertEquals((await setup({ connected: false }).call({ action: 'status' })).body, { connected: false });
 
@@ -461,8 +524,13 @@ Deno.test('status : non connecté, connecté, jeton expiré', async () => {
     avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4',
     scopes: ['repo', 'read:user'],
     has_repo_scope: true,
+    has_workflow_scope: false,
   });
   assertNoSecret(ok.body);
+
+  const full = setup();
+  full.tables.github_connections[0].scopes = ['repo', 'read:user', 'workflow'];
+  assertEquals((await full.call({ action: 'status' })).body.has_workflow_scope, true);
 
   // Daté, périmé et sans jeton de rafraîchissement : « reconnecte GitHub ».
   const expired = setup({ connected: { expires_at: new Date(NOW - 3600_000).toISOString() } });

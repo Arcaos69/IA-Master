@@ -8,10 +8,11 @@
 export const GITHUB_CLIENT_ID = 'Ov23livT6cTarMGCxsKH';
 /**
  * Droits demandés : « repo » (lire ET écrire les dépôts, privés compris : le moteur pousse les branches des chantiers,
- * la fonction « github » ouvre et fusionne leurs PR) et le profil. Le jeton ne quitte jamais Vault, sauf vers le moteur
- * d'Antoine, le temps d'une commande Git (action push_token).
+ * la fonction « github » ouvre et fusionne leurs PR), « workflow » (sans lui, GitHub refuse de pousser un fichier de
+ * .github/workflows) et le profil. Le jeton ne quitte jamais Vault, sauf vers le moteur d'Antoine, le temps d'une
+ * commande Git (action push_token).
  */
-export const GITHUB_SCOPE = 'repo read:user';
+export const GITHUB_SCOPE = 'repo read:user workflow';
 export const GITHUB_API_VERSION = '2022-11-28';
 /** User-Agent générique exigé par GitHub : aucune donnée personnelle. */
 export const GITHUB_USER_AGENT = 'IA-Master';
