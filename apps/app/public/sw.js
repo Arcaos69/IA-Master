@@ -20,7 +20,7 @@ self.addEventListener('push', (event) => {
   }
   const options = {
     body: typeof data.body === 'string' ? data.body : '',
-    icon: '/icons/ia-master-192.png',
+    icon: '/icons/ia-master-m-192.png',
     data: { url: targetUrl(data.url) },
   };
   // Même étiquette = la notification précédente est remplacée (et on prévient de nouveau).

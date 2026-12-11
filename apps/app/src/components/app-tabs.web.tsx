@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Accent, MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
+import { BrandIcon } from './brand-icon';
 import { ThemedText } from './themed-text';
 
 export default function AppTabs() {
@@ -60,7 +61,7 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
   );
 }
 
-/** En dessous de cette largeur, les cinq onglets se partagent toute la barre (sans le logo « IA »). */
+/** En dessous de cette largeur, les cinq onglets se partagent toute la barre (sans le logo). */
 const NARROW_MAX = 560;
 
 export function CustomTabList(props: TabListProps) {
@@ -79,10 +80,7 @@ export function CustomTabList(props: TabListProps) {
         ]}>
         {!narrow && (
           <>
-            <View style={styles.brand}>
-              <ThemedText type="heading">IA</ThemedText>
-              <View style={styles.brandBar} />
-            </View>
+            <BrandIcon size={28} />
             <View style={styles.spacer} />
           </>
         )}
@@ -117,8 +115,6 @@ const styles = StyleSheet.create({
   innerNarrow: { paddingHorizontal: Spacing.one, gap: 0 },
   tabNarrow: { flexGrow: 1, flexShrink: 1, paddingHorizontal: Spacing.half },
   labelNarrow: { letterSpacing: 0.2 },
-  brand: { alignItems: 'flex-start' },
-  brandBar: { height: 3, width: 22, backgroundColor: Accent.primary, marginTop: -2 },
   spacer: { flex: 1 },
   pressed: { opacity: 0.7 },
   tabButton: {

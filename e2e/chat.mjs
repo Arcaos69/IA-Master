@@ -180,8 +180,42 @@ async function parcoursTelephone() {
   if (problemes.length) throw new Error(`Téléphone : ${problemes.length} page(s) en échec.\n${problemes.join('\n')}`);
 }
 
+/** Écran d'ouverture : dans le HTML dès le départ, puis effacé, et l'écran de connexion répond aux clics. */
+async function verifierOuverture() {
+  const html = await (await fetch(BASE_URL)).text();
+  if (!html.includes('id="ia-ouverture"')) throw new Error('Écran d’ouverture absent du HTML servi');
+
+  // JavaScript bloqué : on ne voit que la page telle qu'elle arrive, dans les deux thèmes (toujours sombre).
+  for (const colorScheme of ['light', 'dark']) {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      colorScheme,
+      reducedMotion: 'reduce', // point immobile : captures identiques d'un passage à l'autre
+    });
+    await page.route('**/*.js', (route) => route.abort());
+    await page.goto(BASE_URL);
+    await page.locator('#ia-ouverture').waitFor();
+    await page.screenshot({ path: `${out}ouverture-${colorScheme}.png` });
+    await page.close();
+  }
+
+  const page = await browser.newPage();
+  const erreurs = [];
+  page.on('pageerror', (e) => erreurs.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && erreurs.push(m.text()));
+  await page.goto(BASE_URL);
+  // Moins que les 12 s du filet de sécurité : c'est bien l'app qui l'a effacé.
+  await page.locator('#ia-ouverture').waitFor({ state: 'hidden', timeout: 8_000 });
+  await page.getByRole('button', { name: /Créer un compte/ }).click({ timeout: 8_000 });
+  await page.getByRole('button', { name: 'J’ai déjà un compte' }).waitFor();
+  await page.close();
+  if (erreurs.length) throw new Error(`Ouverture : erreurs dans la console.\n${erreurs.join('\n')}`);
+}
+
 let failed = false;
 try {
+  await verifierOuverture();
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.on('pageerror', (e) => console.log('Erreur de page :', e.message));
   await page.addInitScript(fakeSpeech);

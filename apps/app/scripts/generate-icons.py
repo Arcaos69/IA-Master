@@ -1,6 +1,7 @@
 """Génère le logo d'IA Master et toutes ses icônes (app, Android, web/PWA). Usage : python3 scripts/generate-icons.py
 
-Le logo, le « chef d'orchestre » : un point central qui pilote trois IA, reliées à lui par un trait.
+Le logo : un M crème et, posé dans son creux, un point vermillon, la baguette du chef d'orchestre.
+Le même dessin est repris dans src/app/+html.tsx (écran d'ouverture du web) : les garder identiques.
 Aucune dépendance : formes dessinées avec 4 × 4 échantillons par pixel de bord (bords lisses), PNG écrits avec zlib.
 """
 
@@ -11,49 +12,65 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INK = (22, 20, 15)  # anthracite chaud de l'atelier
+CREAM = (244, 239, 228)
 SIGNAL = (255, 90, 31)  # vermillon
 WHITE = (255, 255, 255)
 
-# Géométrie, en multiples de la distance entre le centre et un point satellite.
-CENTER_RADIUS = 0.44
-DOT_RADIUS = 0.27
-LINE_WIDTH = 0.16
-SATELLITES = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in (-90, 30, 150)]
-# Le triangle pointe vers le haut : on le descend un peu pour qu'il paraisse centré.
-DROP = 0.125
-# Distance entre le milieu de l'image et le bord le plus éloigné du motif.
-REACH = max(math.hypot(x, y + DROP) for x, y in SATELLITES) + DOT_RADIUS
-
-CORNER = 0.22  # arrondi du carré anthracite, en fraction du côté
+# Géométrie dans un repère de 512 × 512, origine en haut à gauche.
+GRID = 512
+M_POINTS = [
+    (122, 382), (122, 148), (256, 276), (390, 148), (390, 382),
+    (328, 382), (328, 276.7), (256, 345.4), (184, 276.7), (184, 382),
+]
+M_ROUND = 8  # le polygone est élargi d'autant, avec des coins ronds
+DOT_CENTER = (256, 164)
+DOT_RADIUS = 44
+REACH = 196  # le motif tient dans ce rayon autour du centre
+CORNER = 116  # arrondi du carré anthracite
 SAMPLES = 4
 
 
-def geometry(size: int, reach: float):
-    """Centre et unité (en pixels) d'un motif qui tient dans un cercle de rayon `reach` × `size`."""
-    unit = reach * size / REACH
-    return size / 2, size / 2 + DROP * unit, unit
+def placer(size: int, zoom: float):
+    """Passage d'un pixel de l'image au repère ; `zoom` agrandit le motif autour du centre."""
+    scale = size * zoom / GRID
+
+    def repere(px: float, py: float):
+        return (px - size / 2) / scale + GRID / 2, (py - size / 2) / scale + GRID / 2
+
+    return repere, scale
 
 
-def motif_distance(size: int, reach: float):
-    """Distance signée (négative à l'intérieur) d'un point au motif."""
-    cx, cy, unit = geometry(size, reach)
-    ends = [(x * unit, y * unit) for x, y in SATELLITES]
-    center, dot, half = CENTER_RADIUS * unit, DOT_RADIUS * unit, LINE_WIDTH * unit / 2
+def m_distance(size: int, zoom: float):
+    """Distance signée (négative à l'intérieur), en pixels, d'un point au M."""
+    repere, scale = placer(size, zoom)
+    edges = list(zip(M_POINTS, M_POINTS[1:] + M_POINTS[:1]))
 
     def distance(px: float, py: float) -> float:
-        x, y = px - cx, py - cy
-        best = math.hypot(x, y) - center
-        for ex, ey in ends:
-            best = min(best, math.hypot(x - ex, y - ey) - dot)
-            t = max(0.0, min(1.0, (x * ex + y * ey) / (unit * unit)))
-            best = min(best, math.hypot(x - ex * t, y - ey * t) - half)
-        return best
+        x, y = repere(px, py)
+        best, inside = math.inf, False
+        for (ax, ay), (bx, by) in edges:
+            dx, dy = bx - ax, by - ay
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+            best = min(best, math.hypot(x - ax - dx * t, y - ay - dy * t))
+            if (ay > y) != (by > y) and x < ax + (y - ay) * dx / dy:
+                inside = not inside
+        return ((-best if inside else best) - M_ROUND) * scale
+
+    return distance
+
+
+def dot_distance(size: int, zoom: float):
+    repere, scale = placer(size, zoom)
+
+    def distance(px: float, py: float) -> float:
+        x, y = repere(px, py)
+        return (math.hypot(x - DOT_CENTER[0], y - DOT_CENTER[1]) - DOT_RADIUS) * scale
 
     return distance
 
 
 def rounded_square_distance(size: int):
-    half, radius = size / 2, size * CORNER
+    half, radius = size / 2, size * CORNER / GRID
 
     def distance(px: float, py: float) -> float:
         qx, qy = abs(px - half) - (half - radius), abs(py - half) - (half - radius)
@@ -96,47 +113,45 @@ def write_png(path: Path, size: int, rows: list, alpha: bool) -> None:
     )
 
 
-def draw(path: Path, size: int, background=None, color=None, reach: float = 0, rounded: bool = False) -> None:
-    """Écrit un PNG : fond facultatif (plein ou arrondi), puis motif facultatif."""
-    empty = [[0.0] * size] * size
-    full = [[1.0] * size] * size
-    back = empty if not background else coverage(size, rounded_square_distance(size)) if rounded else full
-    front = coverage(size, motif_distance(size, reach)) if color else empty
+def draw(path: Path, size: int, background=None, m=None, dot=None, zoom: float = 1, rounded: bool = False) -> None:
+    """Écrit un PNG : fond facultatif (plein ou arrondi), puis le M et le point, chacun facultatif."""
+    layers = []
+    if background:
+        full = [[1.0] * size] * size
+        layers.append((coverage(size, rounded_square_distance(size)) if rounded else full, background))
+    if m:
+        layers.append((coverage(size, m_distance(size, zoom)), m))
+    if dot:
+        layers.append((coverage(size, dot_distance(size, zoom)), dot))
     # Un fond plein donne un PNG sans transparence (exigé par iOS pour l'icône de l'app).
     alpha = not background or rounded
     rows = []
-    for back_row, front_row in zip(back, front):
+    for y in range(size):
         row = bytearray()
-        for b, f in zip(back_row, front_row):
-            under = b * (1 - f)
-            a = f + under
-            if a == 0:
-                row += bytes(4 if alpha else 3)
-                continue
-            row += bytes(
-                round(((color[i] * f if f else 0) + (background[i] * under if under else 0)) / a) for i in range(3)
-            )
+        for x in range(size):
+            a, mix = 0.0, (0.0, 0.0, 0.0)  # couleur multipliée par son opacité
+            for cover, color in layers:
+                f = cover[y][x]
+                if f:
+                    mix = tuple(color[i] * f + mix[i] * (1 - f) for i in range(3))
+                    a = f + a * (1 - f)
+            row += bytes(round(c / a) for c in mix) if a else bytes(3)
             if alpha:
                 row.append(round(a * 255))
         rows.append(row)
     write_png(path, size, rows, alpha)
 
 
-def write_svg(path: Path, size: int = 1024, reach: float = 0.37) -> None:
-    cx, cy, unit = geometry(size, reach)
-    ink, signal = ("#%02X%02X%02X" % c for c in (INK, SIGNAL))
-    ends = [(cx + x * unit, cy + y * unit) for x, y in SATELLITES]
-    lines = "".join(f"M{cx:.1f} {cy:.1f}L{x:.1f} {y:.1f}" for x, y in ends)
-    dots = "".join(f'    <circle cx="{x:.1f}" cy="{y:.1f}" r="{DOT_RADIUS * unit:.1f}"/>\n' for x, y in ends)
+def write_svg(path: Path) -> None:
+    ink, cream, signal = ("#%02X%02X%02X" % c for c in (INK, CREAM, SIGNAL))
+    points = " ".join(f"{x:g},{y:g}" for x, y in M_POINTS)
     path.write_text(
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{GRID}" height="{GRID}" viewBox="0 0 {GRID} {GRID}">\n'
         f"  <title>IA Master</title>\n"
-        f'  <rect width="{size}" height="{size}" rx="{size * CORNER:.1f}" fill="{ink}"/>\n'
-        f'  <path d="{lines}" stroke="{signal}" stroke-width="{LINE_WIDTH * unit:.1f}" stroke-linecap="round"/>\n'
-        f'  <g fill="{signal}">\n'
-        f'    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{CENTER_RADIUS * unit:.1f}"/>\n'
-        f"{dots}"
-        f"  </g>\n"
+        f'  <rect width="{GRID}" height="{GRID}" rx="{CORNER}" fill="{ink}"/>\n'
+        f'  <polygon points="{points}" fill="{cream}" stroke="{cream}" '
+        f'stroke-width="{2 * M_ROUND}" stroke-linejoin="round"/>\n'
+        f'  <circle cx="{DOT_CENTER[0]}" cy="{DOT_CENTER[1]}" r="{DOT_RADIUS}" fill="{signal}"/>\n'
         f"</svg>\n",
         encoding="utf-8",
     )
@@ -146,24 +161,28 @@ def main() -> None:
     images = ROOT / "assets" / "images"
     icons = ROOT / "public" / "icons"
     icons.mkdir(parents=True, exist_ok=True)
+    colors = {"m": CREAM, "dot": SIGNAL}
 
     write_svg(images / "logo.svg")
-    # `reach` : rayon du cercle occupé par le motif, en fraction du côté de l'image.
-    draw(images / "icon.png", 1024, INK, SIGNAL, 0.38)
-    draw(images / "favicon.png", 48, INK, SIGNAL, 0.41, rounded=True)
-    # Android adaptatif : le motif tient dans la zone sûre (cercle de 66 % de diamètre au plus).
-    draw(images / "android-icon-foreground.png", 1024, color=SIGNAL, reach=0.30)
+    draw(images / "icon.png", 1024, INK, **colors)
+    # Favicon : motif agrandi de 15 % pour rester lisible à 16 px.
+    draw(images / "favicon.png", 48, INK, **colors, zoom=1.15, rounded=True)
+    # Android adaptatif : le motif tient dans la zone sûre (cercle de rayon 0,30 × le côté).
+    safe = 0.30 * GRID / REACH
+    draw(images / "android-icon-foreground.png", 1024, **colors, zoom=safe)
     draw(images / "android-icon-background.png", 1024, background=INK)
-    draw(images / "android-icon-monochrome.png", 1024, color=WHITE, reach=0.30)
-    # Écran de démarrage et écran de chargement : motif seul, le fond vient de l'app.
-    draw(images / "splash-icon.png", 512, color=SIGNAL, reach=0.46)
+    draw(images / "android-icon-monochrome.png", 1024, m=WHITE, dot=WHITE, zoom=safe)
+    # Écran d'ouverture : le motif seul (natif), puis le M et le point séparés pour l'animation. Même cadrage.
+    draw(images / "splash-icon.png", 1024, **colors)
+    draw(images / "splash-m.png", 1024, m=CREAM)
+    draw(images / "splash-point.png", 1024, dot=SIGNAL)
     # Web : changer ces noms force les navigateurs à oublier l'ancien logo.
-    draw(icons / "ia-master-192.png", 192, INK, SIGNAL, 0.39, rounded=True)
-    draw(icons / "ia-master-512.png", 512, INK, SIGNAL, 0.39, rounded=True)
-    # Maskable : motif dans le cercle central de 80 % de diamètre, fond jusqu'aux bords.
-    draw(icons / "ia-master-maskable-512.png", 512, INK, SIGNAL, 0.36)
+    draw(icons / "ia-master-m-192.png", 192, INK, **colors, rounded=True)
+    draw(icons / "ia-master-m-512.png", 512, INK, **colors, rounded=True)
+    # Maskable : le motif (rayon 0,38 × le côté) tient dans le cercle de rayon 0,40, fond jusqu'aux bords.
+    draw(icons / "ia-master-m-maskable-512.png", 512, INK, **colors)
     # iOS arrondit lui-même les coins et noircit la transparence : fond plein.
-    draw(icons / "apple-touch-icon.png", 180, INK, SIGNAL, 0.39)
+    draw(icons / "ia-master-m-apple-touch.png", 180, INK, **colors)
     print("Icônes générées.")
 
 
