@@ -7,12 +7,27 @@ import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { desktopVersion } from '@/lib/bureau';
 import { errorMessage } from '@/lib/errors';
 import { deviceState, disablePush, enablePush, listPrefs, sendTestNotification, setPref } from '@/lib/push';
 
 /** « Notifications » : prévient Antoine sur cet appareil (réponse d'IA, rapport de chantier, PR fusionnée, question du Master, panne, limite). */
 export function NotificationsCard() {
-  return Platform.OS === 'web' ? <WebNotifications /> : <NativeNotifications />;
+  if (Platform.OS !== 'web') return <NativeNotifications />;
+  return desktopVersion() !== null ? <DesktopNotifications /> : <WebNotifications />;
+}
+
+/** Application PC (état « desktop » de lib/push) : aucun bouton, il ne pourrait qu'échouer. */
+function DesktopNotifications() {
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Notifications</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Elles arriveront bientôt dans l’application PC. Elles marchent déjà dans le navigateur : ouvre IA Master sur le
+        site, puis active-les dans Réglages.
+      </ThemedText>
+    </ThemedView>
+  );
 }
 
 function NativeNotifications() {

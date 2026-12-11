@@ -9,6 +9,7 @@ import {
 } from '@ia-master/core';
 import { Platform } from 'react-native';
 
+import { desktopVersion } from '@/lib/bureau';
 import { supabase } from '@/lib/supabase';
 
 function client() {
@@ -20,6 +21,8 @@ function client() {
 export type DeviceState =
   /** App mobile native : pas encore de notifications. */
   | { kind: 'native' }
+  /** Application PC : le web push n'y fonctionne pas, pas encore de notifications. */
+  | { kind: 'desktop' }
   /** Navigateur trop ancien ou sans notifications. */
   | { kind: 'unsupported' }
   /** iPhone ou iPad : il faut d'abord ajouter l'app à l'écran d'accueil. */
@@ -68,6 +71,7 @@ async function saveSubscription(subscription: PushSubscription): Promise<void> {
 
 export async function deviceState(): Promise<DeviceState> {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return { kind: 'native' };
+  if (desktopVersion() !== null) return { kind: 'desktop' };
   const level = support();
   if (level === 'ios-install') return { kind: 'ios-install' };
   if (level === 'unsupported') return { kind: 'unsupported' };

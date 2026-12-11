@@ -1,0 +1,6 @@
+# Fabriqués par « npm run preparer » et par electron-builder
+node_modules/
+ressources/
+build/
+dist/
+essai/

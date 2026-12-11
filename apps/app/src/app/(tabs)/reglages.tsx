@@ -3,6 +3,7 @@ import { LABELS, type AiProvider } from '@ia-master/core';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { ApplicationsCard } from '@/components/applications-card';
 import { EngineStatusCard } from '@/components/engine-status';
 import { GithubCard } from '@/components/github-card';
 import { NotificationsCard } from '@/components/notifications-card';
@@ -30,6 +31,7 @@ export default function ReglagesScreen() {
   const { session } = useAuth();
   return (
     <Screen title="Réglages">
+      <ApplicationsCard />
       <ServerCard />
       <EngineStatusCard />
       <NotificationsCard />

@@ -1,0 +1,178 @@
+name: Application Windows
+
+# Construit l'application PC (desktop/), l'installe et l'essaie sur un vrai Windows. Sur main, la publie dans
+# la release au tag fixe « bureau », d'où le site la propose et d'où les applications installées se mettent à jour.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'apps/app/**'
+      - 'packages/core/src/**'
+      - 'vercel.json'
+      - '.github/workflows/application-windows.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'apps/app/**'
+      - 'packages/core/src/**'
+      - 'vercel.json'
+      - '.github/workflows/application-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Pas d'annulation en cours de route : une publication à moitié faite casserait les mises à jour.
+concurrency: application-windows-${{ github.ref }}
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Adresse d’IA Master (publique)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$PROJECT_REF" ]; then
+            echo "::error::Secrets Supabase absents : impossible de configurer l'application."; exit 1
+          fi
+          KEY=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys" \
+            | jq -r '([.[] | select(.type == "publishable")][0].api_key) // ([.[] | select(.name == "anon")][0].api_key) // empty')
+          if [ -z "$KEY" ]; then echo "::error::Clé publique introuvable."; exit 1; fi
+          echo "::add-mask::$KEY"
+          echo "EXPO_PUBLIC_SUPABASE_URL=https://$PROJECT_REF.supabase.co" >> "$GITHUB_ENV"
+          echo "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$KEY" >> "$GITHUB_ENV"
+      - name: Valeurs factices (essai)
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+        run: |
+          echo "EXPO_PUBLIC_SUPABASE_URL=https://essai.invalid" >> "$GITHUB_ENV"
+          echo "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=cle-factice-pour-essai" >> "$GITHUB_ENV"
+      - run: npm run build:web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: export-web
+          path: apps/app/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  windows:
+    needs: site
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-web
+          path: apps/app/dist
+      - name: Dépendances et tests
+        working-directory: desktop
+        run: |
+          npm ci
+          npm test
+      - name: Construire l’installateur
+        working-directory: desktop
+        run: |
+          npm version "1.0.${{ github.run_number }}" --no-git-tag-version --allow-same-version
+          npm run build
+      - name: Installer sans question (/S)
+        shell: pwsh
+        run: |
+          $setup = Start-Process -FilePath desktop\dist\IA-Master-Installation.exe -ArgumentList '/S' -PassThru
+          $null = $setup.Handle # sans cela, PowerShell perd le code de sortie
+          if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'Installation trop longue' }
+          if ($setup.ExitCode -ne 0) { throw "Installation en échec (code $($setup.ExitCode))" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'IA Master.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'Application installée introuvable' }
+          $shortcuts = @(
+            (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Master.lnk'),
+            (Join-Path ([Environment]::GetFolderPath('Programs')) 'IA Master.lnk')
+          )
+          foreach ($s in $shortcuts) { if (-not (Test-Path $s)) { throw "Raccourci absent : $s" } }
+          "IA_MASTER_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Essayer l’application installée (deux lancements)
+        shell: pwsh
+        env:
+          IA_MASTER_ESSAI_SORTIE: ${{ github.workspace }}\essai
+          IA_MASTER_ESSAI_PROFIL: ${{ runner.temp }}\profil-essai
+        run: |
+          foreach ($launch in 1, 2) {
+            # Le second lancement vérifie que localStorage a été conservé.
+            if ($launch -eq 2) { $env:IA_MASTER_ESSAI_ATTEND_MEMOIRE = '1' }
+            Write-Host "--- Lancement $launch"
+            $app = Start-Process -FilePath $env:IA_MASTER_EXE -ArgumentList '--essai' -PassThru
+            $null = $app.Handle # sans cela, PowerShell perd le code de sortie
+            $done = $app.WaitForExit(150000)
+            if (-not $done) { $app.Kill() }
+            if (Test-Path essai\essai.log) {
+              Get-Content essai\essai.log -Encoding utf8
+              Move-Item essai\essai.log "essai\essai-$launch.log" -Force
+            }
+            if (-not $done) { throw "Lancement $launch : trop long" }
+            if ($app.ExitCode -ne 0) { throw "Lancement $launch : échec (code $($app.ExitCode))" }
+          }
+      - name: Désinstaller (propre)
+        shell: pwsh
+        run: |
+          $dir = Split-Path $env:IA_MASTER_EXE
+          $uninstaller = Get-ChildItem $dir -Filter 'Uninstall*.exe' | Select-Object -First 1
+          Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait
+          # Le désinstalleur se recopie et rend la main avant d'avoir fini.
+          foreach ($i in 1..60) { if (-not (Test-Path $env:IA_MASTER_EXE)) { break }; Start-Sleep 1 }
+          if (Test-Path $env:IA_MASTER_EXE) { throw 'Le programme est encore là après désinstallation' }
+      - name: Capture d’écran
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-application
+          path: essai/
+          if-no-files-found: ignore
+      - name: Installateur
+        uses: actions/upload-artifact@v4
+        with:
+          name: installateur-windows
+          path: |
+            desktop/dist/IA-Master-Installation.exe
+            desktop/dist/latest.yml
+          if-no-files-found: error
+
+  publier:
+    needs: windows
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installateur-windows
+      - name: Publier dans la release « bureau »
+        run: |
+          # --latest=false : releases/latest/download/ia-master-moteur.exe doit continuer de désigner le moteur.
+          gh release view bureau > /dev/null 2>&1 || gh release create bureau --target "$GITHUB_SHA" \
+            --title "Application IA Master (Windows)" \
+            --notes "Télécharge IA-Master-Installation.exe. L'application se met ensuite à jour toute seule." \
+            --latest=false
+          # latest.yml en dernier : il annonce la nouvelle version, l'installateur doit déjà être là.
+          gh release upload bureau IA-Master-Installation.exe --clobber
+          gh release upload bureau latest.yml --clobber
