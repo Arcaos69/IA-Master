@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { Platform } from 'react-native';
 
+import { desktopVersion } from '@/lib/bureau';
+
 type Alternative = { transcript: string };
 type Result = { isFinal: boolean; length: number; [i: number]: Alternative };
 type ResultEvent = { results: { length: number; [i: number]: Result } };
@@ -27,11 +29,15 @@ type RecognitionCtor = new () => Recognition;
 /** Niveau du micro (0 à 1), lu par l'onde sans faire redessiner la zone de saisie. */
 export type LevelRef = RefObject<number>;
 
-export const DICTATION_UNSUPPORTED =
-  "La dictée n'est pas disponible dans ce navigateur. Essaie Chrome, Edge ou Safari, ou le micro du clavier de ton téléphone.";
+function unsupportedMessage(): string {
+  return desktopVersion() !== null
+    ? "La dictée d'IA Master n'existe pas dans l'application PC. Clique dans la zone de saisie, puis appuie sur Windows + H : Windows écrit ce que tu dis."
+    : "La dictée n'est pas disponible dans ce navigateur. Essaie Chrome, Edge ou Safari, ou le micro du clavier de ton téléphone.";
+}
 
 function recognitionCtor(): RecognitionCtor | null {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+  // Application PC : la reconnaissance vocale du navigateur existe en apparence mais ne répond pas.
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || desktopVersion() !== null) return null;
   const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
@@ -223,7 +229,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
 
   const start = useCallback(() => {
     if (!recognitionCtor()) {
-      latest.current.onError(DICTATION_UNSUPPORTED);
+      latest.current.onError(unsupportedMessage());
       return;
     }
     const st = s.current;
@@ -233,7 +239,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     try {
       launch();
     } catch {
-      latest.current.onError(DICTATION_UNSUPPORTED);
+      latest.current.onError(unsupportedMessage());
       release();
       return;
     }

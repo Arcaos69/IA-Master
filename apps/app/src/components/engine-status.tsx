@@ -35,6 +35,12 @@ export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
     <ThemedView type="backgroundElement" style={styles.card}>
       <ThemedText type="smallBold">{compact ? 'Mes moteurs IA' : 'Mon PC (facultatif)'}</ThemedText>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {!compact && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Le moteur n’est PAS l’application IA Master. C’est un programme technique facultatif, qui s’ouvre dans une
+          fenêtre noire. Il est inutile si tu as un serveur IA.
+        </ThemedText>
+      )}
       {engines.length === 0 ? (
         compact ? (
           <ThemedText type="small">

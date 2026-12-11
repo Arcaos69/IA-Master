@@ -20,6 +20,7 @@ Aucun identifiant ni jeton de session d'abonnement n'est jamais demandé ni stoc
 | --- | --- |
 | `apps/app` | Application Expo (web, iOS, Android) |
 | `packages/*` | Code partagé (modèle de données, moteur de recommandation) |
+| `desktop` | Application PC Windows (Electron) |
 | `supabase` | Configuration, migrations SQL et fonctions serveur |
 
 ## Démarrer
@@ -97,6 +98,16 @@ Sur iPhone, l'app doit d'abord être ajoutée à l'écran d'accueil (iOS 16.4 ou
 ```bash
 cd supabase/functions/push && deno test --allow-env --allow-read .
 ```
+
+## Application PC (Windows)
+
+`desktop/` (Electron, hors des workspaces, avec son propre `package-lock.json`) embarque l'export web et l'affiche
+dans sa fenêtre. Pour la construire : `npm ci && npm run build:web` à la racine, puis, sur un PC Windows,
+`cd desktop && npm ci && npm run build` (installateur : `desktop/dist/IA-Master-Installation.exe`).
+Le workflow « Application Windows » l'essaie sur chaque PR et, sur `main`, le publie dans la release au tag fixe
+`bureau` (`latest.yml` en dernier). Cette release est une pré-version, jamais marquée « latest » : ce lien-là reste
+celui du moteur. Les applications installées ne lisent que le tag `bureau` et s'y mettent à jour toutes seules.
+L'installateur n'est pas signé : Windows affiche un avertissement.
 
 ## Installer l'app
 

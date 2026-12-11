@@ -1,0 +1,79 @@
+{
+  "name": "ia-master-bureau",
+  "productName": "IA Master",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Application PC Windows d'IA Master",
+  "author": "Arcaos69",
+  "main": "src/main.js",
+  "scripts": {
+    "preparer": "node scripts/preparer.js",
+    "start": "npm run preparer && electron .",
+    "test": "node --test test/*.test.js",
+    "build": "npm run preparer && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.arcaos69.iamaster",
+    "productName": "IA Master",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "ressources",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "electronLanguages": [
+      "fr",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "IA Master"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "IA-Master-Installation.exe",
+      "installerLanguages": [
+        "fr_FR"
+      ],
+      "language": "1036",
+      "shortcutName": "IA Master",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": false
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/Arcaos69/IA-Master/releases/download/bureau/"
+      }
+    ]
+  }
+}
