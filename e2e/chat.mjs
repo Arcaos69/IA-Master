@@ -167,6 +167,7 @@ async function parcoursTelephone() {
   await verifier('projet-infos', texte('Réglages du Master'), () =>
     page.getByRole('button', { name: 'Déplier les infos du projet' }).click(),
   );
+  await visiter('historique', '/projets/historique', texte('Les chantiers terminés arrivent ici'));
   await visiter('chantier', `/projets/tache/${ids.chantier}`, texte('Prompt donné à Claude Code'));
   await visiter('chantier-outils', `/projets/tache/${ids.chantier}/outils`, texte('IA conseillée'));
   await visiter('discussions', '/atelier/discussions', texte('Nouvelle discussion'));

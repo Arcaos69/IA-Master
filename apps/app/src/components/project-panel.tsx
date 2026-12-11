@@ -1,6 +1,7 @@
 // Les infos utiles d'un projet, à côté de la conversation du Master : avancement, chantiers, réglages du Master
 // (fusion automatique, kit Claude Code), prochaines étapes, GitHub.
 import {
+  isArchived,
   isFinished,
   kitInstallPrompt,
   parseRepoFullName,
@@ -12,10 +13,11 @@ import {
   type TaskStatus,
 } from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 
 import { ChantierRow } from '@/components/chantier-parts';
+import { HistoryLink } from '@/components/history-link';
 import { NextSteps } from '@/components/next-steps';
 import { ProjectGithub } from '@/components/project-github';
 import { StartChatButton } from '@/components/start-chat-button';
@@ -55,7 +57,7 @@ export function ProjectPanel({
       ) : (
         <ProjectHeader project={project} tasks={tasks} onEdit={() => setEditing(true)} />
       )}
-      <ChantiersCard tasks={tasks} color={color} />
+      <ChantiersCard projectId={project.id} tasks={tasks} color={color} />
       <MasterSettings project={project} onChanged={onProjectChanged} />
       <NextSteps projectId={project.id} color={color} />
       <ProjectGithub projectId={project.id} repoUrl={project.repo_url} color={color} onRepoChanged={onProjectChanged} />
@@ -101,12 +103,19 @@ function ProjectHeader({ project, tasks, onEdit }: { project: Project; tasks: Ta
   );
 }
 
-/** Liste compacte : état de chaque chantier et lien de sa PR. Les chantiers terminés se replient. */
-function ChantiersCard({ tasks, color }: { tasks: Task[]; color: string }) {
+/** Liste compacte : état de chaque chantier et lien de sa PR. Les chantiers terminés se replient, les vieux sont dans l'Historique. */
+function ChantiersCard({ projectId, tasks, color }: { projectId: string; tasks: Task[]; color: string }) {
   const theme = useTheme();
   const [showAll, setShowAll] = useState(false);
-  const open = tasks.filter((t) => !isFinished(t.run_state));
-  const done = tasks.filter((t) => isFinished(t.run_state));
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(tick);
+  }, []);
+  const recent = tasks.filter((t) => !isArchived(t, now));
+  const archived = tasks.length - recent.length;
+  const open = recent.filter((t) => !isFinished(t.run_state));
+  const done = recent.filter((t) => isFinished(t.run_state));
   const shown = showAll ? done : done.slice(0, 3);
   return (
     <ThemedView type="backgroundElement" style={[styles.card, { borderColor: theme.border }]}>
@@ -114,13 +123,17 @@ function ChantiersCard({ tasks, color }: { tasks: Task[]; color: string }) {
         <View style={[styles.pin, { backgroundColor: color }]} />
         <ThemedText type="label">Chantiers</ThemedText>
         <ThemedText type="code" themeColor="textSecondary">
-          {tasks.length || ''}
+          {recent.length || ''}
         </ThemedText>
       </View>
       {tasks.length === 0 ? (
         <ThemedText type="small" themeColor="textSecondary">
           Aucun chantier pour l’instant. Dis au Master ce que tu veux : il découpe le travail et lance Claude Code tout
           seul.
+        </ThemedText>
+      ) : recent.length === 0 ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          Aucun chantier récent : les anciens sont rangés dans l’Historique.
         </ThemedText>
       ) : (
         <View>
@@ -143,6 +156,7 @@ function ChantiersCard({ tasks, color }: { tasks: Task[]; color: string }) {
           </ThemedText>
         </Pressable>
       )}
+      {archived > 0 && <HistoryLink count={archived} projectId={projectId} />}
     </ThemedView>
   );
 }

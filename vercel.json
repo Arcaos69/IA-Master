@@ -19,6 +19,10 @@
       "destination": "/projets/tache/[taskId]"
     },
     {
+      "source": "/projets/historique",
+      "destination": "/projets/historique"
+    },
+    {
       "source": "/projets/:id",
       "destination": "/projets/[id]"
     }
