@@ -6,7 +6,9 @@ const { join, resolve } = require('node:path');
 const { APP_URL } = require('./security');
 
 const TIMEOUT = 90_000;
-const SIGN_IN = `[...document.querySelectorAll('button,[role="button"]')].some((b) => b.textContent.trim() === 'Se connecter')`;
+// Le bouton est là ET l'écran d'ouverture (app/+html.tsx) s'est effacé : l'app a vraiment démarré.
+const SIGN_IN = `[...document.querySelectorAll('button,[role="button"]')].some((b) => b.textContent.trim() === 'Se connecter')
+  && document.getElementById('ia-ouverture')?.classList.contains('ia-fini') !== false`;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -62,7 +64,7 @@ function runEssai({ app, win }) {
     }
     await wc.executeJavaScript(`localStorage.setItem('essai-memoire', 'oui')`);
 
-    await pause(1500); // fin de l'écran d'ouverture
+    await pause(1000); // fin du fondu de l'écran d'ouverture
     writeFileSync(join(out, 'essai-connexion.png'), (await wc.capturePage()).toPNG());
     log('✓ Capture enregistrée');
 

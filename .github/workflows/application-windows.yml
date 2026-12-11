@@ -168,11 +168,12 @@ jobs:
           name: installateur-windows
       - name: Publier dans la release « bureau »
         run: |
-          # --latest=false : releases/latest/download/ia-master-moteur.exe doit continuer de désigner le moteur.
+          # releases/latest/download/ia-master-moteur.exe doit continuer de désigner le moteur : --latest=false, et
+          # --prerelease pour que GitHub ne la choisisse jamais, même si la release « latest » du moteur est supprimée.
           gh release view bureau > /dev/null 2>&1 || gh release create bureau --target "$GITHUB_SHA" \
             --title "Application IA Master (Windows)" \
             --notes "Télécharge IA-Master-Installation.exe. L'application se met ensuite à jour toute seule." \
-            --latest=false
+            --latest=false --prerelease
           # latest.yml en dernier : il annonce la nouvelle version, l'installateur doit déjà être là.
           gh release upload bureau IA-Master-Installation.exe --clobber
           gh release upload bureau latest.yml --clobber

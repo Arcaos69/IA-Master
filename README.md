@@ -105,8 +105,9 @@ cd supabase/functions/push && deno test --allow-env --allow-read .
 dans sa fenêtre. Pour la construire : `npm ci && npm run build:web` à la racine, puis, sur un PC Windows,
 `cd desktop && npm ci && npm run build` (installateur : `desktop/dist/IA-Master-Installation.exe`).
 Le workflow « Application Windows » l'essaie sur chaque PR et, sur `main`, le publie dans la release au tag fixe
-`bureau` (`latest.yml` en dernier, jamais marquée « latest » : ce lien-là reste celui du moteur). Les applications
-installées s'y mettent à jour toutes seules. L'installateur n'est pas signé : Windows affiche un avertissement.
+`bureau` (`latest.yml` en dernier). Cette release est une pré-version, jamais marquée « latest » : ce lien-là reste
+celui du moteur. Les applications installées ne lisent que le tag `bureau` et s'y mettent à jour toutes seules.
+L'installateur n'est pas signé : Windows affiche un avertissement.
 
 ## Installer l'app
 
