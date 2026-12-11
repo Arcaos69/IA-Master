@@ -1,7 +1,7 @@
 // POST /functions/v1/github { action, … } avec le jeton de l'utilisateur connecté (voir github.ts).
-//   { action: 'start' }                 → { user_code, verification_uri, interval, expires_in }
-//   { action: 'poll' }                  → { status: 'pending' | 'connected' | 'expired' | 'denied', … }
-//   { action: 'status' }                → { connected, login?, avatar_url?, scopes?, expired? }
+//   { action: 'start' }                 → { user_code, verification_uri, interval, expires_in, flow }
+//   { action: 'poll', flow? }           → { status: 'pending' | 'connected' | 'expired' | 'denied', … }
+//   { action: 'status' }                → { connected, login?, avatar_url?, scopes?, expired?, has_repo_scope?, has_workflow_scope? }
 //   { action: 'disconnect' }            → { connected: false }
 //   { action: 'repos' }                 → { repos }
 //   { action: 'activity', repo }        → { activity }

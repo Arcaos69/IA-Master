@@ -269,17 +269,19 @@ async function start(deps: GithubDeps, userId: string): Promise<GithubResponse> 
   const expiresIn = int(json.expires_in, 60, 1800, 900);
   const now = clock(deps);
 
-  // Une seule demande à la fois par utilisateur : la nouvelle remplace l'ancienne.
-  const removed = await deps.db.from('github_device_flows').delete().eq('owner_id', userId);
-  fail(removed.error);
-  const { error } = await deps.db.from('github_device_flows').insert({
-    owner_id: userId,
+  // Une seule demande à la fois par utilisateur : la nouvelle remplace l'ancienne. Remplacée sur place : un « poll »
+  // ne doit jamais tomber entre deux, car « aucune demande » avec une ancienne connexion veut dire « connecté ».
+  const row = {
     device_code: deviceCode,
     interval_s: interval,
     next_poll_at: new Date(now + interval * 1000).toISOString(),
     expires_at: new Date(now + expiresIn * 1000).toISOString(),
-  });
-  fail(error);
+  };
+  const replaced = await deps.db.from('github_device_flows').update(row).eq('owner_id', userId).select();
+  fail(replaced.error);
+  if (!replaced.data?.length) {
+    fail((await deps.db.from('github_device_flows').insert({ owner_id: userId, ...row })).error);
+  }
   const page = str(json.verification_uri, 200);
   return {
     status: 200,
@@ -289,6 +291,8 @@ async function start(deps: GithubDeps, userId: string): Promise<GithubResponse> 
       verification_uri: /^https:\/\/github\.com\//.test(page) ? page : GITHUB_DEVICE_PAGE,
       interval,
       expires_in: expiresIn,
+      // Repère de cette demande (pas un secret), à rendre à « poll » : une demande remplacée est ainsi reconnue.
+      flow: row.expires_at,
     },
   };
 }
@@ -310,25 +314,36 @@ async function profileOf(deps: GithubDeps, token: string): Promise<{ login: stri
   return { login: 'github', avatar_url: '' };
 }
 
-async function poll(deps: GithubDeps, userId: string): Promise<GithubResponse> {
+async function poll(deps: GithubDeps, userId: string, body: unknown): Promise<GithubResponse> {
   const { db } = deps;
   const now = clock(deps);
   const { data: flows, error } = await db.from('github_device_flows').select('*').eq('owner_id', userId).limit(1);
   fail(error);
   const flow = flows?.[0];
-  const dropFlow = async () => fail((await db.from('github_device_flows').delete().eq('owner_id', userId)).error);
 
   if (!flow) {
-    // Plus de demande : soit la connexion vient d'aboutir (autre onglet), soit elle a expiré.
+    // Plus de demande : seule une connexion aboutie (autre onglet) ou une déconnexion l'efface. Une demande expirée ou
+    // refusée reste en place (voir endFlow) pour ne pas passer pour une réussite quand une ancienne connexion existe.
     const connection = await readConnection(deps, userId);
     return connection
       ? pollBody('connected', { login: connection.login, avatar_url: connection.avatar_url })
       : pollBody('expired');
   }
-  if (Date.parse(flow.expires_at) <= now) {
-    await dropFlow();
-    return pollBody('expired');
-  }
+  // L'écran attend une demande remplacée depuis (autre appareil) : son code ne sert plus, la nouvelle n'est pas touchée.
+  const asked = (body as { flow?: unknown } | null)?.flow;
+  if (typeof asked === 'string' && Date.parse(asked) !== Date.parse(flow.expires_at)) return pollBody('expired');
+  if (Date.parse(flow.expires_at) <= now) return pollBody('expired');
+  // Termine CETTE demande sans réussite (jamais une plus récente) : périmée, mais gardée jusqu'au prochain « start ».
+  const endFlow = async () =>
+    fail(
+      (
+        await db
+          .from('github_device_flows')
+          .update({ expires_at: new Date(0).toISOString() })
+          .eq('owner_id', userId)
+          .eq('device_code', flow.device_code)
+      ).error,
+    );
   const wait = Date.parse(flow.next_poll_at) - now;
   if (wait > 0) return pollBody('pending', { interval: flow.interval_s });
 
@@ -363,7 +378,12 @@ async function poll(deps: GithubDeps, userId: string): Promise<GithubResponse> {
       p_expires_at: expiresIn > 0 ? new Date(now + expiresIn * 1000).toISOString() : null,
     });
     fail(saved.error);
-    await dropFlow();
+    const done = await db
+      .from('github_device_flows')
+      .delete()
+      .eq('owner_id', userId)
+      .eq('device_code', flow.device_code);
+    fail(done.error);
     forget(deps, userId);
     // Le jeton ne sort pas d'ici : seulement le nom et l'avatar.
     return pollBody('connected', profile);
@@ -381,19 +401,20 @@ async function poll(deps: GithubDeps, userId: string): Promise<GithubResponse> {
             .from('github_device_flows')
             .update({ interval_s: interval, next_poll_at: new Date(now + interval * 1000).toISOString() })
             .eq('owner_id', userId)
+            .eq('device_code', flow.device_code)
         ).error,
       );
       return pollBody('pending', { interval });
     }
     case 'expired_token':
     case 'incorrect_device_code':
-      await dropFlow();
+      await endFlow();
       return pollBody('expired');
     case 'access_denied':
-      await dropFlow();
+      await endFlow();
       return pollBody('denied');
     case 'device_flow_disabled':
-      await dropFlow();
+      await endFlow();
       throw new GhError(
         400,
         'device_flow_disabled',
@@ -427,6 +448,8 @@ async function status(deps: GithubDeps, userId: string): Promise<GithubResponse>
       scopes: connection.scopes,
       // Sans le droit « repo », les dépôts privés restent invisibles.
       has_repo_scope: connection.scopes.includes('repo'),
+      // Sans le droit « workflow », GitHub refuse la poussée d'un fichier de .github/workflows.
+      has_workflow_scope: connection.scopes.includes('workflow'),
     },
   };
 }
@@ -1093,7 +1116,7 @@ export async function handleGithub(deps: GithubDeps, request: GithubRequest): Pr
       case 'start':
         return await start(deps, userId);
       case 'poll':
-        return await poll(deps, userId);
+        return await poll(deps, userId, body);
       case 'status':
         return await status(deps, userId);
       case 'disconnect':
