@@ -175,6 +175,8 @@ export type ChatUsage = {
   turns?: number;
   /** Taille du contexte au dernier appel de la réponse. */
   context_tokens?: number;
+  /** Résumés automatiques de la conversation pendant la réponse. Absent s'il n'y en a eu aucun. */
+  compactions?: number;
 };
 
 export type ChatMessage = {

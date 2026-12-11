@@ -1,5 +1,5 @@
 // Branche une demande de réponse sur l'outil officiel du profil (Claude Code ou Antigravity) ou sur une API gratuite.
-import { type ApiTool, isApiTool } from '@ia-master/core';
+import { type ApiTool, CHAT_COMPACT_WINDOW, isApiTool, WORKER_COMPACT_WINDOW } from '@ia-master/core';
 
 import { readKey } from './api-keys.ts';
 import { claudeConfigDir, join } from './config.ts';
@@ -43,7 +43,7 @@ export function claudeEnv(profileId: string, effort?: string | null): Record<str
  * prompt système de Claude Code, chaque tour relit moins de jetons.
  */
 export function chatEnv(base: Record<string, string>): Record<string, string> {
-  return { ...base, CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' };
+  return { ...base, CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CHAT_COMPACT_WINDOW) };
 }
 
 /**
@@ -53,6 +53,7 @@ export function chatEnv(base: Record<string, string>): Record<string, string> {
 export function workerEnv(base: Record<string, string>, toolDirs: string[]): Record<string, string> {
   const env: Record<string, string> = {
     ...base,
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(WORKER_COMPACT_WINDOW),
     NPM_CONFIG_UPDATE_NOTIFIER: 'false',
     DENO_NO_UPDATE_CHECK: '1',
     GIT_AUTHOR_NAME: GIT_USER,

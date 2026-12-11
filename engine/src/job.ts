@@ -21,6 +21,9 @@ import {
   shortProfileLabel,
   switchNotice,
   switchThreshold,
+  trimHandledAutoMessage,
+  truncateMiddle,
+  WORKER_COLD_CONTEXT_MAX_TOKENS,
 } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
@@ -76,7 +79,7 @@ export type ToolRequest = {
   /** Niveau de réflexion (Claude Code : variable CLAUDE_CODE_EFFORT_LEVEL), ou null. */
   effort?: string | null;
   prompt: string;
-  /** Contexte du projet ; seulement au début d'une conversation de l'outil. */
+  /** Contexte du projet. Claude Code : à chaque lancement ; les autres outils : au début de la conversation seulement. */
   systemContext: string | null;
   resume: string | null;
   /** API sans session (Groq, OpenRouter) : les messages précédents, renvoyés à chaque fois. */
@@ -150,11 +153,60 @@ const MISSED_MESSAGE_MAX = 8_000;
 const MISSED_MAX = 40_000;
 
 /**
+ * Chantier reparti sans session : ces messages restent même quand l'historique dépasse MAX_TRANSCRIPT (chacun coupé à
+ * cette taille) : la mission, la dernière consigne et le dernier rapport de Claude Code (à la fin de sa réponse).
+ */
+const MISSION_MAX = 24_000;
+const PINNED_MAX = 14_000;
+
+/**
+ * Historique tel qu'il est renvoyé à l'IA : les rapports et événements automatiques suivis d'une réponse terminée ont déjà
+ * été traités, ils partent allégés. Les autres messages sont inchangés. Une réponse qui finit par l'avis « reprise
+ * programmée » (rien dit, ou coupée en route) ne compte pas : le rapport reste à relire avec son diff.
+ */
+function lighten(history: ChatMessage[]): ChatMessage[] {
+  const lastReply = history.findLastIndex(
+    (m) => m.role === 'assistant' && m.status === 'done' && !(m.notice && m.content.endsWith(m.notice)),
+  );
+  return history.map((m, i) =>
+    i < lastReply && (m.kind === 'report' || m.kind === 'event') ? { ...m, content: trimHandledAutoMessage(m.content) } : m
+  );
+}
+
+function transcriptBlock(m: ChatMessage, text = withAttachmentNames(m)): string {
+  return `${m.role === 'user' ? 'Antoine' : 'IA'} : ${text}\n\n`;
+}
+
+/** Historique d'un chantier : les messages indispensables d'abord, puis les plus récents s'il reste de la place. */
+function workerTranscript(earlier: ChatMessage[]): string {
+  const blocks: (string | undefined)[] = earlier.map(() => undefined);
+  const pin = (i: number, max: number) => {
+    if (i >= 0) blocks[i] = transcriptBlock(earlier[i], truncateMiddle(withAttachmentNames(earlier[i]), max));
+  };
+  const mission = earlier.findIndex((m) => m.role === 'user');
+  pin(mission, MISSION_MAX);
+  pin(earlier.findLastIndex((m, i) => m.role === 'user' && i !== mission), PINNED_MAX);
+  // Une réponse qui n'est que l'avis « reprise programmée » n'est pas un rapport.
+  pin(earlier.findLastIndex((m) => m.role === 'assistant' && m.content !== m.notice), PINNED_MAX);
+  let length = blocks.reduce((n, b) => n + (b?.length ?? 0), 0);
+  for (let i = earlier.length - 1; i >= 0; i--) {
+    if (blocks[i] !== undefined) continue;
+    const block = transcriptBlock(earlier[i]);
+    if (length + block.length > MAX_TRANSCRIPT) break;
+    length += block.length;
+    blocks[i] = block;
+  }
+  return blocks.filter(Boolean).join('');
+}
+
+/**
  * hasSession : la conversation de l'outil est reprise, seul le dernier message part. `since` (Master) : index dans
  * `history` de la dernière réponse faite dans CETTE session ; les messages venus après (rapports, réponses de l'autre
- * modèle) sont joints, car la session ne les a pas vus.
+ * modèle) sont joints, car la session ne les a pas vus. `worker` : session de travail d'un chantier (la mission, la
+ * dernière consigne et le dernier rapport ne sont jamais retirés de l'historique).
  */
-export function buildPrompt(history: ChatMessage[], hasSession: boolean, since?: number): string {
+export function buildPrompt(raw: ChatMessage[], hasSession: boolean, since?: number, worker = false): string {
+  const history = lighten(raw);
   const lastUser = [...history].reverse().find((m) => m.role === 'user');
   const message = lastUser?.content ?? '';
   if (hasSession && lastUser && since !== undefined) {
@@ -166,7 +218,7 @@ export function buildPrompt(history: ChatMessage[], hasSession: boolean, since?:
       const m = missed[i];
       const text = withAttachmentNames(m);
       const cut = text.length > MISSED_MESSAGE_MAX ? `${text.slice(0, MISSED_MESSAGE_MAX)} […] (coupé)` : text;
-      const block = `${m.role === 'user' ? 'Antoine' : 'IA'} : ${cut}\n\n`;
+      const block = transcriptBlock(m, cut);
       if (transcript.length + block.length > MISSED_MAX) break;
       transcript = block + transcript;
     }
@@ -179,11 +231,14 @@ export function buildPrompt(history: ChatMessage[], hasSession: boolean, since?:
     .filter((m) => m.content.trim() || (m.attachments ?? []).length);
   if (earlier.length === 0) return message;
   let transcript = '';
-  for (let i = earlier.length - 1; i >= 0; i--) {
-    const m = earlier[i];
-    const block = `${m.role === 'user' ? 'Antoine' : 'IA'} : ${withAttachmentNames(m)}\n\n`;
-    if (transcript.length + block.length > MAX_TRANSCRIPT) break;
-    transcript = block + transcript;
+  if (worker) {
+    transcript = workerTranscript(earlier);
+  } else {
+    for (let i = earlier.length - 1; i >= 0; i--) {
+      const block = transcriptBlock(earlier[i]);
+      if (transcript.length + block.length > MAX_TRANSCRIPT) break;
+      transcript = block + transcript;
+    }
   }
   return `Voici le début de notre discussion, pour contexte :\n\n${transcript}---\nNouveau message d’Antoine :\n${message}`;
 }
@@ -419,8 +474,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   /** Compte qui répond, avec sa conversation à reprendre (null : repartir de l'historique). */
   let current = profile;
   const key = sessionKey(chat, profile.id, job.model);
-  // Session du Master devenue trop grosse (ou trop grosse pour un cache refroidi) : on repart de l'historique.
-  let resumeId: string | null = masterSessionTooBig(chat, history, key, now()) ? null : (chat.sessions[key] ?? null);
+  // Session du Master ou d'un chantier devenue trop coûteuse à reprendre : on repart de l'historique.
+  let resumeId: string | null = sessionTooCostly(chat, history, key, now()) ? null : (chat.sessions[key] ?? null);
   /** Dernière réponse faite dans cette session : les messages venus après sont joints au prompt (Master). */
   const sinceIndex = chat.kind === 'master' ? lastReplyIndex(chat, history, key) : -1;
   // Note automatique identique à celle déjà envoyée dans cette session : on ne la renvoie pas.
@@ -479,6 +534,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     lastRejected = null;
     let sessionId = resume;
     let context: number | undefined;
+    let compactions = 0;
     const notes = noteUnchanged(resume) ? [NOTE_UNCHANGED] : [codeNote, stateNote];
     // Arrêt interne : il ne veut pas dire « Antoine a annulé » (signal), seulement « on change de compte ».
     const inner = new AbortController();
@@ -535,14 +591,22 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         prompt: [
           deps.promptPrefix,
           // API sans session : les messages précédents partent à part (history), seul le dernier ici.
-          buildPrompt(history, api || Boolean(resume), resume && who.id === profile.id && sinceIndex >= 0 ? sinceIndex : undefined),
+          buildPrompt(
+            history,
+            api || Boolean(resume),
+            resume && who.id === profile.id && sinceIndex >= 0 ? sinceIndex : undefined,
+            chat.kind === 'worker',
+          ),
           instruction,
           ...notes,
           o.extra,
         ]
           .filter(Boolean)
           .join('\n\n'),
-        systemContext: resume ? null : chat.system_context || null,
+        // Claude Code : toujours, même à la reprise. Il garde le prompt système du premier appel et ne relit celui-ci
+        // qu'après un résumé automatique : sans lui, le Master perdrait son rôle et un chantier ses règles.
+        // Antigravity : le contexte est recollé dans le message, donc seulement au début de la conversation.
+        systemContext: resume && who.tool !== 'claude' ? null : chat.system_context || null,
         resume,
         history: api ? apiHistory(history) : undefined,
         cwd,
@@ -557,6 +621,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             }
           } else if (e.kind === 'context') {
             context = e.tokens;
+          } else if (e.kind === 'compaction') {
+            compactions++;
           } else if (e.kind === 'break') {
             newBlock = content.length > 0;
             // L'IA passe au travail (outil, réflexion) : tout ce qu'elle a écrit s'affiche tout de suite.
@@ -584,6 +650,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             finalText = e.text;
             finalError = e.error;
             usage = e.usage && context ? { ...e.usage, context_tokens: context } : e.usage;
+            if (compactions) usage = { ...usage, compactions };
           }
         },
       });
@@ -737,28 +804,38 @@ export function lastReplyIndex(chat: Pick<ChatInfo, 'kind'>, history: readonly C
 }
 
 /**
- * Faut-il repartir sans session (Master seulement) ? Oui quand le contexte de la dernière réponse de cette session
- * dépasse MASTER_CONTEXT_MAX_TOKENS, ou MASTER_COLD_CONTEXT_MAX_TOKENS si le cache a expiré depuis (reprendre
- * réécrirait tout le contexte au prix fort). On repart alors avec le contexte du projet et la fin de la discussion.
+ * Faut-il repartir sans session, avec le contexte et la fin de la discussion ? Jamais pour une discussion libre.
+ * Master : quand le contexte de la dernière réponse de cette session dépasse MASTER_CONTEXT_MAX_TOKENS, ou
+ * MASTER_COLD_CONTEXT_MAX_TOKENS si le cache a expiré depuis (reprendre réécrirait tout le contexte au prix fort).
+ * Chantier : seulement cache expiré ET contexte au-delà de WORKER_COLD_CONTEXT_MAX_TOKENS (à chaud, le résumé
+ * automatique s'occupe de la taille).
  */
-export function masterSessionTooBig(
+export function sessionTooCostly(
   chat: Pick<ChatInfo, 'kind'>,
   history: readonly ChatMessage[],
   key?: string,
   nowMs = Date.now(),
 ): boolean {
-  if (chat.kind !== 'master') return false;
+  if (chat.kind !== 'master' && chat.kind !== 'worker') return false;
   const index = key === undefined
     ? history.findLastIndex((m) => m.role === 'assistant' && m.status === 'done' && m.usage)
     : lastReplyIndex(chat, history, key);
   const last = index >= 0 ? history[index] : undefined;
-  const usage = last?.usage;
-  if (!last || !usage) return false;
+  if (!last) return false;
+  const at = Date.parse(last.updated_at || last.created_at);
+  const cold = Number.isFinite(at) && nowMs - at > MASTER_CACHE_WARM_MS;
+  if (chat.kind === 'worker') {
+    // Une pause programmée n'enregistre pas de mesure : on prend la dernière connue de cette session.
+    const measured = history
+      .slice(0, index + 1)
+      .findLast((m) => m.usage?.context_tokens !== undefined && m.profile_id && sessionKey(chat, m.profile_id, m.model) === (key ?? m.profile_id));
+    return cold && (measured?.usage?.context_tokens ?? 0) > WORKER_COLD_CONTEXT_MAX_TOKENS;
+  }
+  const usage = last.usage;
+  if (!usage) return false;
   const context = usage.context_tokens;
   if (context === undefined) return (usage.input_tokens ?? 0) > MASTER_SESSION_MAX_TOKENS;
   if (context > MASTER_CONTEXT_MAX_TOKENS) return true;
-  const at = Date.parse(last.updated_at || last.created_at);
-  const cold = Number.isFinite(at) && nowMs - at > MASTER_CACHE_WARM_MS;
   return cold && context > MASTER_COLD_CONTEXT_MAX_TOKENS;
 }
 

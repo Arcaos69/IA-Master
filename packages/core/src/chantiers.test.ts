@@ -4,6 +4,9 @@ import { test } from 'node:test';
 import {
   buildChantierEvent,
   buildChantierReport,
+  HANDLED_AUTO_MAX,
+  HANDLED_DIFF_NOTE,
+  trimHandledAutoMessage,
   canTransition,
   chantierActions,
   autoMessageBody,
@@ -296,4 +299,27 @@ test('rapport et événement automatiques : l’app en lit le titre, la PR, les 
   assert.equal(other.title, null);
   assert.equal(other.text, '2 de tes actions n’ont pas été exécutées :');
   assert.equal(parseAutoMessage('texte libre').text, 'texte libre');
+});
+
+test('rapport déjà traité : diff retiré, en-tête, PR, problèmes et début du résumé gardés', () => {
+  const report = buildChantierReport({
+    title: 'T',
+    id: '3f9a1c2b-1111-4222-8333-444455556666',
+    attempt: 1,
+    summary: `DEBUT-RESUME ${'r'.repeat(5000)}`,
+    diffStat: ' a.ts | 2 +-',
+    diff: `+ligne-du-diff\n${'d'.repeat(8000)}`,
+    branch: 'ia-master/3f9a1c2b-t',
+    pr: { number: 7, url: 'https://github.com/a/b/pull/7' },
+    tests: null,
+    problems: ['poussée lente'],
+  });
+  const light = trimHandledAutoMessage(report);
+  assert.ok(light.length <= HANDLED_AUTO_MAX);
+  assert.ok(!light.includes('ligne-du-diff'));
+  for (const part of ['[Rapport automatique', 'PR : #7', 'Problème : poussée lente', 'DEBUT-RESUME', HANDLED_DIFF_NOTE]) {
+    assert.ok(light.includes(part), part);
+  }
+  const event = buildChantierEvent({ id: '3f9a1c2b-1111', title: 'T' }, 'la fusion est faite.');
+  assert.equal(trimHandledAutoMessage(event), event);
 });
