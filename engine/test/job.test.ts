@@ -6,7 +6,7 @@ import {
   buildPrompt,
   type ChatInfo,
   finalReply,
-  masterSessionTooBig,
+  sessionTooCostly,
   NOTE_UNCHANGED,
   normalizeNote,
   type JobStore,
@@ -93,7 +93,22 @@ Deno.test('première réponse : contexte du projet, message seul, session enregi
   assertEquals(updates.some((u) => u.content === 'Sal'), true, 'texte envoyé au fil de l’eau');
 });
 
-Deno.test('suite de conversation : reprise de la session, sans contexte ni historique', async () => {
+Deno.test('reprise Antigravity : le contexte n’est pas recollé dans le message', async () => {
+  const history = [
+    msg('1', 'user', 'Bonjour', 1),
+    msg('2', 'assistant', 'Salut', 2),
+    msg('3', 'user', 'Suite', 3),
+    msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'antigravity' }),
+  ];
+  const { job, store } = setup(history, { antigravity: 'conv-1' });
+  const calls: ToolRequest[] = [];
+  const runTool = fakeRunner([() => [{ kind: 'final', text: 'ok' }]], calls);
+  await processJob(job, { store, profiles: () => [gemini], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls[0].resume, 'conv-1');
+  assertEquals(calls[0].systemContext, null);
+});
+
+Deno.test('suite de conversation : reprise de la session, avec le contexte pour Claude, sans historique', async () => {
   const history = [
     msg('1', 'user', 'Bonjour', 1),
     msg('2', 'assistant', 'Salut', 2),
@@ -106,7 +121,7 @@ Deno.test('suite de conversation : reprise de la session, sans contexte ni histo
   await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x' }, new AbortController().signal);
   assertEquals(calls[0].resume, 's1');
   assertEquals(calls[0].prompt, 'Et ensuite ?');
-  assertEquals(calls[0].systemContext, null);
+  assertEquals(calls[0].systemContext, 'Projet : Site vitrine');
 });
 
 Deno.test('changement d’IA en cours de route : l’historique est transmis', () => {
@@ -598,9 +613,9 @@ Deno.test('Master : la session repart propre quand la dernière réponse a relu 
     msg('3', 'user', 'Et maintenant ?', 3),
     msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1', model: 'opus' }),
   ];
-  assertEquals(masterSessionTooBig({ kind: 'master' }, big(400_000)), true);
-  assertEquals(masterSessionTooBig({ kind: 'master' }, big(20_000)), false);
-  assertEquals(masterSessionTooBig({ kind: 'free' }, big(400_000)), false);
+  assertEquals(sessionTooCostly({ kind: 'master' }, big(400_000)), true);
+  assertEquals(sessionTooCostly({ kind: 'master' }, big(20_000)), false);
+  assertEquals(sessionTooCostly({ kind: 'free' }, big(400_000)), false);
 
   const { job, store } = setup(big(400_000), { 'claude-1': 's1' }, 'high', 'master');
   const calls: ToolRequest[] = [];
@@ -623,16 +638,16 @@ Deno.test('Master : session reprise selon la taille réelle du contexte et la fr
   const soon = T0 + 10 * 60 * 1000;
   const later = T0 + 3 * 60 * 60 * 1000;
   // Beaucoup de tours d'outils (500 k lus en tout) mais un contexte de 40 k : on garde la session.
-  assertEquals(masterSessionTooBig(chat, h({ input_tokens: 500_000, context_tokens: 40_000 }), key, soon), false);
+  assertEquals(sessionTooCostly(chat, h({ input_tokens: 500_000, context_tokens: 40_000 }), key, soon), false);
   // Contexte trop gros : on repart.
-  assertEquals(masterSessionTooBig(chat, h({ input_tokens: 500_000, context_tokens: 160_000 }), key, soon), true);
+  assertEquals(sessionTooCostly(chat, h({ input_tokens: 500_000, context_tokens: 160_000 }), key, soon), true);
   // Contexte moyen : gardé si le cache est encore chaud, abandonné s'il a expiré.
-  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 90_000 }), key, soon), false);
-  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 90_000 }), key, later), true);
+  assertEquals(sessionTooCostly(chat, h({ context_tokens: 90_000 }), key, soon), false);
+  assertEquals(sessionTooCostly(chat, h({ context_tokens: 90_000 }), key, later), true);
   // Petit contexte, cache froid : reprendre coûte peu.
-  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 30_000 }), key, later), false);
+  assertEquals(sessionTooCostly(chat, h({ context_tokens: 30_000 }), key, later), false);
   // La réponse d'un autre modèle ne compte pas pour cette session.
-  assertEquals(masterSessionTooBig(chat, h({ context_tokens: 160_000 }), 'claude-1:sonnet', soon), false);
+  assertEquals(sessionTooCostly(chat, h({ context_tokens: 160_000 }), 'claude-1:sonnet', soon), false);
 });
 
 Deno.test('Master : une session par modèle (Opus garde la clé du compte)', () => {
@@ -740,6 +755,105 @@ Deno.test('texte qui s’arrête pendant que l’IA travaille : la fin de la phr
   assertEquals(seenWhileWorking, 'Je vérifie que le code.');
   assertEquals(updates.at(-1)?.status, 'done');
   assertEquals(updates.at(-1)?.content, 'Je vérifie que le code.\n\nC’est fait.');
+});
+
+// --- Chantier repris à froid, anciens rapports allégés, résumés automatiques ----------------------------------------
+
+const workerHistory = (context: number, extra: ChatMessage[] = []) => [
+  msg('1', 'user', 'MISSION : ajoute l’écran. Critères de fin : tests verts.', 1),
+  masterReply('2', 2, { context_tokens: context }, 'sonnet'),
+  ...extra,
+  msg('9', 'user', 'CORRECTION : le test X échoue.', 9),
+  msg('10', 'assistant', '', 10, { status: 'running', profile_id: 'claude-1', model: 'sonnet' }),
+];
+
+Deno.test('chantier : reparti sans session seulement si le cache est froid et le contexte gros', () => {
+  const chat = { kind: 'worker' };
+  const soon = T0 + 10 * 60 * 1000;
+  const later = T0 + 3 * 60 * 60 * 1000;
+  const cases: [number, number, boolean][] = [[40_000, soon, false], [200_000, soon, false], [40_000, later, false], [90_000, later, true]];
+  for (const [context, when, expected] of cases) {
+    assertEquals(sessionTooCostly(chat, workerHistory(context), 'claude-1', when), expected, `${context} ${when}`);
+  }
+  assertEquals(sessionTooCostly({ kind: 'free' }, workerHistory(200_000), 'claude-1', later), false);
+  // Pause programmée (sans mesure) : la dernière mesure connue compte, la fraîcheur est celle de la pause.
+  const paused = workerHistory(90_000, [masterReply('3', 3, null, 'sonnet')]);
+  assertEquals(sessionTooCostly(chat, paused, 'claude-1', later), true);
+  assertEquals(sessionTooCostly(chat, paused, 'claude-1', soon), false);
+});
+
+Deno.test('chantier repris à froid ou à chaud : session, mission, dernier rapport et correction', async () => {
+  const run = async (context: number, when: number) => {
+    const { job, store } = setup(workerHistory(context), { 'claude-1': 's1' }, 'medium', 'worker');
+    const calls: ToolRequest[] = [];
+    const runTool = fakeRunner([() => [{ kind: 'final', text: 'ok' }]], calls);
+    await processJob(job, { store, profiles: () => [claude], runTool, workspace: () => '/tmp/x', now: () => when }, new AbortController().signal);
+    return calls[0];
+  };
+  const cold = await run(90_000, T0 + 3 * 60 * 60 * 1000);
+  assertEquals(cold.resume, null);
+  assertEquals(cold.systemContext, 'Projet : Site vitrine');
+  for (const part of ['MISSION', 'IA : Réponse', 'CORRECTION']) assertStringIncludes(cold.prompt, part);
+  const warm = await run(90_000, T0 + 10 * 60 * 1000);
+  assertEquals(warm.resume, 's1');
+  assertEquals(warm.prompt, 'CORRECTION : le test X échoue.');
+});
+
+Deno.test('buildPrompt chantier : mission, consigne et rapport gardés malgré la limite de l’historique', () => {
+  const history = [
+    msg('1', 'user', `MISSION ${'m'.repeat(20_000)} FIN-MISSION`, 1),
+    msg('2', 'assistant', 'x'.repeat(30_000), 2),
+    msg('3', 'user', 'CONSIGNE précédente', 3),
+    msg('4', 'assistant', `${'t'.repeat(70_000)} DERNIER-RAPPORT`, 4),
+    msg('5', 'assistant', 'Reprise programmée', 5, { notice: 'Reprise programmée' }),
+    msg('6', 'user', 'CORRECTION demandée', 6),
+  ];
+  const p = buildPrompt(history, false, undefined, true);
+  for (const part of ['MISSION', 'FIN-MISSION', 'CONSIGNE précédente', 'DERNIER-RAPPORT', 'CORRECTION demandée']) {
+    assertStringIncludes(p, part);
+  }
+  assertEquals(p.length < 65_000, true);
+  assertEquals(p.indexOf('MISSION') < p.indexOf('CONSIGNE') && p.indexOf('CONSIGNE') < p.indexOf('DERNIER-RAPPORT'), true);
+});
+
+Deno.test('buildPrompt : un rapport déjà traité part sans son diff, un rapport non traité reste entier', () => {
+  const report = '[Rapport automatique] Rapport A\nPR : #3\nDiff (tronqué si trop long) :\n````diff\n+LIGNE-DU-DIFF\n````';
+  const pending = report.replace('Rapport A', 'Rapport B');
+  const history = [
+    msg('1', 'user', report, 1, { kind: 'report' }),
+    msg('2', 'assistant', 'Verdict : OK', 2),
+    msg('3', 'user', pending, 3, { kind: 'report' }),
+    msg('4', 'user', 'Alors ?', 4),
+  ];
+  // Historique complet, puis messages manqués par une session reprise.
+  for (const p of [buildPrompt(history, false), buildPrompt([msg('0', 'assistant', 'Avant', 0), ...history], true, 0)]) {
+    assertStringIncludes(p, '(diff retiré : déjà relu)');
+    assertStringIncludes(p, pending);
+    assertEquals(p.split('LIGNE-DU-DIFF').length - 1, 1);
+  }
+  // Une réponse en échec ne compte pas comme un traitement ; les messages d'Antoine restent tels quels.
+  const failed = [history[0], msg('2', 'assistant', 'Aïe', 2, { status: 'error' }), history[3]];
+  assertStringIncludes(buildPrompt(failed, false), 'LIGNE-DU-DIFF');
+  // Ni une reprise programmée : le rapport n'a pas encore été relu.
+  const paused = [history[0], msg('2', 'assistant', 'Début\n\nReprise à 14 h', 2, { notice: 'Reprise à 14 h' }), history[3]];
+  assertStringIncludes(buildPrompt(paused, false), 'LIGNE-DU-DIFF');
+  assertStringIncludes(buildPrompt([msg('1', 'user', report, 1),history[1], history[3]], false), 'LIGNE-DU-DIFF');
+  assertEquals(history[0].content, report);
+});
+
+Deno.test('résumés automatiques : comptés dans usage, sans rien ajouter au texte', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model: 'sonnet' })];
+  const { job, updates, store } = setup(history);
+  const events: ToolEvent[] = [
+    { kind: 'delta', text: 'Sa' },
+    { kind: 'compaction' },
+    { kind: 'delta', text: 'lut' },
+    { kind: 'compaction' },
+    { kind: 'final', text: 'Salut', usage: { output_tokens: 2 } },
+  ];
+  await processJob(job, { store, profiles: () => [claude], runTool: fakeRunner([() => events], []), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(updates.at(-1)?.content, 'Salut');
+  assertEquals(updates.at(-1)?.usage, { output_tokens: 2, compactions: 2 });
 });
 
 Deno.test('pas d’envoi différé après la fin de la réponse', async () => {

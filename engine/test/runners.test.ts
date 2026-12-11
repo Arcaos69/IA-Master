@@ -187,6 +187,7 @@ Deno.test('session de travail d’un chantier : environnement propre, permission
     assertStringIncludes(env, 'PATH=/outils/node/bin:/outils/deno/bin:');
     assertStringIncludes(env, 'NPM_CONFIG_UPDATE_NOTIFIER=false');
     assertStringIncludes(env, 'DENO_NO_UPDATE_CHECK=1');
+    assertStringIncludes(env, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000\n');
     for (const role of ['AUTHOR', 'COMMITTER']) {
       assertStringIncludes(env, `GIT_${role}_NAME=IA Master`);
       assertStringIncludes(env, `GIT_${role}_EMAIL=ia-master@users.noreply.github.com`);
@@ -231,6 +232,7 @@ Deno.test('discussion : aucune identité git ajoutée à l’environnement', asy
     await run(claude, { cwd: `${dir}/espace` });
     const env = Deno.readTextFileSync(`${dir}/env-dump.txt`);
     for (const n of names) assertEquals(env.includes(`${n}=`), false, `${n} réservé aux chantiers`);
+    assertStringIncludes(env, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000\n');
   } finally {
     Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude.sh`);
     for (const [n, v] of before) if (v !== undefined) Deno.env.set(n, v);

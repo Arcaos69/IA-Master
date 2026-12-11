@@ -290,6 +290,21 @@ export function buildChantierReport(r: ChantierReportInput): string {
   return lines.join('\n');
 }
 
+/** Taille d'un rapport ou d'un événement déjà traité, quand il est renvoyé à l'IA avec l'historique. */
+export const HANDLED_AUTO_MAX = 3000;
+export const HANDLED_DIFF_NOTE = '(diff retiré : déjà relu)';
+
+/**
+ * Message automatique déjà traité, allégé avant d'être renvoyé à l'IA : le diff d'un rapport est retiré et le reste coupé
+ * (l'en-tête, la PR, les problèmes et le début du résumé restent). Rien ne change en base ni dans l'app.
+ */
+export function trimHandledAutoMessage(content: string): string {
+  // Le diff est toujours la dernière partie du rapport (voir buildChantierReport).
+  const at = content.lastIndexOf('\nDiff (tronqué si trop long) :\n````diff\n');
+  const body = at < 0 ? content : `${content.slice(0, at)}\n${HANDLED_DIFF_NOTE}`;
+  return truncateMiddle(body, HANDLED_AUTO_MAX);
+}
+
 /** Message automatique court pour le Master (échec, fusion refusée, fusion faite plus tard…). */
 export function buildChantierEvent(c: { id: string; title: string }, text: string): string {
   return `[Événement automatique d’IA Master, ce n’est pas un message d’Antoine]\nChantier « ${c.title} » [${shortId(c.id)}] : ${text}`;

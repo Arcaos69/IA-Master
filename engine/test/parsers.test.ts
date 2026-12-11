@@ -49,6 +49,13 @@ Deno.test('Claude : session, texte, résultat', () => {
   );
 });
 
+Deno.test('Claude : résumé automatique de la conversation (compact_boundary)', () => {
+  assertEquals(
+    parseClaudeLine('{"type":"system","subtype":"compact_boundary","session_id":"s1","compact_metadata":{"trigger":"auto","pre_tokens":120000}}'),
+    [{ kind: 'compaction' }],
+  );
+});
+
 Deno.test('Claude : erreurs expliquées', () => {
   const [, final] = parseClaudeLine('{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","session_id":"s"}');
   assertEquals(final.kind === 'final' && final.error?.startsWith('Ce compte Claude n’est plus connecté'), true);

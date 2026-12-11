@@ -12,6 +12,8 @@ export type ToolEvent =
    * (cache compris) : sert à savoir quand une session est devenue trop grosse.
    */
   | { kind: 'context'; tokens: number }
+  /** L'outil vient de résumer la conversation pour libérer de la place (compaction). Aucun texte à afficher. */
+  | { kind: 'compaction' }
   | { kind: 'limit'; window: string; status: LimitStatus | null; usedPct: number | null; resetsAt: string | null };
 
 /** État d'une limite d'abonnement vu par l'outil : sous le seuil, proche de la limite, atteinte. */
@@ -31,6 +33,8 @@ export type Usage = {
   turns?: number;
   /** Taille du contexte au dernier appel : ce que le prochain message relira au minimum. */
   context_tokens?: number;
+  /** Résumés automatiques de la conversation pendant la réponse. Absent s'il n'y en a eu aucun. */
+  compactions?: number;
 };
 
 export function num(v: unknown): number | undefined {

@@ -90,6 +90,8 @@ export function parseClaudeLine(line: string): ToolEvent[] {
   if (type === 'system' && o.subtype === 'init') {
     const id = str(o.session_id);
     if (id) events.push({ kind: 'session', id });
+  } else if (type === 'system' && o.subtype === 'compact_boundary' && !o.parent_tool_use_id) {
+    events.push({ kind: 'compaction' });
   } else if (type === 'stream_event' && !o.parent_tool_use_id) {
     const ev = o.event as Record<string, unknown> | undefined;
     const delta = ev?.delta as Record<string, unknown> | undefined;
