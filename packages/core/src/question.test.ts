@@ -2,7 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { ActionResult } from './master-blocks.ts';
-import { answerMessage, latestQuestion, parseQuestion, questionState } from './question.ts';
+import { answerMessage, latestQuestion, parseQuestion, questionState, titleWithCount } from './question.ts';
+
+/** Ce que le navigateur relit dans document.title : espaces regroupés, aucun au début ni à la fin. */
+const readBack = (title: string) => title.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
+
+test('titre de l’onglet : le nombre reste suivi d’une espace même quand la page n’a pas de titre', () => {
+  const marked = readBack(titleWithCount('', 1));
+  assert.equal(marked, '(1) IA Master');
+  assert.equal(titleWithCount(marked, 1), marked, 'stable : pas de boucle ni de double préfixe');
+  assert.equal(titleWithCount(marked, 2), '(2) IA Master');
+  assert.equal(titleWithCount(marked, 0), 'IA Master');
+  assert.equal(titleWithCount('Projets', 1), '(1) Projets');
+  assert.equal(titleWithCount('(1) Projets', 0), 'Projets');
+  assert.equal(titleWithCount('(1)', 1), '(1) IA Master');
+});
 
 test('question complète : la question, le pourquoi, les choix et le conseillé à part', () => {
   const parsed = parseQuestion(

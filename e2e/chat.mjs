@@ -226,41 +226,80 @@ async function parcoursQuestion() {
 
   const visible = (t, options) => page.getByText(t, options).filter({ visible: true }).first();
   const pastille = page.getByLabel('Projets, 1 question attend ta réponse');
-  await visible('Le Master attend ta réponse').waitFor({ timeout: 30_000 });
-  await pastille.waitFor();
-  await page.waitForFunction(() => document.title.startsWith('(1) '));
+  /** Une étape qui échoue dit ce qui manquait, ce que la page montrait, et garde une capture. */
+  const etape = async (attendu, action) => {
+    try {
+      await action();
+    } catch (e) {
+      const capture = `${out}question-echec.png`;
+      await page.screenshot({ path: capture }).catch(() => {});
+      const lu = await page
+        .evaluate(() => ({
+          titre: document.title,
+          adresse: location.pathname,
+          reperes: [...document.querySelectorAll('[role="group"][aria-label], [aria-label^="Projets,"]')]
+            .filter((el) => el.checkVisibility())
+            .map((el) => el.getAttribute('aria-label')),
+          saisie: [...document.querySelectorAll('textarea')].filter((el) => el.checkVisibility()).map((el) => el.value),
+          texte: document.body.innerText.slice(0, 1500),
+        }))
+        .catch((erreur) => `page illisible : ${erreur.message}`);
+      throw new Error(
+        `Question, condition non remplie : ${attendu}.\nLu : ${JSON.stringify(lu, null, 2)}\nCapture : ${capture}\n${e.message}`,
+      );
+    }
+  };
+
+  await etape('la carte « Le Master attend ta réponse » dans l’Atelier', () =>
+    visible('Le Master attend ta réponse').waitFor({ timeout: 30_000 }),
+  );
+  await etape('la pastille « 1 » sur l’onglet Projets', () => pastille.waitFor());
+  await etape('le titre de l’onglet commence par « (1) »', () => page.waitForFunction(() => document.title.startsWith('(1) ')));
   await page.waitForTimeout(800);
-  await verifierLargeur(page, 'atelier-question');
+  await etape('l’Atelier tient en 360 px', () => verifierLargeur(page, 'atelier-question'));
   await page.screenshot({ path: `${out}question-atelier.png` });
 
-  await pastille.click();
-  await visible('Attend ta réponse', { exact: true }).waitFor();
-  await verifierLargeur(page, 'projets-question');
+  await etape('la mention « Attend ta réponse » dans la liste des projets', async () => {
+    await pastille.click();
+    await visible('Attend ta réponse', { exact: true }).waitFor();
+  });
+  await etape('la liste des projets tient en 360 px', () => verifierLargeur(page, 'projets-question'));
 
-  // L'accueil resté ouvert en arrière-plan a aussi son titre « Atelier » : on touche l'onglet, seul visible.
-  await visible('Atelier', { exact: true }).click();
-  await page.getByRole('button', { name: 'Répondre', exact: true }).click();
   const panneau = page.getByRole('group', { name: 'Question du Master en attente' });
-  await panneau.waitFor({ timeout: 30_000 });
+  await etape('le bouton « Répondre » de l’Atelier ouvre le projet avec la question épinglée', async () => {
+    // L'accueil resté ouvert en arrière-plan a aussi son titre « Atelier » : on touche l'onglet, seul visible.
+    await visible('Atelier', { exact: true }).click();
+    await page.getByRole('button', { name: 'Répondre', exact: true }).click();
+    await panneau.waitFor({ timeout: 30_000 });
+  });
   const saisie = page.getByLabel('Ton message', { exact: true }).filter({ visible: true });
-  await saisie.fill('brouillon gardé');
+  await etape('un brouillon dans la zone de saisie', () => saisie.fill('brouillon gardé'));
   await page.waitForTimeout(800);
-  await verifierLargeur(page, 'projet-question');
+  await etape('la conversation avec la question tient en 360 px', () => verifierLargeur(page, 'projet-question'));
   await page.screenshot({ path: `${out}question-panneau.png` });
 
-  await page.getByRole('button', { name: `${conseille} (conseillé)`, exact: true }).click({ timeout: 30_000 });
-  await visible(`Réponse à ta question « ${question} » : ${conseille}`, { exact: true }).waitFor({ timeout: 15_000 });
-  await panneau.waitFor({ state: 'hidden' });
-  await pastille.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => !document.title.startsWith('('));
-  await visible('Répondu', { exact: true }).waitFor();
-  await valeurAttendue(saisie, 'brouillon gardé');
+  await etape('le bouton du choix conseillé est actif', () =>
+    page.getByRole('button', { name: `${conseille} (conseillé)`, exact: true }).click({ timeout: 30_000 }),
+  );
+  await etape('la réponse apparaît dans la conversation', () =>
+    visible(`Réponse à ta question « ${question} » : ${conseille}`, { exact: true }).waitFor({ timeout: 15_000 }),
+  );
+  await etape('le panneau épinglé disparaît', () => panneau.waitFor({ state: 'hidden' }));
+  await etape('la pastille de l’onglet disparaît', () => pastille.waitFor({ state: 'hidden' }));
+  await etape('le titre de l’onglet perd son « (1) »', () => page.waitForFunction(() => !document.title.startsWith('(')));
+  await etape('la carte de l’historique dit « Répondu »', () => visible('Répondu', { exact: true }).waitFor());
+  await etape('le brouillon est gardé', () => valeurAttendue(saisie, 'brouillon gardé'));
   await page.screenshot({ path: `${out}question-repondue.png` });
 
-  await page.goto(BASE_URL);
-  await visible('Toutes les discussions').waitFor({ timeout: 30_000 });
-  await page.waitForTimeout(1500);
-  if (await page.getByText('Le Master attend ta réponse').count()) throw new Error('La carte de la question reste dans l’Atelier');
+  await etape('après rechargement, plus de carte dans l’Atelier', async () => {
+    // On attend la relecture des questions : sinon la carte serait absente simplement parce que rien n'est arrivé.
+    const relecture = page.waitForResponse((r) => r.url().includes('/rest/v1/open_questions') && r.ok());
+    await page.goto(BASE_URL);
+    await relecture;
+    await visible('Toutes les discussions').waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    if (await page.getByText('Le Master attend ta réponse').count()) throw new Error('La carte de la question est encore là');
+  });
   await contexte.close();
 }
 

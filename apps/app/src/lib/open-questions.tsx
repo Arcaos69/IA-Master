@@ -1,7 +1,7 @@
 // Les questions du Master qui attendent Antoine, chargées UNE fois pour toute l'app (vue open_questions) : Atelier,
 // onglets, liste des projets et conversation lisent la même liste. Marque aussi l'onglet du navigateur et l'icône de
 // l'app installée.
-import type { OpenQuestion } from '@ia-master/core';
+import { type OpenQuestion, titleWithCount } from '@ia-master/core';
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 
@@ -68,20 +68,20 @@ export function OpenQuestionsProvider({ children }: { children: ReactNode }) {
   return <OpenQuestions.Provider value={value}>{children}</OpenQuestions.Provider>;
 }
 
-/** « (1) » devant le titre de l'onglet, reposé à chaque fois que la navigation change le titre de la page. */
+/** « (1) » devant le titre de l'onglet, reposé à chaque fois que la page change son titre. */
 function useTitlePrefix(count: number) {
   useEffect(() => {
     if (Platform.OS !== 'web' || count === 0) return;
-    const prefix = `(${count}) `;
     const apply = () => {
-      if (!document.title.startsWith(prefix)) document.title = prefix + document.title;
+      const wanted = titleWithCount(document.title, count);
+      if (document.title !== wanted) document.title = wanted;
     };
     apply();
     const observer = new MutationObserver(apply);
     observer.observe(document.head, { subtree: true, childList: true, characterData: true });
     return () => {
       observer.disconnect();
-      if (document.title.startsWith(prefix.trim())) document.title = document.title.slice(prefix.length);
+      document.title = titleWithCount(document.title, 0);
     };
   }, [count]);
 }

@@ -70,6 +70,15 @@ export function latestQuestion(actions: ActionResult[] | null | undefined): stri
   return null;
 }
 
+/**
+ * Titre de l'onglet du navigateur : « (2) IA Master » tant que des questions attendent. Les pages de l'app n'ont pas de
+ * titre : sans nom à la suite, le navigateur retirerait l'espace de « (2) ». Sans effet si on l'applique deux fois.
+ */
+export function titleWithCount(title: string, count: number): string {
+  const base = title.replace(/^\(\d+\)(\s+|$)/, '').trim() || 'IA Master';
+  return count > 0 ? `(${count}) ${base}` : base;
+}
+
 export type QuestionState = 'open' | 'answered' | 'replaced';
 
 export const QUESTION_STATE_LABELS: Record<QuestionState, string> = {
