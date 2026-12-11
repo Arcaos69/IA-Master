@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { BrandIcon } from '@/components/brand-icon';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
@@ -43,6 +44,7 @@ export function SignInScreen() {
       {/* Défilable : clavier ouvert, le bouton de connexion reste accessible. */}
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <SafeAreaView style={styles.card}>
+        <BrandIcon size={64} />
         <ThemedText type="subtitle">IA Master</ThemedText>
         <ThemedText themeColor="textSecondary">
           {isSignIn ? 'Connecte-toi pour retrouver tes projets.' : 'Crée ton compte IA Master.'}

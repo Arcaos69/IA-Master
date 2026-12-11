@@ -5,7 +5,7 @@ import { extname, join } from 'node:path';
 
 const root = new URL('../apps/app/dist/', import.meta.url).pathname;
 const { rewrites } = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml','.ico': 'image/x-icon', '.ttf': 'font/ttf' };
 
 function resolve(pathname) {
   for (const r of rewrites) {
