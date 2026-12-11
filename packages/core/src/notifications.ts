@@ -2,8 +2,9 @@
 // Logique pure (aucun accès réseau ni base) : la fonction Edge « push » l'utilise pour décider,
 // l'app pour afficher les réglages. Les tests sont dans notifications.test.ts.
 import { chatPath, ENGINE_ONLINE_MS, shortProfileLabel } from './chat.ts';
-import type { Chat, Engine, QuotaReading } from './database.ts';
+import type { Chat, Engine, OpenQuestion, QuotaReading } from './database.ts';
 import { FREE_AI_CATALOG } from './free-ai.ts';
+import { parseQuestion } from './question.ts';
 import { formatDuration, viewQuota } from './quotas.ts';
 
 // ---------------------------------------------------------------------------
@@ -54,6 +55,8 @@ export type PushMessage = {
   url: string;
   /** Une notification de même étiquette remplace la précédente au lieu de s'empiler. */
   tag: string;
+  /** Antoine est attendu : la notification reste affichée, vibre, et l'icône de l'app est marquée. */
+  urgent?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -113,14 +116,18 @@ export function reviewMessage(
   };
 }
 
-/** Le Master pose une question à Antoine (bloc « question »). */
-export function questionMessage(question: string, projectName: string | null, projectId: string): PushMessage {
+/** Le Master pose une question à Antoine (bloc « question ») : la question, puis ses choix sur une ligne. */
+export function questionMessage(text: string, projectName: string | null, projectId: string): PushMessage {
+  const { question, choices } = parseQuestion(text);
+  const body = plainSnippet(question) || 'Il attend ta réponse.';
+  const line = choices.length ? truncate(`Choix : ${choices.map((c) => c.label).join(' · ')}`, 90) : '';
   return {
     type: 'review',
-    title: projectName ? `Le Master a besoin de toi : ${truncate(projectName, 60)}` : 'Le Master a besoin de toi',
-    body: plainSnippet(question) || 'Il attend ta réponse.',
+    title: projectName ? `Réponds au Master : ${truncate(projectName, 60)}` : 'Réponds au Master',
+    body: line ? `${body}\n${line}` : body,
     url: `/projets/${projectId}`,
     tag: `question-${projectId}`,
+    urgent: true,
   };
 }
 
@@ -231,7 +238,7 @@ export const ENGINE_DOWN_MS = 5 * 60_000;
  * vérifications se chevauchent. La notification n'est envoyée que par celui qui a pris la main.
  */
 export type StateChange = {
-  /** « engine:<id> », « profile:<id moteur>:<id compte> » ou « limit:<id compte>:<fenêtre> ». */
+  /** « engine:<id> », « profile:<id moteur>:<id compte> », « limit:<id compte>:<fenêtre> » ou « question:<id message> ». */
   key: string;
   /** État attendu en base (null : rien n'est encore mémorisé). */
   from: string | null;
@@ -384,6 +391,61 @@ export function planAlerts({ engines, readings, states, now = Date.now() }: Aler
   for (const [key, state] of Object.entries(states)) {
     const ours = key.startsWith('engine:') || key.startsWith('profile:') || key.startsWith('limit:');
     if (ours && !valid.has(key)) changes.push({ key, from: state, to: null, message: null });
+  }
+  return changes;
+}
+
+// ---------------------------------------------------------------------------
+// Rappels d'une question du Master restée sans réponse
+// ---------------------------------------------------------------------------
+
+/** Premier puis dernier rappel, après la question. Ensuite, plus rien. */
+export const REMINDER_DELAYS_MS = [30 * 60_000, 3 * 3600_000] as const;
+/** Au-delà, une question n'est plus rappelée (pas de rafale pour de vieilles questions à la mise en ligne). */
+export const REMINDER_MAX_AGE_MS = 24 * 3600_000;
+
+/** Entre 22 h et 8 h, heure de Paris : aucun rappel. */
+export function isParisNight(now: number): boolean {
+  const hour = Number(
+    new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Paris' }).format(now),
+  );
+  return hour >= 22 || hour < 8;
+}
+
+export type ReminderInput = {
+  /** Les questions qui attendent (vue open_questions). */
+  questions: Pick<OpenQuestion, 'message_id' | 'project_id' | 'project_name' | 'question' | 'asked_at'>[];
+  /** Mémoire actuelle : clé → état (le nombre de rappels déjà comptés). */
+  states: Record<string, string>;
+  now?: number;
+};
+
+/**
+ * Rappels à envoyer maintenant, et mémoire à oublier (question qui n'attend plus). Si les deux rappels sont en retard
+ * (nuit, serveur coupé), un seul part et il compte pour les deux.
+ */
+export function planReminders({ questions, states, now = Date.now() }: ReminderInput): StateChange[] {
+  const changes: StateChange[] = [];
+  const waiting = new Set<string>();
+  const night = isParisNight(now);
+
+  for (const q of questions) {
+    const key = `question:${q.message_id}`;
+    waiting.add(key);
+    const age = now - Date.parse(q.asked_at);
+    if (night || !(age <= REMINDER_MAX_AGE_MS)) continue;
+    const due = REMINDER_DELAYS_MS.filter((delay) => age >= delay).length;
+    if (due <= Number(states[key] ?? 0)) continue;
+    changes.push({
+      key,
+      from: states[key] ?? null,
+      to: String(due),
+      message: questionMessage(q.question, q.project_name, q.project_id),
+    });
+  }
+
+  for (const [key, state] of Object.entries(states)) {
+    if (key.startsWith('question:') && !waiting.has(key)) changes.push({ key, from: state, to: null, message: null });
   }
   return changes;
 }

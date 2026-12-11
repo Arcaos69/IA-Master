@@ -22,6 +22,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import { OpenQuestionsProvider } from '@/lib/open-questions';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
 /** En-têtes et fonds de navigation aux couleurs de l'atelier. */
@@ -63,8 +64,11 @@ export default function RootLayout() {
         <ThemeProvider value={navigationTheme(colorScheme === 'dark')}>
           <AuthProvider>
             <AuthGate onSessionKnown={setSessionKnown}>
-              {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
-              <Stack screenOptions={{ headerShown: false }} />
+              {/* Questions du Master en attente : lues une fois pour toutes les pages. */}
+              <OpenQuestionsProvider>
+                {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
+                <Stack screenOptions={{ headerShown: false }} />
+              </OpenQuestionsProvider>
             </AuthGate>
           </AuthProvider>
         </ThemeProvider>

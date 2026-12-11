@@ -6,8 +6,10 @@ import {
   accountName,
   applicationServerKeyBytes,
   ENGINE_DOWN_MS,
+  isParisNight,
   limitMessage,
   planAlerts,
+  planReminders,
   plainSnippet,
   pushSupport,
   replyMessage,
@@ -140,8 +142,9 @@ test('chantier qui attend Antoine : le motif remplace le texte d’une ancienne 
 test('question du Master, rapport reçu, PR fusionnée et chantier en échec', () => {
   const q = questionMessage('Un seul écran ou deux ?\n```x```', 'Recettes', 'p1');
   assert.deepEqual([q.type, q.url, q.tag], ['review', '/projets/p1', 'question-p1']);
-  assert.equal(q.title, 'Le Master a besoin de toi : Recettes');
+  assert.equal(q.title, 'Réponds au Master : Recettes');
   assert.doesNotMatch(q.body, /```/);
+  assert.equal(q.urgent, true);
 
   const r = reportMessage({ id: 't1', title: 'Connexion' }, 'Recettes');
   assert.deepEqual([r.type, r.title, r.url, r.tag], ['report', 'Rapport reçu : Connexion', '/projets/tache/t1', 'report-t1']);
@@ -155,6 +158,61 @@ test('question du Master, rapport reçu, PR fusionnée et chantier en échec', (
   assert.deepEqual([failed.type, failed.title], ['failed', 'Chantier en échec : Connexion']);
   assert.match(failed.body, /45 minutes/);
   assert.equal(failedMessage({ id: 't1', title: 'A' }, '').body, 'Le travail de Claude Code a planté.');
+});
+
+test('notification d’une question : la question, puis ses choix sur une ligne courte', () => {
+  const m = questionMessage('On publie ?\nPourquoi : la fusion attend.\n- Oui (conseillé)\n- Non', 'Recettes', 'p1');
+  assert.equal(m.body, 'On publie ?\nChoix : Oui · Non');
+  const long = questionMessage(`On publie ?\n- ${'a'.repeat(200)}\n- ${'b'.repeat(200)}`, null, 'p1');
+  assert.equal(long.title, 'Réponds au Master');
+  assert.equal(long.body.split('\n').length, 2);
+  assert.ok(long.body.split('\n')[1].length <= 90);
+  assert.equal(questionMessage('', null, 'p1').body, 'Il attend ta réponse.');
+});
+
+/** 9 décembre 2026, heure de Paris (UTC+1 en hiver). */
+const paris = (time: string) => Date.parse(`2026-12-09T${time}:00+01:00`);
+const asked = (time: string) => ({
+  message_id: 'm1',
+  project_id: 'p1',
+  project_name: 'Recettes',
+  question: 'On publie ?',
+  asked_at: new Date(paris(time)).toISOString(),
+});
+const remind = (askedAt: string, time: string, states: Record<string, string> = {}) =>
+  planReminders({ questions: [asked(askedAt)], states, now: paris(time) });
+
+test('rappels : 30 minutes puis 3 heures, puis plus rien', () => {
+  assert.deepEqual(remind('10:00', '10:29'), []);
+  const first = remind('10:00', '10:30');
+  assert.deepEqual([first[0].key, first[0].from, first[0].to], ['question:m1', null, '1']);
+  assert.equal(first[0].message?.tag, 'question-p1');
+  assert.deepEqual(remind('10:00', '12:59', { 'question:m1': '1' }), []);
+  const second = remind('10:00', '13:00', { 'question:m1': '1' });
+  assert.deepEqual([second[0].from, second[0].to], ['1', '2']);
+  assert.deepEqual(remind('10:00', '18:00', { 'question:m1': '2' }), []);
+});
+
+test('rappels : rien la nuit ; au matin, un seul même si les deux sont en retard', () => {
+  assert.ok(isParisNight(paris('22:00')) && isParisNight(paris('07:59')));
+  assert.ok(!isParisNight(paris('21:59')) && !isParisNight(paris('08:00')));
+  // Heure d'été : 6 h UTC = 8 h à Paris.
+  assert.ok(!isParisNight(Date.parse('2026-07-01T06:00:00Z')) && isParisNight(Date.parse('2026-07-01T20:00:00Z')));
+  assert.deepEqual(remind('21:45', '22:15'), []);
+  const morning = remind('01:00', '08:00');
+  assert.equal(morning.length, 1);
+  assert.equal(morning[0].to, '2');
+});
+
+test('rappels : vieilles questions ignorées, mémoire oubliée quand la question n’attend plus', () => {
+  const old = { ...asked('10:00'), asked_at: new Date(paris('10:00') - 25 * 3600_000).toISOString() };
+  assert.deepEqual(planReminders({ questions: [old], states: {}, now: paris('10:00') }), []);
+  assert.deepEqual(planReminders({ questions: [old], states: { 'question:m1': '1' }, now: paris('10:00') }), [], 'attend encore : on garde');
+  assert.deepEqual(planReminders({ questions: [], states: { 'question:m1': '1', 'engine:e1': 'up' }, now: paris('23:00') }), [
+    { key: 'question:m1', from: '1', to: null, message: null },
+  ]);
+  // Les autres alertes ne touchent pas à la mémoire des rappels.
+  assert.deepEqual(planAlerts({ engines: [], readings: [], states: { 'question:m1': '1' }, now }), []);
 });
 
 test('notification de test : jamais filtrée par les interrupteurs', () => {

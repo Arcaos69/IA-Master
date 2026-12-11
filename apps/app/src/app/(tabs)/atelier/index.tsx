@@ -7,6 +7,7 @@ import Animated, { FadeInDown } from 'react-native-reanimated';
 import { ChantierList, QuotaStrip, WeekStrip } from '@/components/atelier-widgets';
 import { CI_LOOK, CiPill } from '@/components/ci-pill';
 import { EngineStatusCard } from '@/components/engine-status';
+import { QuestionAlert } from '@/components/question-parts';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -21,6 +22,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { chatHref, createChat, listChats } from '@/lib/chat';
 import { listActiveChantiers, listActivityStamps, listProjects, listReviewTasks } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
+import { useOpenQuestions } from '@/lib/open-questions';
 
 /** Accueil : reprendre là où tu t'étais arrêté, voir tes projets en cours. */
 export default function AtelierScreen() {
@@ -34,6 +36,7 @@ export default function AtelierScreen() {
   const { targets } = useEngines();
   const quotas = useQuotas();
   const projectsCi = useProjectsCi(projects.data);
+  const { questions, refresh: refreshQuestions } = useOpenQuestions();
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +47,7 @@ export default function AtelierScreen() {
       review.reload();
       active.reload();
       activity.reload();
+      refreshQuestions();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []),
   );
@@ -87,6 +91,10 @@ export default function AtelierScreen() {
         </ThemedText>
         <ThemedText type="title">Atelier</ThemedText>
       </View>
+
+      {questions.map((q) => (
+        <QuestionAlert key={q.message_id} question={q} />
+      ))}
 
       {last && (
         <Animated.View entering={FadeInDown.duration(350)}>

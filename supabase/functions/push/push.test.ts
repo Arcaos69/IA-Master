@@ -12,7 +12,7 @@ const OTHER = '00000000-0000-4000-8000-0000000000a2';
 const NOW = Date.parse('2026-12-09T10:00:00Z');
 const at = (min: number) => new Date(NOW + min * 60_000).toISOString();
 
-type Sent = { endpoint: string; keys: unknown; contact: string; message: Record<string, string> };
+type Sent = { endpoint: string; keys: unknown; contact: string; message: Record<string, string | boolean> };
 
 function setup(extra: Record<string, Row[]> = {}, behaviour: (endpoint: string) => SendResult = () => 'sent') {
   const tables: Record<string, Row[]> = {
@@ -30,6 +30,8 @@ function setup(extra: Record<string, Row[]> = {}, behaviour: (endpoint: string) 
     tasks: [],
     engines: [],
     quota_readings: [],
+    // La vue open_questions de la base (testée en SQL) : les tests écrivent directement ses lignes.
+    open_questions: [],
     ...extra,
   };
   const sent: Sent[] = [];
@@ -329,10 +331,11 @@ Deno.test('question du Master : notification avec la question, vers la page du p
   assertEquals(r.body.sent, 2);
   assertEquals(t.sent[0].message, {
     type: 'review',
-    title: 'Le Master a besoin de toi : Site vitrine',
+    title: 'Réponds au Master : Site vitrine',
     body: 'Un écran de connexion ou deux ?',
     url: '/projets/p1',
     tag: 'question-p1',
+    urgent: true,
   });
   assertEquals((await t.call(t.internal({ type: 'question', id: 'q2' }))).body, { skipped: 'question' });
   assertEquals((await t.call(t.internal({ type: 'question', id: 'q3' }))).body, { skipped: 'message' });
@@ -558,4 +561,106 @@ Deno.test('test avec un abonnement expiré : retiré, l’app est prévenue qu�
   const r = await t.call(t.user({ action: 'test', endpoint: 'https://push.example/phone' }));
   assertEquals(r.body, { sent: 0, failed: 0, removed: 1, total: 1 });
   assertEquals(t.tables.push_subscriptions.some((s) => s.id === 's1'), false);
+});
+
+// --- Questions du Master : pas de doublon, puis rappels ---------------------------------------------------------------
+
+const BLOCK = 'Il me faut une décision.\n\n```question\n{"texte": "On publie ?\\n- Oui (conseillé)\\n- Non"}\n```';
+
+const askedByAntoine = (content: string, prefs: Row[] = []) =>
+  setup(masterSeed({
+    notification_prefs: prefs,
+    chat_messages: [
+      { id: 'u1', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'text', content: 'Où en est-on ?' },
+      { id: 'a1', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content, actions: [] },
+    ],
+  }));
+
+Deno.test('réponse avec une question : pas de notification « réponse » en plus', async () => {
+  const t = askedByAntoine(BLOCK);
+  assertEquals((await t.call(t.internal({ type: 'reply', id: 'a1' }))).body, { skipped: 'question' });
+  assertEquals(t.sent.length, 0);
+
+  // Bloc invalide (aucune question ne partira) : la notification de réponse reste.
+  const broken = askedByAntoine('```question\n{"texte": ""}\n```');
+  assertEquals((await broken.call(broken.internal({ type: 'reply', id: 'a1' }))).body.sent, 2);
+
+  // « À toi de jouer » coupé : la question ne partira pas, on garde la réponse.
+  const muted = askedByAntoine(BLOCK, [{ owner_id: OWNER, type: 'review', enabled: false }]);
+  assertEquals((await muted.call(muted.internal({ type: 'reply', id: 'a1' }))).body.sent, 2);
+  assertEquals(muted.sent[0].message.type, 'reply');
+});
+
+const openQuestion = (askedMin: number) => ({
+  message_id: 'q1',
+  chat_id: 'cm',
+  owner_id: OWNER,
+  project_id: 'p1',
+  project_name: 'Site vitrine',
+  project_color: 'ocre',
+  question: 'On publie ?\n- Oui (conseillé)\n- Non',
+  asked_at: at(askedMin),
+});
+
+/** NOW = 11 h à Paris. `tick(min, n)` : n vérifications en même temps, min minutes après NOW. */
+function reminders(extra: Record<string, Row[]> = {}) {
+  const t = setup({ open_questions: [openQuestion(0)], ...extra });
+  const tick = async (min: number, n = 1) => {
+    t.clock(min);
+    await Promise.all(Array.from({ length: n }, () => t.call(t.internal({ type: 'tick', owner_id: OWNER }))));
+  };
+  return { ...t, tick };
+}
+
+Deno.test('rappels : 30 minutes puis 3 heures, sans doublon même si deux vérifications se chevauchent', async () => {
+  const t = reminders();
+  await t.tick(29);
+  assertEquals(titles(t), []);
+  await t.tick(30, 2);
+  assertEquals(titles(t), ['Réponds au Master : Site vitrine']);
+  assertEquals(t.sent[0].message.tag, 'question-p1');
+  assertEquals(t.sent[0].message.body, 'On publie ?\nChoix : Oui · Non');
+  await t.tick(31, 2);
+  assertEquals(titles(t).length, 1);
+  await t.tick(180, 3);
+  assertEquals(titles(t).length, 2);
+  await t.tick(600);
+  await t.tick(1400);
+  assertEquals(titles(t).length, 2, 'puis plus rien');
+});
+
+Deno.test('rappels : question répondue, plus de rappel et mémoire nettoyée', async () => {
+  const t = reminders();
+  await t.tick(30);
+  assertEquals(t.tables.notification_state, [{ owner_id: OWNER, key: 'question:q1', state: '1' }]);
+  t.tables.open_questions.length = 0;
+  await t.tick(180);
+  assertEquals(titles(t).length, 1);
+  assertEquals(t.tables.notification_state, []);
+});
+
+Deno.test('rappels : rien la nuit, un seul après 8 h', async () => {
+  // Question à 21 h 45 à Paris (NOW + 645 min).
+  const t = reminders({ open_questions: [openQuestion(645)] });
+  for (const min of [675, 825, 1000, 1259]) await t.tick(min);
+  assertEquals(titles(t), []);
+  await t.tick(1260); // 8 h le lendemain
+  await t.tick(1261);
+  assertEquals(titles(t).length, 1);
+});
+
+Deno.test('rappels : réglage « À toi de jouer » coupé, rien d’envoyé et pas de rattrapage', async () => {
+  const t = reminders({ notification_prefs: [{ owner_id: OWNER, type: 'review', enabled: false }] });
+  await t.tick(30);
+  await t.tick(180);
+  assertEquals(t.sent.length, 0);
+  t.tables.notification_prefs[0].enabled = true;
+  await t.tick(181);
+  assertEquals(t.sent.length, 0);
+});
+
+Deno.test('rappels : question de plus de 24 h (mise en ligne) ou d’un autre utilisateur, jamais rappelée', async () => {
+  const t = reminders({ open_questions: [openQuestion(-25 * 60), { ...openQuestion(-60), message_id: 'q2', owner_id: OTHER }] });
+  await t.tick(0);
+  assertEquals(t.sent.length, 0);
 });

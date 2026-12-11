@@ -8,14 +8,18 @@
 import {
   type Database,
   failedMessage,
+  latestQuestion,
   mergedMessage,
+  parseMasterBlocks,
   planAlerts,
+  planReminders,
   type PushMessage,
   questionMessage,
   replyMessage,
   reportMessage,
   resolvePrefs,
   reviewMessage,
+  type StateChange,
   testMessage,
 } from '@ia-master/core';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -126,6 +130,12 @@ function contactFor(projectUrl: string): string {
 
 type Delivery = { sent: number; failed: number; removed: number; total: number; skipped?: 'reglage' };
 
+async function readPrefs(db: Db, ownerId: string) {
+  const { data, error } = await db.from('notification_prefs').select('type, enabled').eq('owner_id', ownerId);
+  fail(error);
+  return resolvePrefs(data);
+}
+
 /** Envoie une notification à tous les appareils d'Antoine (ou à un seul) et retire ceux dont l'abonnement a expiré. */
 async function deliver(
   deps: PushDeps,
@@ -137,11 +147,7 @@ async function deliver(
   const { db } = deps;
   const none: Delivery = { sent: 0, failed: 0, removed: 0, total: 0 };
 
-  if (message.type !== 'test') {
-    const { data, error } = await db.from('notification_prefs').select('type, enabled').eq('owner_id', ownerId);
-    fail(error);
-    if (!resolvePrefs(data)[message.type]) return { ...none, skipped: 'reglage' };
-  }
+  if (message.type !== 'test' && !(await readPrefs(db, ownerId))[message.type]) return { ...none, skipped: 'reglage' };
 
   let query = db.from('push_subscriptions').select('id, endpoint, p256dh, auth_secret').eq('owner_id', ownerId);
   if (only) query = query.eq('endpoint', only);
@@ -191,6 +197,15 @@ async function onReply(deps: PushDeps, config: Config, id: string): Promise<Push
   if (chat.kind === 'master' && (await answersAutomaticMessage(db, message.chat_id))) {
     // Le Master qui relit un rapport tout seul ne dérange pas : fusion, question ou échec ont leurs notifications.
     return { status: 200, body: { skipped: 'réponse automatique' } };
+  }
+  // Le Master pose une question : seule la notification de la question part (pas de doublon), sauf si « À toi de jouer »
+  // est coupé. On lit le texte de la réponse : le moteur n'écrit le résultat des actions qu'après l'avoir terminée.
+  if (
+    chat.kind === 'master' &&
+    parseMasterBlocks(message.content ?? '').some((b) => b.ok && b.block.kind === 'question') &&
+    (await readPrefs(db, message.owner_id)).review
+  ) {
+    return { status: 200, body: { skipped: 'question' } };
   }
   const result = await deliver(deps, config, message.owner_id, replyMessage(chat, message.content));
   return { status: 200, body: result };
@@ -277,9 +292,8 @@ async function onQuestion(deps: PushDeps, config: Config, id: string): Promise<P
   if (!message || message.role !== 'assistant' || message.status !== 'done') {
     return { status: 200, body: { skipped: 'message' } };
   }
-  const actions = Array.isArray(message.actions) ? (message.actions as { kind?: unknown; message?: unknown }[]) : [];
-  const question = actions.find((a) => a?.kind === 'question');
-  if (!question) return { status: 200, body: { skipped: 'question' } };
+  const question = latestQuestion(message.actions);
+  if (question === null) return { status: 200, body: { skipped: 'question' } };
   const { data: chats, error: chatError } = await db
     .from('chats')
     .select('kind, project_id')
@@ -294,18 +308,35 @@ async function onQuestion(deps: PushDeps, config: Config, id: string): Promise<P
     .eq('id', chat.project_id)
     .limit(1);
   fail(projectError);
-  const text = typeof question.message === 'string' ? question.message : '';
   const result = await deliver(
     deps,
     config,
     message.owner_id,
-    questionMessage(text, projects[0]?.name ?? null, chat.project_id),
+    questionMessage(question, projects[0]?.name ?? null, chat.project_id),
   );
   return { status: 200, body: result };
 }
 
+/** Prend chaque changement en base, puis envoie sa notification s'il y en a une ; renvoie le nombre d'envois. */
+async function applyChanges(deps: PushDeps, config: Config, ownerId: string, changes: StateChange[]): Promise<number> {
+  let sent = 0;
+  for (const change of changes) {
+    const { data: claimed, error } = await deps.db.rpc('claim_notification_state', {
+      p_owner: ownerId,
+      p_key: change.key,
+      p_from: change.from,
+      p_to: change.to,
+    });
+    fail(error);
+    if (claimed !== true || !change.message) continue;
+    sent += (await deliver(deps, config, ownerId, change.message)).sent;
+  }
+  return sent;
+}
+
 /**
- * Vérification d'un utilisateur : pannes, retours, limites atteintes et remises à zéro.
+ * Vérification d'un utilisateur : pannes, retours, limites atteintes et remises à zéro, puis rappels des questions du
+ * Master restées sans réponse.
  * Chaque changement est « pris » en base avant l'envoi : si deux vérifications se chevauchent,
  * une seule envoie. L'état avance même quand le réglage est coupé, pour ne pas rattraper de vieilles alertes.
  */
@@ -320,26 +351,20 @@ async function tickOwner(deps: PushDeps, config: Config, ownerId: string): Promi
   fail(readings.error);
   fail(states.error);
 
-  const changes = planAlerts({
-    engines: engines.data,
-    readings: readings.data,
-    states: Object.fromEntries(states.data.map((s) => [s.key, s.state])),
-    now: (deps.now ?? Date.now)(),
-  });
+  const memory = Object.fromEntries(states.data.map((s) => [s.key, s.state]));
+  const now = (deps.now ?? Date.now)();
+  const changes = planAlerts({ engines: engines.data, readings: readings.data, states: memory, now });
+  let sent = await applyChanges(deps, config, ownerId, changes);
 
-  let sent = 0;
-  for (const change of changes) {
-    const { data: claimed, error } = await db.rpc('claim_notification_state', {
-      p_owner: ownerId,
-      p_key: change.key,
-      p_from: change.from,
-      p_to: change.to,
-    });
-    fail(error);
-    if (claimed !== true || !change.message) continue;
-    sent += (await deliver(deps, config, ownerId, change.message)).sent;
+  // Un souci de lecture ne doit pas priver les autres utilisateurs de leurs alertes : les rappels attendent le prochain tour.
+  const questions = await db.from('open_questions').select('*').eq('owner_id', ownerId);
+  if (questions.error) {
+    console.error(`Rappels des questions : ${questions.error.message}`);
+    return { changes: changes.length, sent };
   }
-  return { changes: changes.length, sent };
+  const reminders = planReminders({ questions: questions.data, states: memory, now });
+  sent += await applyChanges(deps, config, ownerId, reminders);
+  return { changes: changes.length + reminders.length, sent };
 }
 
 async function onTick(deps: PushDeps, config: Config, ownerId: string | null): Promise<PushResponse> {

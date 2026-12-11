@@ -180,6 +180,129 @@ async function parcoursTelephone() {
   if (problemes.length) throw new Error(`Téléphone : ${problemes.length} page(s) en échec.\n${problemes.join('\n')}`);
 }
 
+/** Un projet dont le Master attend une réponse, avec une question et des choix longs. */
+async function donneesQuestion() {
+  const moi = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } });
+  const connexion = await moi.auth.signInWithPassword({ email, password });
+  if (connexion.error) throw connexion.error;
+  const ajouter = async (table, ligne) => {
+    const { data, error } = await moi.from(table).insert(ligne).select('id').single();
+    if (error) throw new Error(`${table} : ${error.message}`);
+    return data.id;
+  };
+  const long = 'refonte-complete-de-l-affichage-sur-les-petits-telephones';
+  const question = `Faut-il publier ${long} maintenant ou attendre la semaine prochaine ?`;
+  const conseille = `Publier maintenant ${long}`;
+  const texte = [
+    question,
+    `Pourquoi : le chantier ${long} est arrêté tant que tu n’as pas choisi, rien d’autre n’avance.`,
+    `- ${conseille} (conseillé)`,
+    `- Attendre ${long}/${long}`,
+    '- Ne rien publier du tout pour le moment et en reparler',
+    '- Je ne sais pas, explique-moi',
+  ].join('\n');
+  const projet = await ajouter('projects', { name: 'Projet à question' });
+  const discussion = await ajouter('chats', { project_id: projet, kind: 'master', title: 'Master · Projet à question' });
+  await ajouter('chat_messages', {
+    chat_id: discussion,
+    role: 'assistant',
+    status: 'done',
+    content: ['Il me faut ta décision.', '', '```question', JSON.stringify({ texte }), '```'].join('\n'),
+    actions: [{ kind: 'question', status: 'done', message: texte }],
+  });
+  return { projet, question, conseille };
+}
+
+/** Question en attente, en 360 px : alertes partout, réponse d'un appui, puis plus d'alerte. */
+async function parcoursQuestion() {
+  const { question, conseille } = await donneesQuestion();
+  const contexte = await browser.newContext({ viewport: { width: 360, height: 780 }, isMobile: true, hasTouch: true });
+  const page = await contexte.newPage();
+  page.on('pageerror', (e) => console.log('Erreur de page (question) :', e.message));
+  await page.goto(BASE_URL);
+  await page.getByLabel('E-mail').fill(email);
+  await page.getByLabel('Mot de passe').fill(password);
+  await page.getByRole('button', { name: 'Se connecter' }).click();
+
+  const visible = (t, options) => page.getByText(t, options).filter({ visible: true }).first();
+  const pastille = page.getByLabel('Projets, 1 question attend ta réponse');
+  /** Une étape qui échoue dit ce qui manquait, ce que la page montrait, et garde une capture. */
+  const etape = async (attendu, action) => {
+    try {
+      await action();
+    } catch (e) {
+      const capture = `${out}question-echec.png`;
+      await page.screenshot({ path: capture }).catch(() => {});
+      const lu = await page
+        .evaluate(() => ({
+          titre: document.title,
+          adresse: location.pathname,
+          reperes: [...document.querySelectorAll('[role="group"][aria-label], [aria-label^="Projets,"]')]
+            .filter((el) => el.checkVisibility())
+            .map((el) => el.getAttribute('aria-label')),
+          saisie: [...document.querySelectorAll('textarea')].filter((el) => el.checkVisibility()).map((el) => el.value),
+          texte: document.body.innerText.slice(0, 1500),
+        }))
+        .catch((erreur) => `page illisible : ${erreur.message}`);
+      throw new Error(
+        `Question, condition non remplie : ${attendu}.\nLu : ${JSON.stringify(lu, null, 2)}\nCapture : ${capture}\n${e.message}`,
+      );
+    }
+  };
+
+  await etape('la carte « Le Master attend ta réponse » dans l’Atelier', () =>
+    visible('Le Master attend ta réponse').waitFor({ timeout: 30_000 }),
+  );
+  await etape('la pastille « 1 » sur l’onglet Projets', () => pastille.waitFor());
+  await etape('le titre de l’onglet commence par « (1) »', () => page.waitForFunction(() => document.title.startsWith('(1) ')));
+  await page.waitForTimeout(800);
+  await etape('l’Atelier tient en 360 px', () => verifierLargeur(page, 'atelier-question'));
+  await page.screenshot({ path: `${out}question-atelier.png` });
+
+  await etape('la mention « Attend ta réponse » dans la liste des projets', async () => {
+    await pastille.click();
+    await visible('Attend ta réponse', { exact: true }).waitFor();
+  });
+  await etape('la liste des projets tient en 360 px', () => verifierLargeur(page, 'projets-question'));
+
+  const panneau = page.getByRole('group', { name: 'Question du Master en attente' });
+  await etape('le bouton « Répondre » de l’Atelier ouvre le projet avec la question épinglée', async () => {
+    // L'accueil resté ouvert en arrière-plan a aussi son titre « Atelier » : on touche l'onglet, seul visible.
+    await visible('Atelier', { exact: true }).click();
+    await page.getByRole('button', { name: 'Répondre', exact: true }).click();
+    await panneau.waitFor({ timeout: 30_000 });
+  });
+  const saisie = page.getByLabel('Ton message', { exact: true }).filter({ visible: true });
+  await etape('un brouillon dans la zone de saisie', () => saisie.fill('brouillon gardé'));
+  await page.waitForTimeout(800);
+  await etape('la conversation avec la question tient en 360 px', () => verifierLargeur(page, 'projet-question'));
+  await page.screenshot({ path: `${out}question-panneau.png` });
+
+  await etape('le bouton du choix conseillé est actif', () =>
+    page.getByRole('button', { name: `${conseille} (conseillé)`, exact: true }).click({ timeout: 30_000 }),
+  );
+  await etape('la réponse apparaît dans la conversation', () =>
+    visible(`Réponse à ta question « ${question} » : ${conseille}`, { exact: true }).waitFor({ timeout: 15_000 }),
+  );
+  await etape('le panneau épinglé disparaît', () => panneau.waitFor({ state: 'hidden' }));
+  await etape('la pastille de l’onglet disparaît', () => pastille.waitFor({ state: 'hidden' }));
+  await etape('le titre de l’onglet perd son « (1) »', () => page.waitForFunction(() => !document.title.startsWith('(')));
+  await etape('la carte de l’historique dit « Répondu »', () => visible('Répondu', { exact: true }).waitFor());
+  await etape('le brouillon est gardé', () => valeurAttendue(saisie, 'brouillon gardé'));
+  await page.screenshot({ path: `${out}question-repondue.png` });
+
+  await etape('après rechargement, plus de carte dans l’Atelier', async () => {
+    // On attend la relecture des questions : sinon la carte serait absente simplement parce que rien n'est arrivé.
+    const relecture = page.waitForResponse((r) => r.url().includes('/rest/v1/open_questions') && r.ok());
+    await page.goto(BASE_URL);
+    await relecture;
+    await visible('Toutes les discussions').waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    if (await page.getByText('Le Master attend ta réponse').count()) throw new Error('La carte de la question est encore là');
+  });
+  await contexte.close();
+}
+
 /** Écran d'ouverture : dans le HTML dès le départ, puis effacé, et l'écran de connexion répond aux clics. */
 async function verifierOuverture() {
   const html = await (await fetch(BASE_URL)).text();
@@ -297,6 +420,8 @@ try {
   await phone.getByRole('button', { name: 'Arrêter la dictée' }).click();
 
   await parcoursTelephone();
+  // En dernier : les parcours précédents supposent qu'aucune question n'attend.
+  await parcoursQuestion();
   console.log('Parcours navigateur réussi.');
 } catch (e) {
   failed = true;

@@ -17,6 +17,7 @@ export * from './notifications.ts';
 export * from './github.ts';
 export * from './chantiers.ts';
 export * from './master-blocks.ts';
+export * from './question.ts';
 export * from './master.ts';
 export * from './agents.ts';
 export * from './markdown.ts';

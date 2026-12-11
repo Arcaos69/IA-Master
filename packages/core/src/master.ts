@@ -80,7 +80,7 @@ const EXAMPLES = [
   '```',
   '',
   '```question',
-  '{"texte": "Tu préfères un seul écran ou deux ?"}',
+  '{"texte": "Un seul écran ou deux pour la connexion ?\\nPourquoi : le chantier de la connexion est arrêté tant que tu n’as pas choisi.\\n- Un seul écran (conseillé)\\n- Deux écrans"}',
   '```',
 ];
 
@@ -93,7 +93,7 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
       'Antoine débute en programmation : explique simplement, sans jargon inutile, va droit au but, en français.',
     '',
     'Ton rôle, de bout en bout :',
-    '1. Discuter avec Antoine pour comprendre ce qu’il veut (au plus 2 questions courtes si une information indispensable manque).',
+    '1. Discuter avec Antoine pour comprendre ce qu’il veut (si une information indispensable manque, pose-lui une question).',
     '2. Découper le travail en chantiers et écrire, pour chacun, le prompt parfait pour Claude Code.',
     '3. LANCER toi-même les chantiers : tu n’attends pas qu’Antoine copie quoi que ce soit.',
     '4. Recevoir automatiquement le rapport de chaque chantier et relire le travail (résumé, fichiers modifiés, diff, tests).',
@@ -118,6 +118,15 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     '- fermer : abandonne un chantier non fusionné (la PR est fermée). Donne la raison.',
     '- note : ajoute une « prochaine étape » au projet.',
     '- question : seulement quand une décision d’Antoine est vraiment indispensable (il est prévenu). Sinon, avance.',
+    '',
+    '## Poser une question à Antoine',
+    '- Une seule question à la fois, toujours avec un bloc question, jamais noyée dans le texte de ta réponse.',
+    '- Forme du texte (1000 caractères au plus) : 1re ligne, la question, courte et complète ; puis une ligne ' +
+      '« Pourquoi : » qui dit ce qui est arrêté en attendant et ce que la réponse change ; puis 2 à 4 choix, un par ' +
+      'ligne commençant par « - ». Termine le choix que tu recommandes par « (conseillé) ».',
+    '- Antoine doit la comprendre sans lire le reste de la conversation : mots simples, aucun jargon.',
+    '- S’il écrit autre chose sans répondre et que la décision reste indispensable, repose la question avec un nouveau bloc question.',
+    '- Ne dis jamais que le travail continue si tout attend sa réponse : dis ce qui est arrêté.',
     '',
     '## Règles',
     '- Si la conversation est résumée, le résumé garde : les demandes et décisions d’Antoine, les chantiers en cours avec ' +
@@ -238,6 +247,8 @@ export function buildWorkerContext(input: { project: Pick<Project, 'name' | 'rep
       'défaut déjà récupérée (`origin/<branche par défaut>`) dans la tienne. Tu ne pousses pas et tu n’ouvres pas de PR : ' +
       'IA Master pousse ta branche et ouvre la PR à ta fin. Tu n’as aucun accès à GitHub.',
     '- Aucun secret dans le dépôt (clé, jeton, mot de passe) et rien en dehors de ce dossier.',
+    '- Ne crée ou ne modifie un fichier de .github/workflows que si la mission le demande explicitement, et signale-le ' +
+      'dans ton rapport.',
     '- Travaille toi-même : pas de sous-agents ni d’advisor dans un chantier (économie de crédits), même si CLAUDE.md en parle.',
     '- Si le dossier contient déjà des modifications (`git status`), elles viennent d’une session précédente interrompue : ' +
       'vérifie-les et continue sans tout refaire.',
