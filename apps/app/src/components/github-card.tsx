@@ -27,8 +27,13 @@ export function GithubCard() {
   const connected = status.data?.connected ? status.data : null;
   const phase = connect.phase;
   const waiting = phase.kind === 'waiting' ? phase.code : null;
+  const missingRepo = connected !== null && !connected.expired && !connected.has_repo_scope;
+  // Exactement false : une ancienne version de la fonction ne renvoie pas ce champ.
+  const missingWorkflow =
+    connected !== null && !connected.expired && connected.has_repo_scope && connected.has_workflow_scope === false;
 
   async function disconnect() {
+    connect.cancel();
     setBusy(true);
     setError(null);
     try {
@@ -119,17 +124,38 @@ export function GithubCard() {
             <ThemedText type="small" themeColor="textSecondary">
               Tes projets peuvent afficher leurs commits, leurs PR et l’état des tests, et le Master peut lire le code.
               Pour un chantier, IA Master pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne
-              touche jamais à tes autres branches.
+              touche jamais à tes autres branches. Les droits demandés à GitHub comprennent la création
+              d’automatisations (GitHub Actions).
             </ThemedText>
           )}
-          {!connected.expired && !connected.has_repo_scope && (
+          {(missingRepo || missingWorkflow) && (
+            <View style={[styles.notice, { backgroundColor: theme.background }]}>
+              <ThemedText type="smallBold">Une autorisation à ajouter</ThemedText>
+              <ThemedText type="small">
+                {missingRepo
+                  ? 'IA Master a besoin du droit de lire et d’écrire tes dépôts.'
+                  : 'IA Master a besoin du droit de créer des automatisations GitHub pour fabriquer tes applications PC et Android.'}{' '}
+                Reconnecte GitHub une fois, en acceptant ce que GitHub demande.
+              </ThemedText>
+              <View style={styles.row}>
+                <Button label="Reconnecter GitHub" loading={phase.kind === 'starting'} onPress={connect.start} />
+              </View>
+            </View>
+          )}
+          {phase.kind === 'expired' && (
             <ThemedText type="small" style={styles.danger}>
-              Le droit de lire les dépôts manque : déconnecte puis reconnecte GitHub en acceptant tout ce que GitHub
-              demande.
+              Le code a expiré ou a été remplacé : rien n’a changé. Tu peux recommencer avec « Reconnecter GitHub ».
+            </ThemedText>
+          )}
+          {phase.kind === 'denied' && (
+            <ThemedText type="small" style={styles.danger}>
+              Tu as refusé l’accès sur GitHub : rien n’a changé. Tu peux recommencer quand tu veux.
             </ThemedText>
           )}
           <View style={styles.row}>
-            {connected.expired && <Button label="Reconnecter GitHub" onPress={connect.start} />}
+            {connected.expired && (
+              <Button label="Reconnecter GitHub" loading={phase.kind === 'starting'} onPress={connect.start} />
+            )}
             <Button variant="secondary" label="Déconnecter" loading={busy} onPress={disconnect} />
           </View>
           <ThemedText type="small" themeColor="textSecondary">
@@ -142,6 +168,7 @@ export function GithubCard() {
             Relie ton GitHub pour voir l’avancement de chaque projet (commits, PR, tests) et laisser le Master lire
             ton code, même privé. Aucun mot de passe : GitHub te donne un code à taper. Pour un chantier, IA Master
             pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne touche jamais à tes autres branches.
+            Les droits demandés à GitHub comprennent la création d’automatisations (GitHub Actions).
           </ThemedText>
           {status.loading && !status.error && (
             <ThemedText type="small" themeColor="textSecondary">
@@ -176,6 +203,13 @@ export function GithubCard() {
 const styles = StyleSheet.create({
   card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   steps: { gap: Spacing.two },
+  notice: {
+    gap: Spacing.two,
+    borderWidth: 1.5,
+    borderColor: Accent.primary,
+    borderRadius: Radius.large,
+    padding: Spacing.three,
+  },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: Spacing.three },
   grow: { flex: 1, gap: Spacing.half },
   avatar: { width: 40, height: 40, borderRadius: Radius.medium },

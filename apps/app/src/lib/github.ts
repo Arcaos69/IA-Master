@@ -47,18 +47,27 @@ export type GithubStatus =
       avatar_url: string;
       scopes: string[];
       has_repo_scope: boolean;
+      /** Absent avec une ancienne version de la fonction : on ne signale le manque que s'il vaut exactement false. */
+      has_workflow_scope?: boolean;
     };
 
 export const githubStatus = () => call<GithubStatus>({ action: 'status' });
 
-export type DeviceCode = { user_code: string; verification_uri: string; interval: number; expires_in: number };
+export type DeviceCode = {
+  user_code: string;
+  verification_uri: string;
+  interval: number;
+  expires_in: number;
+  /** Repère de la demande, rendu à « poll » (absent avec une ancienne version de la fonction). */
+  flow?: string;
+};
 export const startGithubConnect = () => call<DeviceCode>({ action: 'start' });
 
 export type PollResult =
   | { status: 'pending'; interval: number }
   | { status: 'connected'; login: string; avatar_url: string }
   | { status: 'expired' | 'denied' };
-export const pollGithubConnect = () => call<PollResult>({ action: 'poll' });
+export const pollGithubConnect = (flow?: string) => call<PollResult>({ action: 'poll', flow });
 
 export const disconnectGithub = () => call<{ connected: false }>({ action: 'disconnect' });
 

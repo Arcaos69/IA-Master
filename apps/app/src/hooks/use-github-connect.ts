@@ -62,7 +62,7 @@ export function useGithubConnect(onConnected: () => void) {
     const check = async () => {
       if (id !== generation.current) return;
       try {
-        const result = await pollGithubConnect();
+        const result = await pollGithubConnect(code.flow);
         if (id !== generation.current) return;
         failures = 0;
         if (result.status === 'pending') return wait(result.interval);
