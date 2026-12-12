@@ -40,7 +40,7 @@ import { CodeBlock } from '@/components/code-block';
 import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
 import { CopyButton } from '@/components/copy-button';
-import { AutoNote, MasterContent, ReportCard } from '@/components/master-parts';
+import { AutoNote, MasterContent, type QuestionAnswer, ReportCard } from '@/components/master-parts';
 import { QuestionPanel } from '@/components/question-parts';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -443,6 +443,7 @@ export function ChatView({
                 userLabel={userLabel}
                 showActions={m.id === last?.id}
                 question={master && latestQuestion(m.actions) !== null ? questionState(messages, m.id) : undefined}
+                answer={readOnly ? undefined : { blocked: answerBlocked, onAnswer: (message) => send(message, true) }}
               />
             ),
           )}
@@ -528,6 +529,7 @@ function Bubble({
   userLabel,
   showActions,
   question,
+  answer,
 }: {
   message: ChatMessage;
   label: string;
@@ -538,6 +540,8 @@ function Bubble({
   showActions?: boolean;
   /** Où en est la question posée par ce message du Master. */
   question?: QuestionState;
+  /** Répondre d'un appui aux choix de la question de ce message. */
+  answer?: QuestionAnswer;
 }) {
   const [hover, setHover] = useState(false);
   const copyText = messageCopyText(message);
@@ -588,7 +592,7 @@ function Bubble({
               {message.content}
             </ThemedText>
           ) : master ? (
-            <MasterContent message={{ ...message, content }} writing={status === 'running'} question={question} />
+            <MasterContent message={{ ...message, content }} writing={status === 'running'} question={question} answer={answer} />
           ) : (
             <MessageContent text={content} writing={status === 'running'} />
           )
