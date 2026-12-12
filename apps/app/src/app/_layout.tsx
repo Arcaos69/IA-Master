@@ -20,6 +20,7 @@ import { SetupRequiredScreen } from '@/components/setup-required-screen';
 import { SignInScreen } from '@/components/sign-in-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { UpdateBanner } from '@/components/update-banner';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { OpenQuestionsProvider } from '@/lib/open-questions';
@@ -66,6 +67,8 @@ export default function RootLayout() {
             <AuthGate onSessionKnown={setSessionKnown}>
               {/* Questions du Master en attente : lues une fois pour toutes les pages. */}
               <OpenQuestionsProvider>
+                {/* Application Android : bandeau « Mettre à jour » quand une version plus récente existe. */}
+                <UpdateBanner />
                 {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
                 <Stack screenOptions={{ headerShown: false }} />
               </OpenQuestionsProvider>

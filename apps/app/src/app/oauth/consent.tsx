@@ -1,7 +1,7 @@
 import type { OAuthAuthorizationDetails } from '@supabase/supabase-js';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -80,6 +80,7 @@ export default function ConsentScreen() {
 
 function redirect(url: string) {
   if (Platform.OS === 'web') window.location.assign(url);
+  else Linking.openURL(url).catch(() => {});
 }
 
 const styles = StyleSheet.create({
