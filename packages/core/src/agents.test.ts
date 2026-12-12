@@ -255,3 +255,29 @@ test('prompt d’origine : champ du chantier, sinon premier message de la sessio
   assert.equal(originalPrompt({ id: ID1, prompt: '' }, input), 'Fais l’écran.');
   assert.equal(originalPrompt({ id: 'inconnu', prompt: '' }, input), '');
 });
+
+test('rangement sur le tableau : « Fusionné », puis « Fermé », puis plus rien (Historique)', () => {
+  // Modifié bien après la fusion : seule finished_at compte.
+  const tasks = [
+    fixtureTask({ id: 'm', run_state: 'merged', attempt: 1, created_at: at(-60), updated_at: at(60 * 24 * 30), finished_at: at(0) }),
+    fixtureTask({ id: 'f', run_state: 'failed', updated_at: at(0) }),
+  ];
+  const cards = (hours: number) => buildCards({ tasks, chats: [], messages: [] }, { now: T0 + hours * 3_600_000 });
+  const merged = (hours: number) => cards(hours).find((c) => c.id === 'm');
+  assert.equal(merged(1)?.column, 'merged');
+  assert.equal(merged(1)?.elapsedText, 'a duré 1 h 00');
+  assert.equal(merged(25)?.column, 'closed');
+  assert.equal(merged(25)?.stateLabel, 'Fusionné');
+  assert.equal(merged(24 * 8), undefined);
+  assert.deepEqual(cards(24 * 90).map((c) => [c.id, c.column]), [['f', 'closed']]);
+});
+
+test('un échec ancien reste visible sous beaucoup de chantiers fermés', () => {
+  const tasks = [
+    ...Array.from({ length: 3 }, (_, i) => fixtureTask({ id: `c${i}`, run_state: 'closed', finished_at: at(i) })),
+    fixtureTask({ id: 'f', run_state: 'failed', updated_at: at(-10_000) }),
+  ];
+  const closed = buildBoard(buildCards({ tasks, chats: [], messages: [] }, { now: T0 }), 2).find((c) => c.id === 'closed')!;
+  assert.deepEqual(closed.cards.map((c) => c.id), ['c2', 'c1', 'f']);
+  assert.equal(closed.hidden, 1);
+});

@@ -80,6 +80,8 @@ export type Task = {
   engine_id: string | null;
   /** Entrée dans la file d'attente (le plus ancien démarre en premier). */
   queued_at: string | null;
+  /** Date de fin, écrite par la base : null tant que le chantier n'est pas terminé (migration 20261211110000). */
+  finished_at: string | null;
 } & Timestamps;
 
 export type Run = {

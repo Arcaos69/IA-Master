@@ -131,6 +131,48 @@ begin
 end;
 $$;
 
+-- Date de fin (finished_at) : écrite par la base à l'entrée dans un état terminé, gardée ensuite, impossible à fausser.
+do $$
+declare v_id uuid; v_state text;
+begin
+  insert into public.tasks (project_id, title, finished_at)
+    values ('00000000-0000-0000-0000-00000000a001', 'date ouverte', '2020-01-01') returning tasks.id into v_id;
+  assert (select finished_at from public.tasks where tasks.id = v_id) is null, 'pas de date de fin tant que non terminé';
+  update public.tasks set finished_at = '2020-01-01' where tasks.id = v_id;
+  assert (select finished_at from public.tasks where tasks.id = v_id) is null, 'date refusée sur un chantier ouvert';
+  update public.tasks set run_state = 'queued' where tasks.id = v_id;
+  update public.tasks set run_state = 'running' where tasks.id = v_id;
+  update public.tasks set run_state = 'failed' where tasks.id = v_id;
+  assert (select finished_at from public.tasks where tasks.id = v_id) is null, 'un échec n''est pas une fin';
+  update public.tasks set run_state = 'cancelled', finished_at = '2020-01-01' where tasks.id = v_id;
+  assert (select finished_at from public.tasks where tasks.id = v_id) = now(), 'abandon daté par la base';
+  update public.tasks set run_state = 'queued' where tasks.id = v_id;
+  assert (select finished_at from public.tasks where tasks.id = v_id) is null, 'date effacée à la relance';
+
+  -- Insertion directe dans un état terminé.
+  foreach v_state in array array['merged', 'closed', 'cancelled'] loop
+    insert into public.tasks (project_id, title, run_state, finished_at)
+      values ('00000000-0000-0000-0000-00000000a001', 'date ' || v_state, v_state, '2020-01-01') returning tasks.id into v_id;
+    assert (select finished_at from public.tasks where tasks.id = v_id) = now(), 'insertion datée : ' || v_state;
+  end loop;
+end;
+$$;
+-- Une date ancienne (posée en administrateur, sans le déclencheur) reste telle quelle quand la ligne est modifiée.
+reset role;
+alter table public.tasks disable trigger tasks_finished_at;
+update public.tasks set finished_at = '2026-01-01T00:00:00Z' where title = 'date merged';
+alter table public.tasks enable trigger tasks_finished_at;
+set local role authenticated;
+do $$
+begin
+  update public.tasks set title = 'date merged (renommé)', attention = 'x' where title = 'date merged';
+  update public.tasks set finished_at = null where title = 'date merged (renommé)';
+  update public.tasks set run_state = 'merged', finished_at = now() where title = 'date merged (renommé)';
+  assert (select finished_at from public.tasks where title = 'date merged (renommé)') = '2026-01-01T00:00:00Z', 'date de fin conservée';
+  delete from public.tasks where title like 'date %';
+end;
+$$;
+
 -- Le Master : une conversation par projet, toujours liée à un projet. Les sessions de travail : une par chantier.
 insert into public.chats (id, project_id, kind, effort, model, title)
   values ('00000000-0000-0000-0000-00000000c001', '00000000-0000-0000-0000-00000000a001', 'master', 'high', 'opus', 'Master · Recettes');

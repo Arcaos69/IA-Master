@@ -28,6 +28,14 @@ import {
   statusFor,
   TRANSITIONS,
   truncateMiddle,
+  CLOSED_COLUMN_MS,
+  MERGED_COLUMN_MS,
+  finishedDate,
+  groupByMonth,
+  historyFilter,
+  isArchived,
+  shelfOf,
+  titlePattern,
 } from './chantiers.ts';
 import { fixtureTask } from './fixtures.ts';
 
@@ -322,4 +330,74 @@ test('rapport déjà traité : diff retiré, en-tête, PR, problèmes et début 
   }
   const event = buildChantierEvent({ id: '3f9a1c2b-1111', title: 'T' }, 'la fusion est faite.');
   assert.equal(trimHandledAutoMessage(event), event);
+});
+
+const FIN = Date.parse('2026-12-01T12:00:00Z');
+const HEURE = 3_600_000;
+const JOUR = 24 * HEURE;
+const fini = (run_state: RunState) => {
+  const date = new Date(FIN).toISOString();
+  return fixtureTask({ run_state, finished_at: date, updated_at: date });
+};
+
+test('rangement : un chantier fusionné passe de « Fusionné » à « Fermé » puis à l’Historique', () => {
+  assert.equal(MERGED_COLUMN_MS, 24 * HEURE);
+  assert.equal(CLOSED_COLUMN_MS, 7 * JOUR);
+  const at = (age: number) => shelfOf(fini('merged'), FIN + age);
+  assert.equal(at(0), 'merged');
+  assert.equal(at(JOUR - 1), 'merged');
+  assert.equal(at(JOUR), 'closed');
+  assert.equal(at(7 * JOUR), 'closed');
+  assert.equal(at(8 * JOUR - 1), 'closed');
+  assert.equal(at(8 * JOUR), 'history');
+});
+
+test('rangement : terminé ou abandonné, une semaine dans « Fermé »', () => {
+  for (const s of ['closed', 'cancelled'] as const) {
+    assert.equal(shelfOf(fini(s), FIN), 'closed');
+    assert.equal(shelfOf(fini(s), FIN - 60_000), 'closed', 'horloge de l’appareil en retard');
+    assert.equal(shelfOf(fini(s), FIN + 7 * JOUR - 1), 'closed');
+    assert.equal(shelfOf(fini(s), FIN + 7 * JOUR), 'history');
+    assert.equal(isArchived(fini(s), FIN + 7 * JOUR), true);
+  }
+});
+
+test('rangement : ce qui n’est pas terminé n’est jamais rangé', () => {
+  for (const s of ['draft', 'queued', 'running', 'reported', 'merging', 'failed'] as const) {
+    assert.equal(shelfOf(fini(s), FIN + 365 * JOUR), null, s);
+    assert.equal(isArchived(fini(s), FIN + 365 * JOUR), false, s);
+  }
+});
+
+test('rangement : sans date de fin lisible, on prend updated_at ; sans aucune date, rien n’est caché', () => {
+  for (const finished_at of [null, 'illisible', undefined]) {
+    const task = { ...fini('merged'), finished_at };
+    assert.equal(finishedDate(task), new Date(FIN).toISOString());
+    assert.equal(shelfOf(task, FIN + 8 * JOUR), 'history');
+  }
+  const rien = { run_state: 'merged' as const, finished_at: null, updated_at: 'illisible' };
+  assert.equal(finishedDate(rien), null);
+  assert.equal(shelfOf(rien, FIN + 365 * JOUR), 'merged');
+});
+
+test('historique : le filtre de la base suit les mêmes limites', () => {
+  assert.equal(
+    historyFilter(Date.parse('2026-12-20T00:00:00Z')),
+    'and(run_state.eq.merged,finished_at.lte.2026-12-12T00:00:00.000Z),and(run_state.in.(closed,cancelled),finished_at.lte.2026-12-13T00:00:00.000Z)',
+  );
+});
+
+test('historique : la recherche prend le texte tel quel', () => {
+  assert.equal(titlePattern('  écran '), '%écran%');
+  assert.equal(titlePattern('100% a_b \\ c*'), '%100\\% a\\_b \\\\ c_%');
+});
+
+test('historique : groupé par mois, dans l’ordre reçu', () => {
+  const mois = groupByMonth([
+    { finished_at: '2026-12-15T12:00:00Z' },
+    { finished_at: '2026-12-02T12:00:00Z' },
+    { finished_at: '2025-12-15T12:00:00Z' },
+    { finished_at: null },
+  ]);
+  assert.deepEqual(mois.map((m) => [m.label, m.items.length]), [['Décembre 2026', 2], ['Décembre 2025', 1], ['Date inconnue', 1]]);
 });
