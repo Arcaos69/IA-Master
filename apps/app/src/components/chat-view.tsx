@@ -13,10 +13,9 @@ import {
   mergeMessage,
   mergeMessages,
   latestQuestion,
-  MASTER_MODEL,
   masterEffortFor,
+  masterInitialChoice,
   questionState,
-  resolveAi,
   savedChoice,
   type Attachment,
   type Chat,
@@ -249,19 +248,9 @@ export function ChatView({
     if (!chat || enginesLoading) return null;
     if (master) {
       if (aiChoice.loading) return null;
-      const saved = savedChoice(aiChoice.data, 'master');
-      const claude = targets.filter((t) => t.profile.tool === 'claude');
-      // Sans choix enregistré : comme avant (Claude Opus, compte conseillé d'après les limites), tant qu'un Claude est prêt.
-      if (!saved && claude.length > 0) {
-        const d = defaultChoice(claude, { engineId: chat.engine_id, profileId: chat.profile_id }, undefined);
-        if (!d) return null;
-        const withOpus = { target: d.target, model: d.target.profile.models.some((m) => m.id === MASTER_MODEL) ? MASTER_MODEL : d.model };
-        const steered = steerClaudeChoice(claude, withOpus, quotaReadings, !chat.profile_id, quotaNow);
-        return { key: targetKey(steered.target), model: steered.model };
-      }
-      const r = resolveAi('master', targets.map((t) => t.profile), saved);
-      const t = r.ok ? targets.find((x) => x.profile.id === r.profile.id) : undefined;
-      return r.ok && t ? { key: targetKey(t), model: r.model } : null;
+      // Le choix enregistré fixe l'outil et le modèle ; le compte Claude suit toujours les limites.
+      const c = masterInitialChoice(targets, chat, savedChoice(aiChoice.data, 'master'), quotaReadings, quotaNow);
+      return c ? { key: targetKey(c.target), model: c.model } : null;
     }
     const route = findModel(recommendedModelId)?.routes.find((r) => r.channel === 'local_engine');
     const d = defaultChoice(targets, { engineId: chat.engine_id, profileId: chat.profile_id, model: chat.model }, route);
