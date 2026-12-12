@@ -1,4 +1,4 @@
-import type { Note } from '@ia-master/core';
+import { type Note, noteText } from '@ia-master/core';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
@@ -85,7 +85,7 @@ export function NextSteps({ projectId, color }: { projectId: string; color: stri
 
 function NoteRow({ note, onDone }: { note: Note; onDone: () => void }) {
   const theme = useTheme();
-  const text = [note.title.trim(), note.body.trim()].filter(Boolean).join(' : ');
+  const text = noteText(note);
   return (
     <View style={[styles.row, { borderTopColor: theme.border }]}>
       <Pressable role="button" aria-label={`Marquer comme faite : ${text.slice(0, 60)}`} onPress={onDone} style={styles.checkTouch}>

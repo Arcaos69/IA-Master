@@ -88,6 +88,8 @@ export interface ChantierStore {
   setActions(messageId: string, actions: ActionResult[]): Promise<void>;
   notes(projectId: string): Promise<Note[]>;
   addNote(projectId: string, title: string, body: string): Promise<void>;
+  /** Supprime une prochaine étape du projet (comme la case à cocher de l'app). */
+  deleteNote(projectId: string, noteId: string): Promise<void>;
   /** Chantiers dont une reprise programmée attend : ils restent dans la file jusqu'à l'heure prévue. Absent = aucun. */
   heldTaskIds?(): Promise<Set<string>>;
   /** Choix des IA de l'utilisateur (table ai_choices, sa ligne seulement). Absent ou null = réglage par défaut. */
@@ -263,6 +265,10 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
     async addNote(projectId, title, body) {
       const { error } = await db.from('notes').insert({ project_id: projectId, title, body });
       fail('Note non enregistrée', error);
+    },
+    async deleteNote(projectId, noteId) {
+      const { error } = await db.from('notes').delete().eq('project_id', projectId).eq('id', noteId);
+      fail('Note non supprimée', error);
     },
     async heldTaskIds() {
       const { data, error } = await db

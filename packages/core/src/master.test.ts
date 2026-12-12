@@ -10,6 +10,7 @@ import {
   MASTER_EFFORT,
   MASTER_MODEL,
   masterTitle,
+  noteText,
   WORKER_CONTINUE_PROMPT,
   WORKER_EFFORT,
   WORKER_MODEL,
@@ -96,10 +97,38 @@ test('l’état des chantiers dit exactement où en est chacun', () => {
   assert.match(note, /- \[3f9a1c2b\] « Connexion » : En cours · tentative 1/);
   assert.match(note, /- \[4a0b2d3c\] « Accueil » : Rapport reçu · tentative 2 · PR #12 · attend Antoine : Fusion refusée : tests en échec/);
   assert.match(note, /Derniers chantiers terminés :\n- \[5b1c3e4d\] « Ancien » : Fusionné · PR #3/);
-  assert.match(note, /Prochaines étapes notées :\n- Brancher les notifications/);
+  assert.match(note, /Prochaines étapes notées :\n- \[n1\] Brancher les notifications/);
   assert.match(buildMasterStateNote({ project: fixtureProject({ auto_merge: false }), chantiers: [] }), /COUPÉE pour ce projet/);
   assert.match(buildMasterStateNote({ project: fixtureProject(), chantiers: [] }), /- aucun/);
   assert.match(buildMasterStateNote({ project: fixtureProject({ repo_url: '' }), chantiers: [] }), /Pas de dépôt GitHub/);
+});
+
+test('l’état montre l’identifiant court de chaque étape, sans répéter le début d’une note longue', () => {
+  const long = `Leçon : envoyer ${'beaucoup de détails '.repeat(10)}fin`;
+  const notes = [
+    fixtureNote({ id: '1a2b3c4d-0000-4000-8000-000000000001', title: `${long.slice(0, 119)}…`, body: long, created_at: '2026-12-09T10:00:00Z' }),
+    fixtureNote({ id: '9f8e7d6c-0000-4000-8000-000000000002', title: 'Titre', body: 'corps', created_at: '2026-12-09T11:00:00Z' }),
+  ];
+  const state = buildMasterStateNote({ project: fixtureProject(), chantiers: [], notes });
+  assert.match(state, /- \[9f8e7d6c\] Titre : corps/);
+  assert.match(state, /- \[1a2b3c4d\] Leçon : envoyer beaucoup/);
+  assert.equal(state.match(/Leçon : envoyer/g)?.length, 1);
+  const many = Array.from({ length: 12 }, (_, i) => fixtureNote({ id: `0000000${i}-0000-4000-8000-000000000000`, created_at: `2026-12-09T10:${String(i).padStart(2, '0')}:00Z` }));
+  assert.equal(buildMasterStateNote({ project: fixtureProject(), chantiers: [], notes: many }).split('\n').filter((l) => /^- \[0000/.test(l)).length, 8);
+});
+
+test('noteText : le corps seul quand le titre n’en est que le début, sinon « titre : corps »', () => {
+  assert.equal(noteText({ title: 'Brancher les notifications', body: '' }), 'Brancher les notifications');
+  assert.equal(noteText({ title: '', body: 'Texte seul' }), 'Texte seul');
+  assert.equal(noteText({ title: 'Début du texte long…', body: 'Début du texte long et sa suite' }), 'Début du texte long et sa suite');
+  assert.equal(noteText({ title: 'Début du texte', body: 'Début du texte et la suite' }), 'Début du texte et la suite');
+  assert.equal(noteText({ title: 'Titre', body: 'Un autre corps' }), 'Titre : Un autre corps');
+});
+
+test('les consignes décrivent le bloc terminer', () => {
+  const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
+  assert.match(text, /- terminer : marque une prochaine étape comme faite \(elle disparaît de la liste\)/);
+  assert.match(text, /PR fusionnée, décision prise/);
 });
 
 test('l’état d’un chantier ne laisse passer ni accents graves ni retours à la ligne venus d’un titre', () => {

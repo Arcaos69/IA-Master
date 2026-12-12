@@ -28,11 +28,14 @@ test('les six actions sont reconnues, dans l’ordre, avec leurs champs', () => 
     '```fermer\n{"chantier":"3f9a1c2b","raison":"Doublon."}\n```',
     '```fermer\n{"chantier":"3f9a1c2b"}\n```',
     '```note\n{"texte":"Brancher les notifications."}\n```',
+    '```terminer\n{"etape":"1a2b3c4d"}\n```',
     '```question\n{"texte":"Un écran ou deux ?"}\n```',
   ].join('\n\n');
   const blocks = parseMasterBlocks(message);
-  assert.deepEqual(blocks.map((b) => b.ok && b.block.kind), ['chantier', 'corriger', 'fusionner', 'fermer', 'fermer', 'note', 'question']);
-  assert.deepEqual(blocks.map((b) => b.index), [0, 1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(blocks.map((b) => b.ok && b.block.kind), ['chantier', 'corriger', 'fusionner', 'fermer', 'fermer', 'note', 'terminer', 'question']);
+  assert.deepEqual(blocks.map((b) => b.index), [0, 1, 2, 3, 4, 5, 6, 7]);
+  const terminer = blocks[6];
+  assert.ok(terminer.ok && terminer.block.kind === 'terminer' && terminer.block.etape === '1a2b3c4d');
   const fermer = blocks[3];
   assert.ok(fermer.ok && fermer.block.kind === 'fermer' && fermer.block.raison === 'Doublon.');
   const sansRaison = blocks[4];
@@ -40,7 +43,7 @@ test('les six actions sont reconnues, dans l’ordre, avec leurs champs', () => 
 });
 
 test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, champs trop courts ou trop longs', () => {
-  const bad = (lang: 'chantier' | 'corriger' | 'fusionner' | 'fermer' | 'note' | 'question', body: string) => {
+  const bad = (lang: 'chantier' | 'corriger' | 'fusionner' | 'fermer' | 'note' | 'terminer' | 'question', body: string) => {
     const r = parseBlock(lang, body);
     assert.equal(r.ok, false, body);
     return r.ok ? '' : r.error;
@@ -60,6 +63,9 @@ test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, c
   assert.match(bad('fermer', '{"chantier":"3f9a1c2b","raison":3}'), /« raison » doit être un texte/);
   assert.match(bad('note', '{"texte":"   "}'), /« texte » est vide/);
   assert.match(bad('note', JSON.stringify({ texte: 'x'.repeat(2001) })), /trop long/);
+  assert.match(bad('terminer', '{"etape":"  "}'), /« etape » est vide/);
+  assert.match(bad('terminer', '{}'), /« etape » doit être un texte/);
+  assert.match(bad('terminer', '{"etape":"1a2b3c4d","force":true}'), /clé inconnue : « force »/);
   assert.match(bad('question', '{"texte":""}'), /« texte » est vide/);
 });
 

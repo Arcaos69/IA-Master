@@ -240,6 +240,43 @@ Deno.test('fermer : PR fermée sur GitHub, chantier abandonné ; refusé pendant
   }
 });
 
+Deno.test('terminer : supprime la note du projet ; préfixe inconnu ou ambigu refusé ; autre projet intact', async () => {
+  const h = harness();
+  try {
+    const note = (id: string, project_id: string, title: string, body = '') => {
+      h.mem.notes.push({ id, owner_id: 'u', project_id, task_id: null, title, body, created_at: '2026-12-09T10:00:00Z', updated_at: '2026-12-09T10:00:00Z' });
+    };
+    note('1a2b3c4d-0000-4000-8000-000000000001', 'p1', 'Brancher les notifications');
+    note('1a2b9999-0000-4000-8000-000000000002', 'p1', 'Autre étape');
+    note('7e7e7e7e-0000-4000-8000-000000000003', 'p1', `${'y'.repeat(119)}…`, 'y'.repeat(300));
+    note('5c5c5c5c-0000-4000-8000-000000000004', 'p2', 'Étape d’un autre projet');
+
+    const ambiguous = (await h.run(block('terminer', { etape: '1a2b' }))).results[0];
+    assertEquals([ambiguous.status, h.mem.notes.length], ['refused', 4]);
+    assertStringIncludes(ambiguous.message, 'Plusieurs');
+
+    const unknown = (await h.run(block('terminer', { etape: 'deadbeef' }))).results[0];
+    assertEquals([unknown.status, h.mem.notes.length], ['refused', 4]);
+    assertStringIncludes(unknown.message, 'Aucune prochaine étape');
+
+    // Une note d'un autre projet ne se termine pas, même avec son identifiant exact.
+    assertEquals((await h.run(block('terminer', { etape: '5c5c5c5c' }))).results[0].status, 'refused');
+    assertEquals(h.mem.notes.length, 4);
+
+    const done = (await h.run(block('terminer', { etape: '1a2b3c4d' }))).results[0];
+    assertEquals([done.kind, done.status], ['terminer', 'done']);
+    assertEquals(done.message, 'Étape terminée : Brancher les notifications');
+    assertEquals(h.mem.notes.map((n) => n.id.slice(0, 8)), ['1a2b9999', '7e7e7e7e', '5c5c5c5c']);
+
+    const long = (await h.run(block('terminer', { etape: '7e7e7e7e' }))).results[0];
+    assertEquals(long.status, 'done');
+    assertEquals(long.message.includes('y…'), true);
+    assertEquals(h.mem.notes.map((n) => n.id.slice(0, 8)), ['1a2b9999', '5c5c5c5c']);
+  } finally {
+    await h.stop();
+  }
+});
+
 Deno.test('note et question : la note est ajoutée aux prochaines étapes, la question est affichée telle quelle', async () => {
   const h = harness();
   try {

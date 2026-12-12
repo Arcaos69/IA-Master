@@ -163,6 +163,11 @@ export function memoryStore(engineId = 'engine-1') {
       return Promise.resolve();
     },
     notes: (projectId) => Promise.resolve(notes.filter((n) => n.project_id === projectId)),
+    deleteNote(projectId, noteId) {
+      const i = notes.findIndex((n) => n.project_id === projectId && n.id === noteId);
+      if (i >= 0) notes.splice(i, 1);
+      return Promise.resolve();
+    },
     addNote(projectId, title, body) {
       notes.push({ id: newId(), owner_id: 'u', project_id: projectId, task_id: null, title, body, created_at: stamp(), updated_at: stamp() });
       return Promise.resolve();

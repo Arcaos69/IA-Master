@@ -32,6 +32,7 @@ const KIND_LABELS: Record<BlockKind, string> = {
   fusionner: 'Fusion',
   fermer: 'Fermeture',
   note: 'Prochaine étape',
+  terminer: 'Étape terminée',
   question: 'Question pour toi',
 };
 
@@ -80,6 +81,8 @@ function actionTitle(parsed: ParsedBlock): string {
       return `Fermer le chantier ${block.chantier}`;
     case 'note':
       return block.texte;
+    case 'terminer':
+      return `Étape ${block.etape}`;
     case 'question':
       return parseQuestion(block.texte).question;
   }
