@@ -41,6 +41,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { targetKey } from '@/components/ai-picker';
 import { CodeBlock } from '@/components/code-block';
+import { ConversationBackdrop } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
 import { CopyButton } from '@/components/copy-button';
@@ -118,6 +119,8 @@ type ChatViewProps = {
   stickToEnd?: boolean;
   /** Pas de place réservée en haut pour la barre d'onglets flottante du web (une autre barre est déjà posée au-dessus). */
   compactTop?: boolean;
+  /** Couleur du fond animé (celle du projet) ; vermillon par défaut. */
+  tint?: string;
 };
 
 export function ChatView({
@@ -132,6 +135,7 @@ export function ChatView({
   emptyText,
   stickToEnd = true,
   compactTop = false,
+  tint,
 }: ChatViewProps) {
   const theme = useTheme();
   const router = useRouter();
@@ -383,7 +387,7 @@ export function ChatView({
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ThemedView style={styles.flex}>
-        <View ref={root} style={styles.flex}>
+        <ConversationBackdrop hostRef={root} tint={tint}>
         <ScrollView
           ref={scroll}
           style={styles.flex}
@@ -548,7 +552,7 @@ export function ChatView({
             </View>
           </View>
         )}
-        </View>
+        </ConversationBackdrop>
       </ThemedView>
     </KeyboardAvoidingView>
   );
