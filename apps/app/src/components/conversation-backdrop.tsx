@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import { type ComponentRef, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type GestureResponderEvent, type LayoutChangeEvent, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -79,7 +79,7 @@ export function ConversationBackdrop({
   children,
 }: {
   /** Conteneur de la conversation : le parent s'en sert aussi (glisser-déposer de fichiers). */
-  hostRef: RefObject<View | null>;
+  hostRef: RefObject<ComponentRef<typeof View> | null>;
   /** Couleur du projet (le Master) ; sinon le vermillon. */
   tint?: string;
   children: ReactNode;
@@ -269,7 +269,7 @@ function RippleView({ ripple, color }: { ripple: Ripple; color: string }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  layer: { ...StyleSheet.absoluteFillObject, overflow: 'hidden' },
+  layer: { ...StyleSheet.absoluteFill, overflow: 'hidden' },
   halo: { position: 'absolute', aspectRatio: 1, borderRadius: 9999, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', aspectRatio: 1, borderRadius: 9999 },
   glow: { position: 'absolute', left: 0, top: 0, width: GLOW_SIZE, height: GLOW_SIZE, borderRadius: GLOW_SIZE / 2 },
