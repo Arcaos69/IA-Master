@@ -3,6 +3,7 @@
 // directement, ce qui permet de le tester avec une base en mémoire (test/fake-store.ts).
 import type {
   ActionResult,
+  AiChoice,
   ChatEffort,
   ChatMessage,
   ChatMessageStatus,
@@ -43,6 +44,8 @@ export type NewMessage = {
   profile_id?: string | null;
   model?: string | null;
   engine_id?: string | null;
+  /** Message d'erreur visible dans la conversation (réponse en erreur écrite par le moteur). */
+  error?: string | null;
 };
 
 export type MasterChat = { id: string; profile_id: string | null };
@@ -87,6 +90,10 @@ export interface ChantierStore {
   addNote(projectId: string, title: string, body: string): Promise<void>;
   /** Chantiers dont une reprise programmée attend : ils restent dans la file jusqu'à l'heure prévue. Absent = aucun. */
   heldTaskIds?(): Promise<Set<string>>;
+  /** Choix des IA de l'utilisateur (table ai_choices, sa ligne seulement). Absent ou null = réglage par défaut. */
+  aiChoice?(): Promise<AiChoice | null>;
+  /** Écrit l'avis « réponse faite avec une autre IA » sur un message. Absent = pas d'avis. */
+  setNotice?(messageId: string, notice: string): Promise<void>;
 }
 
 const fail = (what: string, error: { message: string } | null): void => {
@@ -266,6 +273,16 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
         .limit(200);
       fail('Reprises programmées illisibles', error);
       return new Set((data ?? []).map((r) => r.task_id as string));
+    },
+    async aiChoice() {
+      // La session du moteur est celle de l'utilisateur : la règle de sécurité ne laisse voir que sa ligne.
+      const { data, error } = await db.from('ai_choices').select('*').limit(1);
+      fail('Choix des IA illisible', error);
+      return data?.[0] ?? null;
+    },
+    async setNotice(messageId, notice) {
+      const { error } = await db.from('chat_messages').update({ notice }).eq('id', messageId);
+      fail('Avis non enregistré', error);
     },
   };
 }

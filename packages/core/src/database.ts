@@ -388,6 +388,21 @@ export type OpenQuestion = {
   asked_at: string;
 };
 
+/**
+ * Choix des IA de l'utilisateur (migration 20261212100000_choix_des_ia.sql) : une ligne par utilisateur. Une valeur
+ * null = réglage par défaut (Master sur Claude Opus, chantiers sur Claude Sonnet).
+ */
+export type AiChoice = {
+  owner_id: string;
+  master_tool: EngineTool | null;
+  master_profile_id: string | null;
+  master_model: string | null;
+  worker_tool: EngineTool | null;
+  worker_profile_id: string | null;
+  worker_model: string | null;
+  updated_at: string;
+};
+
 type Generated = 'id' | 'owner_id' | 'created_at' | 'updated_at';
 
 type TableDef<Row, Insert> = {
@@ -433,6 +448,7 @@ export type Database = {
       >;
       push_config: TableDef<PushConfigRow, Partial<PushConfigRow>>;
       github_connections: TableDef<GithubConnection, Record<never, never>>;
+      ai_choices: TableDef<AiChoice, Partial<Omit<AiChoice, Generated>>>;
       github_device_flows: TableDef<
         GithubDeviceFlowRow,
         Pick<GithubDeviceFlowRow, 'owner_id' | 'device_code' | 'expires_at'> &

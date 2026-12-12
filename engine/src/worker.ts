@@ -14,6 +14,9 @@ import {
   parseRepoUrl,
   pickWorkerProfile,
   type RepoRef,
+  resolveAi,
+  type SavedAi,
+  savedChoice,
   shortId,
   steerClaudeAccount,
   type Task,
@@ -74,7 +77,9 @@ export type WorkerOutcome =
   | { kind: 'failed'; message: string }
   | { kind: 'cancelled' }
   /** Le compte était presque au bout : une reprise est programmée, le chantier attend. */
-  | { kind: 'paused' };
+  | { kind: 'paused' }
+  /** Aucune IA capable de modifier le code n'est prête : le chantier reste en file avec cette explication. */
+  | { kind: 'blocked'; message: string };
 
 const failed = (message: string): WorkerOutcome => ({ kind: 'failed', message });
 
@@ -126,14 +131,19 @@ export async function installKit(codeDir: string, files: readonly KitFile[] = CL
 // ---------------------------------------------------------------------------
 
 /** La conversation du chantier : créée au premier lancement, avec le prompt du Master comme premier message. */
-export async function ensureWorkerChat(deps: WorkerDeps, task: Task, project: { name: string; repo_url: string }): Promise<string> {
+export async function ensureWorkerChat(
+  deps: WorkerDeps,
+  task: Task,
+  project: { name: string; repo_url: string },
+  model: string = WORKER_MODEL,
+): Promise<string> {
   if (task.worker_chat_id) return task.worker_chat_id;
   const chatId = await deps.store.createWorkerChat({
     project_id: task.project_id,
     task_id: task.id,
     title: `Chantier · ${task.title}`.slice(0, 200),
     system_context: buildWorkerContext({ project, task }),
-    model: WORKER_MODEL,
+    model,
     effort: WORKER_EFFORT,
     engine_id: deps.engineId,
   });
@@ -223,11 +233,23 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   }
 
   // 3. La session de travail : le prompt est le dernier message d'Antoine (ou du Master) dans la conversation du chantier.
-  const chatId = await ensureWorkerChat(deps, task, project);
+  // L'IA des chantiers choisie par l'utilisateur (sans choix : Claude Sonnet). Seule une IA qui modifie le code est possible.
+  let saved: SavedAi | null = null;
+  try {
+    saved = savedChoice(await store.aiChoice?.(), 'worker');
+  } catch {
+    // Choix illisible : réglage par défaut.
+  }
+  const chosen = resolveAi('worker', deps.profiles(), saved);
+  if (!chosen.ok) return { kind: 'blocked', message: chosen.message };
+  if (chosen.notice) deps.log(`↳ ${chosen.notice}`);
+  const chatId = await ensureWorkerChat(deps, task, project, chosen.model);
   const last = await store.lastMessage(chatId);
   if (!last || last.role !== 'user') await store.addMessage(chatId, { role: 'user', content: WORKER_CONTINUE_PROMPT });
   const chat = await deps.jobStore.loadChat(chatId);
-  let profile = pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles());
+  // Compte choisi par l'utilisateur s'il est prêt ; sinon le compte le moins chargé (celui de la session déjà commencée d'abord).
+  const pinned = saved?.profileId && chosen.profile.id === saved.profileId ? chosen.profile : null;
+  let profile = pinned ?? pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles()) ?? chosen.profile;
   if (profile && deps.quotas) {
     // Le compte choisi est presque au bout (5 h ou semaine) et un autre est libre : on prend l'autre dès le départ.
     try {
@@ -237,13 +259,12 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       // Sans mesure lisible, le compte choisi par la charge reste le bon.
     }
   }
-  if (!profile) return failed('Aucun compte Claude n’est prêt sur ce moteur : connecte un compte Claude dans le moteur.');
   deps.onProfile?.(task.id, profile.id);
   const job = await store.addMessage(chatId, {
     role: 'assistant',
     status: 'running',
     profile_id: profile.id,
-    model: WORKER_MODEL,
+    model: chosen.model,
     engine_id: deps.engineId,
   });
 

@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  adviceFor,
+  aiName,
+  aiOptions,
+  bestAi,
+  defaultAi,
+  fallbackNotice,
+  masterAutoModelFor,
+  NO_MASTER_AI_MESSAGE,
+  NO_WORKER_AI_MESSAGE,
+  resolveAi,
+  savedChoice,
+  WORKER_EXCEPTION_NOTE,
+  type AiProfile,
+} from './ai-roles.ts';
+import { MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
+
+const claudeModels = [
+  { id: 'opus', label: 'Claude Opus' },
+  { id: 'sonnet', label: 'Claude Sonnet' },
+  { id: 'haiku', label: 'Claude Haiku' },
+];
+const claude = (n: number, ready = true): AiProfile => ({ id: `claude-${n}`, tool: 'claude', label: `Claude (compte ${n}) · a@b.fr`, ready, models: claudeModels });
+const groq: AiProfile = { id: 'groq', tool: 'groq', label: 'Groq', ready: true, models: [{ id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (principal)' }] };
+const openrouter: AiProfile = { id: 'openrouter', tool: 'openrouter', label: 'OpenRouter', ready: true, models: [{ id: 'nvidia/x:free', label: 'Nemotron' }] };
+const gemini: AiProfile = { id: 'antigravity', tool: 'antigravity', label: 'Gemini', ready: true, models: [{ id: '', label: 'Modèle par défaut' }] };
+
+test('conseils du Master : Opus conseillé, Sonnet bien, Gemini correct, Groq et OpenRouter déconseillés, tout est choisissable', () => {
+  assert.equal(adviceFor('master', 'claude', 'opus').badge, 'Conseillé');
+  assert.equal(adviceFor('master', 'claude', 'sonnet').badge, 'Bien');
+  assert.equal(adviceFor('master', 'antigravity', '').badge, 'Correct');
+  for (const tool of ['groq', 'openrouter'] as const) {
+    const a = adviceFor('master', tool, 'x');
+    assert.equal(a.badge, 'Déconseillé');
+    assert.match(a.text, /ne lit pas le code du projet et se trompe plus souvent/);
+  }
+  for (const tool of ['claude', 'antigravity', 'groq', 'openrouter'] as const) assert.equal(adviceFor('master', tool, 'opus').selectable, true);
+  // Le classement suit les conseils.
+  assert.ok(adviceFor('master', 'claude', 'opus').rank > adviceFor('master', 'claude', 'sonnet').rank);
+  assert.ok(adviceFor('master', 'claude', 'haiku').rank > adviceFor('master', 'antigravity').rank);
+  assert.ok(adviceFor('master', 'antigravity').rank > adviceFor('master', 'groq').rank);
+});
+
+test('Gemini en Master : dit la vérité sur le dossier du code (traité comme Groq pour l’instant)', () => {
+  assert.match(adviceFor('master', 'antigravity').text, /suit moins bien les consignes/);
+  assert.match(adviceFor('master', 'antigravity').text, /ne lit pas encore le code du projet/);
+});
+
+test('conseils des chantiers : Sonnet conseillé, Opus très bon, Gemini bientôt, Groq et OpenRouter impossibles', () => {
+  assert.equal(adviceFor('worker', 'claude', 'sonnet').badge, 'Conseillé');
+  const opus = adviceFor('worker', 'claude', 'opus');
+  assert.equal(opus.selectable, true);
+  assert.match(opus.text, /Très bon mais use vite tes limites/);
+  const g = adviceFor('worker', 'antigravity', '');
+  assert.equal(g.badge, 'Bientôt');
+  assert.equal(g.selectable, false);
+  for (const tool of ['groq', 'openrouter'] as const) {
+    const a = adviceFor('worker', tool, 'x');
+    assert.equal(a.badge, 'Impossible');
+    assert.equal(a.selectable, false);
+    assert.match(a.text, /ne peuvent pas modifier les fichiers du projet/);
+  }
+  assert.ok(adviceFor('worker', 'claude', 'sonnet').rank > adviceFor('worker', 'claude', 'opus').rank);
+  assert.match(WORKER_EXCEPTION_NOTE, /exception/);
+});
+
+test('aiOptions : seulement les profils prêts, un par modèle, avec le conseil du rôle', () => {
+  const list = aiOptions('master', [claude(1), claude(2, false), groq]);
+  assert.deepEqual(list.map((o) => `${o.profile.id}:${o.model}`), ['claude-1:opus', 'claude-1:sonnet', 'claude-1:haiku', 'groq:openai/gpt-oss-120b']);
+  assert.equal(list[0].advice.level, 'conseille');
+  // Gemini n'a que le modèle par défaut.
+  assert.equal(aiOptions('master', [gemini])[0].model, '');
+  assert.deepEqual(aiOptions('master', []), []);
+});
+
+test('bestAi : Opus pour le Master, Sonnet pour les chantiers, jamais une IA grisée', () => {
+  assert.equal(bestAi('master', [groq, claude(1), gemini])?.model, 'opus');
+  assert.equal(bestAi('worker', [groq, claude(1), gemini])?.model, 'sonnet');
+  assert.equal(bestAi('master', [groq, gemini])?.profile.id, 'antigravity');
+  assert.equal(bestAi('worker', [groq, gemini, openrouter]), null);
+  assert.equal(bestAi('master', []), null);
+  assert.equal(bestAi('master', [claude(1, false)]), null);
+});
+
+test('savedChoice : lit la bonne moitié de la ligne, null sans outil', () => {
+  const row = { master_tool: 'groq', master_profile_id: 'groq', master_model: 'm', worker_tool: null, worker_profile_id: null, worker_model: null } as const;
+  assert.deepEqual(savedChoice(row, 'master'), { tool: 'groq', profileId: 'groq', model: 'm' });
+  assert.equal(savedChoice(row, 'worker'), null);
+  assert.equal(savedChoice(null, 'master'), null);
+  assert.equal(savedChoice(undefined, 'worker'), null);
+});
+
+test('réglage par défaut : Master Claude Opus, chantiers Claude Sonnet', () => {
+  assert.deepEqual(defaultAi('master'), { tool: 'claude', model: MASTER_MODEL });
+  assert.deepEqual(defaultAi('worker'), { tool: 'claude', model: WORKER_MODEL });
+});
+
+test('resolveAi sans choix : comme avant (Opus pour le Master, Sonnet pour les chantiers)', () => {
+  const m = resolveAi('master', [claude(1), groq], null);
+  assert.ok(m.ok && m.profile.id === 'claude-1' && m.model === 'opus' && m.notice === null && !m.fromChoice);
+  const w = resolveAi('worker', [claude(1), groq], null);
+  assert.ok(w.ok && w.profile.id === 'claude-1' && w.model === 'sonnet' && w.notice === null);
+});
+
+test('resolveAi : le choix prêt est utilisé, compte et modèle compris', () => {
+  const r = resolveAi('master', [claude(1), claude(2), groq], { tool: 'claude', profileId: 'claude-2', model: 'sonnet' });
+  assert.ok(r.ok && r.profile.id === 'claude-2' && r.model === 'sonnet' && r.notice === null && r.fromChoice);
+  const g = resolveAi('master', [claude(1), groq], { tool: 'groq', profileId: 'groq', model: 'openai/gpt-oss-120b' });
+  assert.ok(g.ok && g.profile.id === 'groq' && g.model === 'openai/gpt-oss-120b' && g.advice.level === 'deconseille');
+  const o = resolveAi('worker', [claude(1)], { tool: 'claude', profileId: 'claude-1', model: 'opus' });
+  assert.ok(o.ok && o.model === 'opus');
+});
+
+test('resolveAi : un autre compte du même outil remplace le compte choisi sans avis', () => {
+  const r = resolveAi('worker', [claude(1, false), claude(2)], { tool: 'claude', profileId: 'claude-1', model: 'opus' });
+  assert.ok(r.ok && r.profile.id === 'claude-2' && r.model === 'opus' && r.notice === null);
+});
+
+test('resolveAi : un modèle qui n’existe plus revient au modèle par défaut du rôle', () => {
+  const m = resolveAi('master', [groq], { tool: 'groq', profileId: 'groq', model: 'ancien-modele' });
+  assert.ok(m.ok && m.model === 'openai/gpt-oss-120b');
+  const w = resolveAi('worker', [claude(1)], { tool: 'claude', profileId: 'claude-1', model: 'fable' });
+  assert.ok(w.ok && w.model === 'sonnet');
+});
+
+test('resolveAi : IA choisie pas prête, on se rabat sur la meilleure IA prête avec un avis', () => {
+  const r = resolveAi('master', [claude(1), groq], { tool: 'antigravity', profileId: 'antigravity', model: '' });
+  assert.ok(r.ok);
+  assert.equal(r.profile.id, 'claude-1');
+  assert.equal(r.model, 'opus');
+  assert.equal(r.notice, 'Ton IA choisie n’est pas prête : réponse faite avec Claude 1 · Opus.');
+  const g = resolveAi('master', [groq], { tool: 'claude', profileId: 'claude-1', model: 'opus' });
+  assert.ok(g.ok && g.profile.id === 'groq');
+  assert.equal(g.notice, 'Ton IA choisie n’est pas prête : réponse faite avec Groq · GPT-OSS 120B (principal).');
+});
+
+test('resolveAi : sans choix et sans Claude, le Master répond avec ce qui est prêt (cas des IA gratuites)', () => {
+  const r = resolveAi('master', [groq, openrouter], null);
+  assert.ok(r.ok && r.profile.id === 'groq');
+  assert.match(r.notice ?? '', /^Aucun compte Claude n’est prêt : réponse faite avec Groq/);
+  assert.ok(!(r.notice ?? '').includes('choisie'));
+  const g = resolveAi('master', [openrouter, gemini], null);
+  assert.ok(g.ok && g.profile.id === 'antigravity');
+});
+
+test('resolveAi : un chantier ne se rabat jamais sur une IA qui ne modifie pas le code', () => {
+  const none = resolveAi('worker', [groq, gemini, openrouter], null);
+  assert.deepEqual(none, { ok: false, message: NO_WORKER_AI_MESSAGE });
+  const saved = resolveAi('worker', [groq, gemini], { tool: 'groq', profileId: 'groq', model: 'x' });
+  assert.equal(saved.ok, false);
+  // Un vieux choix impossible (Groq pour les chantiers) est ignoré au profit de Claude.
+  const r = resolveAi('worker', [groq, claude(1)], { tool: 'groq', profileId: 'groq', model: 'x' });
+  assert.ok(r.ok && r.profile.id === 'claude-1' && r.model === 'sonnet');
+  assert.match(r.notice ?? '', /^Ton IA choisie n’est pas prête : chantier fait avec Claude 1 · Sonnet\.$/);
+});
+
+test('resolveAi : aucune IA prête, un message clair qui dit quoi faire', () => {
+  const m = resolveAi('master', [], null);
+  assert.deepEqual(m, { ok: false, message: NO_MASTER_AI_MESSAGE });
+  assert.match(NO_MASTER_AI_MESSAGE, /Réglages/);
+  assert.deepEqual(resolveAi('master', [claude(1, false), { ...groq, ready: false }], { tool: 'groq', profileId: 'groq', model: null }), {
+    ok: false,
+    message: NO_MASTER_AI_MESSAGE,
+  });
+  assert.equal(NO_WORKER_AI_MESSAGE, 'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant). Gemini arrive bientôt.');
+  assert.deepEqual(resolveAi('worker', [], null), { ok: false, message: NO_WORKER_AI_MESSAGE });
+});
+
+test('réactions automatiques : Sonnet quand le choix est Opus, sinon la même IA', () => {
+  assert.equal(masterAutoModelFor('claude', 'opus'), MASTER_AUTO_MODEL);
+  assert.equal(masterAutoModelFor('claude', 'sonnet'), 'sonnet');
+  assert.equal(masterAutoModelFor('claude', 'haiku'), 'haiku');
+  assert.equal(masterAutoModelFor('groq', 'openai/gpt-oss-120b'), 'openai/gpt-oss-120b');
+  assert.equal(masterAutoModelFor('antigravity', ''), '');
+});
+
+test('noms et avis', () => {
+  assert.equal(aiName(claude(2), 'opus'), 'Claude 2 · Opus');
+  assert.equal(aiName(gemini, ''), 'Gemini');
+  assert.equal(fallbackNotice('master', 'Groq', true), 'Ton IA choisie n’est pas prête : réponse faite avec Groq.');
+});

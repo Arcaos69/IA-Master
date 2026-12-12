@@ -1,0 +1,108 @@
+-- Choix des IA : une ligne par utilisateur, propriétaire rempli par la base, isolation entre utilisateurs, valeurs refusées.
+\set ON_ERROR_STOP on
+begin;
+insert into auth.users values ('00000000-0000-0000-0000-0000000000e1'), ('00000000-0000-0000-0000-0000000000e2');
+
+-- Utilisateur A : choisit Claude Sonnet pour son Master et Claude Opus pour ses chantiers.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000e1';
+insert into public.ai_choices (master_tool, master_profile_id, master_model, worker_tool, worker_profile_id, worker_model)
+  values ('claude', 'claude-2', 'sonnet', 'claude', 'claude-1', 'opus');
+
+do $$
+declare v_row public.ai_choices; v_n int;
+begin
+  select * into v_row from public.ai_choices;
+  assert v_row.owner_id = '00000000-0000-0000-0000-0000000000e1', 'propriétaire rempli par la base';
+  assert v_row.master_model = 'sonnet' and v_row.worker_model = 'opus', 'choix enregistrés';
+  assert v_row.updated_at is not null, 'date remplie';
+
+  -- Une seule ligne par utilisateur.
+  begin
+    insert into public.ai_choices (master_tool) values ('groq');
+    raise exception 'une deuxième ligne aurait dû être refusée';
+  exception when unique_violation then null;
+  end;
+
+  -- Tout est facultatif : on revient au réglage par défaut en remettant null.
+  update public.ai_choices set master_tool = null, master_profile_id = null, master_model = null,
+    worker_tool = null, worker_profile_id = null, worker_model = null;
+  get diagnostics v_n = row_count; assert v_n = 1, 'ligne mise à jour';
+  select * into v_row from public.ai_choices;
+  assert v_row.master_tool is null and v_row.worker_model is null, 'retour au réglage par défaut';
+
+  -- Gemini, Groq et OpenRouter sont enregistrables (le conseil ne bloque pas).
+  update public.ai_choices set master_tool = 'antigravity', worker_tool = 'groq';
+  update public.ai_choices set master_tool = 'openrouter';
+
+  -- Valeurs impossibles refusées.
+  begin
+    update public.ai_choices set master_tool = 'chatgpt';
+    raise exception 'un outil inconnu aurait dû être refusé';
+  exception when check_violation then null;
+  end;
+  begin
+    update public.ai_choices set worker_model = '';
+    raise exception 'un modèle vide aurait dû être refusé';
+  exception when check_violation then null;
+  end;
+
+  -- L'API ne supprime jamais la ligne.
+  begin
+    delete from public.ai_choices;
+    raise exception 'la suppression aurait dû être refusée';
+  exception when insufficient_privilege then null;
+  end;
+end;
+$$;
+
+-- Utilisateur B : ne voit rien, ne peut rien changer chez A, a sa propre ligne.
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000e2';
+do $$
+declare v_n int;
+begin
+  select count(*) into v_n from public.ai_choices; assert v_n = 0, 'choix de A invisibles pour B';
+  update public.ai_choices set master_tool = 'groq';
+  get diagnostics v_n = row_count; assert v_n = 0, 'choix de A non modifiables par B';
+  begin
+    insert into public.ai_choices (owner_id, master_tool) values ('00000000-0000-0000-0000-0000000000e1', 'groq');
+    raise exception 'écrire au nom de A aurait dû être refusé';
+  exception when insufficient_privilege then null;
+  end;
+  insert into public.ai_choices (master_tool) values ('antigravity');
+  select count(*) into v_n from public.ai_choices; assert v_n = 1, 'B voit seulement sa ligne';
+  assert (select owner_id from public.ai_choices) = '00000000-0000-0000-0000-0000000000e2', 'ligne de B à B';
+end;
+$$;
+
+-- A retrouve toujours sa ligne intacte.
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000e1';
+do $$
+begin
+  assert (select count(*) from public.ai_choices) = 1, 'A ne voit que sa ligne';
+  assert (select master_tool from public.ai_choices) = 'openrouter', 'ligne de A inchangée par B';
+end;
+$$;
+
+-- Sans connexion (anon) : aucun accès.
+reset role;
+set local role anon;
+do $$
+begin
+  begin
+    perform count(*) from public.ai_choices;
+    raise exception 'anon ne doit rien lire';
+  exception when insufficient_privilege then null;
+  end;
+end;
+$$;
+
+-- Supprimer l'utilisateur supprime son choix.
+reset role;
+do $$
+begin
+  delete from auth.users where id = '00000000-0000-0000-0000-0000000000e1';
+  assert (select count(*) from public.ai_choices) = 1, 'le choix de A part avec son compte, celui de B reste';
+end;
+$$;
+rollback;

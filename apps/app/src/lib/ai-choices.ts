@@ -1,0 +1,35 @@
+// Choix de l'utilisateur : quelle IA fait son Master, laquelle fait ses chantiers (table ai_choices, une ligne par personne).
+import type { AiChoice, AiRole, SavedAi } from '@ia-master/core';
+import { useCallback } from 'react';
+
+import { useAsync } from '@/hooks/use-async';
+import { supabase } from '@/lib/supabase';
+
+function client() {
+  if (!supabase) throw new Error('Supabase n’est pas configuré');
+  return supabase;
+}
+
+/** Ma ligne de choix, ou null si je n'ai encore rien choisi (réglage par défaut). */
+export async function getAiChoice(): Promise<AiChoice | null> {
+  const { data, error } = await client().from('ai_choices').select('*').maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+/** Enregistre mon choix pour un rôle ; `null` revient au réglage par défaut. L'autre rôle n'est pas touché. */
+export async function saveAiChoice(role: AiRole, choice: SavedAi | null): Promise<void> {
+  const columns: Partial<Omit<AiChoice, 'owner_id' | 'updated_at'>> =
+    role === 'master'
+      ? { master_tool: choice?.tool ?? null, master_profile_id: choice?.profileId ?? null, master_model: choice?.model ?? null }
+      : { worker_tool: choice?.tool ?? null, worker_profile_id: choice?.profileId ?? null, worker_model: choice?.model ?? null };
+  // owner_id est rempli par la base (mon identifiant) : une seule ligne par personne.
+  const { error } = await client().from('ai_choices').upsert(columns, { onConflict: 'owner_id' });
+  if (error) throw error;
+}
+
+/** Mon choix d'IA, relu à la demande. `enabled` faux : rien n'est chargé (écrans qui n'en ont pas besoin). */
+export function useAiChoice(enabled = true) {
+  const load = useCallback(() => (enabled ? getAiChoice() : Promise.resolve(null)), [enabled]);
+  return useAsync(load);
+}

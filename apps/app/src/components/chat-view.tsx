@@ -13,7 +13,11 @@ import {
   mergeMessage,
   mergeMessages,
   latestQuestion,
+  MASTER_MODEL,
+  masterEffortFor,
   questionState,
+  resolveAi,
+  savedChoice,
   type Attachment,
   type Chat,
   type ChatMessage,
@@ -50,6 +54,7 @@ import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiChoice } from '@/lib/ai-choices';
 import {
   attachmentUrl,
   deleteChat,
@@ -98,7 +103,7 @@ type ChatViewProps = {
   recommendedModelId?: string;
   /** Remplace le lien de retour et le titre en haut de la discussion. */
   header?: ReactNode;
-  /** Conversation de pilotage ou du Master : comptes Claude seulement, modèle imposé. */
+  /** Ancienne conversation de pilotage : comptes Claude seulement, modèle imposé (le Master, lui, suit le choix de l'utilisateur). */
   pilot?: { model: string; effortLabel: string };
   quickActions?: readonly QuickAction[];
   /** Le Master d'un projet : les blocs d'action de ses réponses s'affichent comme des cartes avec leur état. */
@@ -132,7 +137,7 @@ export function ChatView({
   const router = useRouter();
   const engineState = useEngines();
   const { engines, isOnline, loading: enginesLoading } = engineState;
-  // Pilotage : seulement les comptes Claude, avec le seul modèle prévu.
+  // Ancien pilotage : seulement les comptes Claude, avec le seul modèle prévu. Le Master propose toutes les IA prêtes.
   const targets = useMemo(
     () =>
       pilot
@@ -142,6 +147,8 @@ export function ChatView({
         : engineState.targets,
     [engineState.targets, pilot],
   );
+  // Master : l'IA choisie par l'utilisateur dans Réglages (rien de choisi : Claude Opus, comme avant).
+  const aiChoice = useAiChoice(!!master);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -240,12 +247,28 @@ export function ChatView({
   const { readings: quotaReadings, now: quotaNow } = useQuotas();
   const fallback = useMemo(() => {
     if (!chat || enginesLoading) return null;
+    if (master) {
+      if (aiChoice.loading) return null;
+      const saved = savedChoice(aiChoice.data, 'master');
+      const claude = targets.filter((t) => t.profile.tool === 'claude');
+      // Sans choix enregistré : comme avant (Claude Opus, compte conseillé d'après les limites), tant qu'un Claude est prêt.
+      if (!saved && claude.length > 0) {
+        const d = defaultChoice(claude, { engineId: chat.engine_id, profileId: chat.profile_id }, undefined);
+        if (!d) return null;
+        const withOpus = { target: d.target, model: d.target.profile.models.some((m) => m.id === MASTER_MODEL) ? MASTER_MODEL : d.model };
+        const steered = steerClaudeChoice(claude, withOpus, quotaReadings, !chat.profile_id, quotaNow);
+        return { key: targetKey(steered.target), model: steered.model };
+      }
+      const r = resolveAi('master', targets.map((t) => t.profile), saved);
+      const t = r.ok ? targets.find((x) => x.profile.id === r.profile.id) : undefined;
+      return r.ok && t ? { key: targetKey(t), model: r.model } : null;
+    }
     const route = findModel(recommendedModelId)?.routes.find((r) => r.channel === 'local_engine');
     const d = defaultChoice(targets, { engineId: chat.engine_id, profileId: chat.profile_id, model: chat.model }, route);
     if (!d) return null;
     const steered = steerClaudeChoice(targets, d, quotaReadings, !chat.profile_id, quotaNow);
     return { key: targetKey(steered.target), model: steered.model };
-  }, [chat, enginesLoading, recommendedModelId, targets, quotaReadings, quotaNow]);
+  }, [chat, enginesLoading, recommendedModelId, targets, quotaReadings, quotaNow, master, aiChoice.loading, aiChoice.data]);
   const choice = picked ?? fallback;
 
   const target = useMemo(() => targets.find((t) => targetKey(t) === choice?.key), [targets, choice]);
@@ -342,7 +365,9 @@ export function ChatView({
       : !chat || enginesLoading
         ? 'Recherche de ton IA…'
         : !target || !choice
-          ? 'Aucune IA Claude disponible : vérifie ton serveur dans Réglages.'
+          ? master
+            ? 'Aucune IA prête : connecte-en une dans Réglages.'
+            : 'Aucune IA Claude disponible : vérifie ton serveur dans Réglages.'
           : null;
 
   async function stop() {
@@ -489,7 +514,15 @@ export function ChatView({
               enginesLoading={enginesLoading}
               choice={choice}
               onChoice={setChoice}
-              effortLabel={pilot?.effortLabel}
+              effortLabel={
+                master
+                  ? target?.profile.tool === 'claude'
+                    ? masterEffortFor(choice?.model) === 'high'
+                      ? 'Réflexion élevée'
+                      : 'Réflexion moyenne'
+                    : undefined
+                  : pilot?.effortLabel
+              }
               canAddAi={!pilot}
               // Question en attente : les raccourcis laissent la place (et n'y répondent pas par mégarde).
               quickActions={pinned ? undefined : quickActions}

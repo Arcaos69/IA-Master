@@ -270,9 +270,24 @@ export const MASTER_NO_REPO_NOTE =
   'être lancé. Demande à Antoine de choisir le dépôt dans les infos du projet (carte « GitHub »), et de connecter GitHub ' +
   'dans Réglages si ce n’est pas fait.';
 
+/**
+ * Note du Master quand son IA ne peut pas lire le dossier du code (Groq, OpenRouter, Gemini) : il écrit quand même des
+ * prompts de chantier complets, à partir de la conversation et de l'état des chantiers. Elle remplace la phrase du
+ * contexte qui parle du dossier depot/.
+ */
+export const MASTER_NO_CODE_ACCESS_NOTE =
+  '## Code du projet\nTu ne peux PAS lire le code du projet : ton IA n’a pas accès aux fichiers, et il n’y a pas de dossier ' +
+  'depot/ pour toi (ignore la phrase du contexte qui en parle). N’invente jamais le contenu d’un fichier et ne dis pas que ' +
+  'tu l’as lu. Écris quand même des prompts de chantier complets, à partir de ce qu’Antoine t’a dit et de l’état des ' +
+  'chantiers : l’objectif, le contexte, les contraintes, les critères de fin et les commandes de vérification ; dis à ' +
+  'Claude Code de commencer par lire lui-même le code concerné pour trouver les bons fichiers. Si une information sur le ' +
+  'code te manque et que ça compte, demande-la à Antoine.';
+
 export async function preparePilotCode(o: PilotCodeDeps): Promise<string | null> {
-  // Seul Claude Code reçoit le code : ses outils sont limités à la lecture (Read, Grep, Glob).
   const master = o.chat.kind === 'master';
+  // Seul Claude Code reçoit le code : ses outils sont limités à la lecture (Read, Grep, Glob). Les autres IA du Master
+  // (Groq, OpenRouter, et Gemini : Antigravity n'a pas de mode « lecture seule ») ne le reçoivent pas, et le savent.
+  if (master && o.profile.tool !== 'claude') return MASTER_NO_CODE_ACCESS_NOTE;
   if ((o.chat.kind !== 'pilot' && !master) || o.profile.tool !== 'claude' || !o.chat.project_id) return null;
   const ref = parseRepoUrl(await o.loadRepoUrl(o.chat.project_id).catch(() => ''));
   // Le Master doit savoir pourquoi il n'a pas le code, pour le dire à Antoine au lieu de chercher ailleurs.
