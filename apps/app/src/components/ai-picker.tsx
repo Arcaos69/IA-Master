@@ -1,5 +1,6 @@
 import {
   adviseClaudeAccount,
+  claudeAccountNote,
   claudeFullestWindow,
   claudeUsageLine,
   profileDetail,
@@ -53,6 +54,16 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
     : 'Choisir une IA';
 
   const { readings, now } = useQuotas();
+  // Une phrase quand le compte Claude affiché est gardé alors qu'il est très rempli, ou parce qu'un autre est presque au bout.
+  const accountNote =
+    current?.profile.tool === 'claude'
+      ? claudeAccountNote(
+          readings,
+          [...new Map(targets.filter((x) => x.profile.tool === 'claude' && x.online).map((x) => [x.profile.id, { id: x.profile.id, label: shortProfileLabel(x.profile.label) }])).values()],
+          current.profile.id,
+          now,
+        )
+      : null;
   /** Compte Claude choisi à la main alors qu'un autre est conseillé : on explique avant de changer. */
   const [warning, setWarning] = useState<{ picked: ChatTarget; best: ChatTarget; reason: string } | null>(null);
 
@@ -101,6 +112,11 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
             Compte
           </ThemedText>
           <AccountList targets={targets} selectedKey={choice?.key} onPick={tryAccount} readings={readings} now={now} />
+          {accountNote && (
+            <ThemedText type="small" themeColor="textSecondary" style={styles.accountNote}>
+              {accountNote}
+            </ThemedText>
+          )}
           {canAddAi && (
             <Link href="/reglages" onPress={() => setOpen(false)} style={styles.addAi}>
               <ThemedText type="linkPrimary">+ Ajouter une IA</ThemedText>
@@ -248,6 +264,7 @@ const styles = StyleSheet.create({
   },
   accountText: { flex: 1, minWidth: 0 },
   tick: { width: 8, height: 8, borderRadius: 2, backgroundColor: Accent.primary },
+  accountNote: { paddingHorizontal: Spacing.two },
   addAi: { paddingHorizontal: Spacing.two, paddingVertical: Spacing.two },
   modelsTitle: { marginTop: Spacing.two },
   warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },

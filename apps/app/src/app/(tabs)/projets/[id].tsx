@@ -142,7 +142,12 @@ function MasterHeader({ project, error }: { project: Project; error: string | nu
             {waiting
               ? 'Recherche de ton IA… '
               : resolved.ok
-                ? `${aiName(resolved.profile, resolved.model)}${
+                ? `${
+                    // Le compte (1 ou 2) est choisi d'après les limites au moment d'écrire : l'en-tête n'affiche que l'outil et le modèle.
+                    resolved.profile.tool === 'claude'
+                      ? aiName(resolved.profile, resolved.model).replace(/^Claude \d+/, 'Claude')
+                      : aiName(resolved.profile, resolved.model)
+                  }${
                     resolved.profile.tool === 'claude' ? `, réflexion ${masterEffortFor(resolved.model) === 'high' ? 'élevée' : 'moyenne'}` : ''
                   }. `
                 : ''}

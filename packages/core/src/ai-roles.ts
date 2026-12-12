@@ -3,10 +3,11 @@
 // conversation du Master) et le moteur (réactions automatiques, file des chantiers) s'appuient sur les mêmes règles.
 //
 // Sans choix enregistré, rien ne change : Master sur Claude Opus, chantiers sur Claude Sonnet (MASTER_MODEL, WORKER_MODEL).
-import { shortProfileLabel } from './chat.ts';
-import type { AiChoice, EngineProfile } from './database.ts';
+import { defaultChoice, shortProfileLabel, steerClaudeChoice, type ChatTarget, type TargetChoice } from './chat.ts';
+import type { AiChoice, EngineProfile, QuotaReading } from './database.ts';
 import type { EngineTool } from './domain.ts';
 import { MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
+import { CLAUDE_SWITCH_SETTINGS, claudeFullestWindow, formatDuration, switchThreshold, viewQuota } from './quotas.ts';
 
 export const AI_ROLES = ['master', 'worker'] as const;
 export type AiRole = (typeof AI_ROLES)[number];
@@ -211,6 +212,70 @@ export function resolveAi<P extends AiProfile>(role: AiRole, profiles: readonly 
     notice: fallbackNotice(role, aiName(best.profile, model), Boolean(saved?.tool)),
     fromChoice: Boolean(saved?.tool),
   };
+}
+
+/**
+ * IA proposée à l'ouverture de la conversation du Master (pure : les mesures de quotas et l'heure sont données).
+ * - Sans choix enregistré et avec un Claude prêt : Claude Opus, compte conseillé d'après les limites.
+ * - Avec un choix enregistré : il fixe l'OUTIL et le MODÈLE. Pour Claude, le COMPTE reste choisi d'après les quotas : le
+ *   compte enregistré (ou, dans une conversation déjà commencée, celui de la conversation) n'est que le point de départ.
+ *   Un compte bloqué (seuil de bascule atteint) laisse la place à un compte libre ; une petite différence ne change rien
+ *   (la session et son cache restent sur leur compte). Sans mesure, le point de départ est gardé.
+ * - Gemini, Groq, OpenRouter : aucun changement de compte.
+ * `fresh` (conversation sans compte encore) : le meilleur compte d'emblée ; sinon, le compte de la conversation est gardé
+ * sauf s'il est nettement moins bon ou bloqué.
+ */
+export function masterInitialChoice(
+  targets: ChatTarget[],
+  chat: { engine_id?: string | null; profile_id?: string | null; model?: string | null },
+  saved: SavedAi | null,
+  readings: QuotaReading[] | null | undefined,
+  now: number = Date.now(),
+): TargetChoice | null {
+  const claude = targets.filter((t) => t.profile.tool === 'claude');
+  const fresh = !chat.profile_id;
+  if (!saved && claude.length > 0) {
+    const d = defaultChoice(claude, { engineId: chat.engine_id, profileId: chat.profile_id }, undefined);
+    if (!d) return null;
+    const model = d.target.profile.models.some((m) => m.id === MASTER_MODEL) ? MASTER_MODEL : d.model;
+    return steerClaudeChoice(claude, { target: d.target, model }, readings, fresh, now);
+  }
+  const r = resolveAi('master', targets.map((t) => t.profile), saved);
+  const resolved = r.ok ? targets.find((x) => x.profile.id === r.profile.id) : undefined;
+  if (!r.ok || !resolved) return null;
+  if (r.profile.tool !== 'claude') return { target: resolved, model: r.model };
+  // Point de départ : le compte de la conversation s'il existe encore, sinon le compte enregistré.
+  const own = chat.profile_id
+    ? (claude.find((t) => t.profile.id === chat.profile_id && t.engineId === chat.engine_id) ?? claude.find((t) => t.profile.id === chat.profile_id && t.online))
+    : undefined;
+  const start = own ?? resolved;
+  const model = start.profile.models.some((m) => m.id === r.model) ? r.model : (start.profile.models[0]?.id ?? '');
+  return steerClaudeChoice(claude, { target: start, model }, readings, fresh, now);
+}
+
+/**
+ * Phrase courte pour la liste des comptes : pourquoi le compte Claude affiché est celui-là, ou null s'il n'y a rien à dire.
+ * - Il est très rempli mais gardé : sa semaine se remet bientôt à zéro, ce qui reste serait perdu.
+ * - Un autre compte est presque au bout : celui-ci a le plus de marge.
+ */
+export function claudeAccountNote(
+  readings: QuotaReading[],
+  accounts: { id: string; label: string }[],
+  selectedId: string,
+  now: number = Date.now(),
+): string | null {
+  const me = accounts.find((a) => a.id === selectedId);
+  if (!me || readings.length === 0) return null;
+  const week = readings.find((r) => r.profile_id === selectedId && r.tool === 'claude' && r.window === 'seven_day');
+  const v = week ? viewQuota(week, now) : null;
+  const weekEnd = CLAUDE_SWITCH_SETTINGS.weekEndHours * 3_600_000;
+  if (v && v.usedPct !== null && v.resetsInMs !== null && v.resetsInMs <= weekEnd && v.usedPct >= CLAUDE_SWITCH_SETTINGS.weekSwitchAtUsedPct) {
+    const limit = switchThreshold('seven_day', v.resetsInMs) ?? 100;
+    if (v.usedPct < limit) return `${me.label} gardé : sa semaine se remet à zéro dans ${formatDuration(v.resetsInMs)}, ce qui reste serait perdu.`;
+  }
+  if (claudeFullestWindow(readings, selectedId, now)?.low) return null;
+  const full = accounts.find((a) => a.id !== selectedId && claudeFullestWindow(readings, a.id, now)?.low);
+  return full ? `${full.label} est presque au bout : ${me.label} a le plus de marge.` : null;
 }
 
 /**

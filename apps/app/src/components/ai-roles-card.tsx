@@ -131,6 +131,9 @@ function RoleSection({ role, profiles, row, onSaved }: SectionProps) {
       <ThemedText type="small" themeColor="textSecondary">
         {ROLE_INTRO[role]}
       </ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        Pour Claude, le compte (1 ou 2) est choisi automatiquement selon tes limites ; ton choix fixe le modèle.
+      </ThemedText>
       {role === 'worker' && (
         <ThemedText type="small" themeColor="textSecondary">
           {WORKER_EXCEPTION_NOTE}
