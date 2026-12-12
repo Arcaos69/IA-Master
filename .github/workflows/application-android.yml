@@ -31,6 +31,10 @@ jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Construction d'essai NON BLOQUANTE sur les pull requests seulement : la construction Gradle dépend du réseau
+    # (téléchargement de plugins) et n'a pas pu être essayée hors de GitHub. Sur main (push), la valeur est false :
+    # la vraie construction reste stricte, et l'étape « publier » ne s'exécute que si elle réussit.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
     env:
       # Numéro de version Android : augmente à chaque construction (lu par apps/app/app.config.js).
       ANDROID_VERSION_CODE: ${{ github.run_number }}
@@ -114,12 +118,40 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Cause observée : Gradle n'a pas pu télécharger le plugin « foojay-resolver-convention » 1.0.0 demandé par
+      # node_modules/@react-native/gradle-plugin/settings.gradle.kts. La version de Gradle (9.4.1) est celle que
+      # React Native 0.88 prévoit lui-même (son gradle-wrapper.properties), on ne la change donc pas ; l'erreur
+      # « could not resolve plugin artifact » est un échec de téléchargement vers les dépôts de plugins.
+      # On réessaie jusqu'à 3 fois ; si ça échoue encore, on affiche de quoi diagnostiquer.
       - name: Construire l’APK (Gradle)
         working-directory: apps/app/android
         run: |
-          ./gradlew assembleRelease --no-daemon \
-            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
-            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+          ok=""
+          for essai in 1 2 3; do
+            echo "::group::Gradle, essai $essai sur 3"
+            if ./gradlew assembleRelease --no-daemon \
+              -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
+              -PreactNativeArchitectures=arm64-v8a,armeabi-v7a; then
+              ok=1
+            fi
+            echo "::endgroup::"
+            if [ -n "$ok" ]; then break; fi
+            echo "::warning::Essai $essai échoué."
+            if [ "$essai" -lt 3 ]; then sleep $((essai * 20)); fi
+          done
+          if [ -z "$ok" ]; then
+            echo "::group::Résumé de la construction ratée"
+            echo "--- ./gradlew --version"; ./gradlew --version || true
+            echo "--- fin de gradle/wrapper/gradle-wrapper.properties"; tail -n 8 gradle/wrapper/gradle-wrapper.properties || true
+            echo "--- plugin foojay demandé par React Native"; grep -n foojay "$GITHUB_WORKSPACE/node_modules/@react-native/gradle-plugin/settings.gradle.kts" || true
+            echo "--- accès réseau aux dépôts de plugins"
+            for u in https://plugins.gradle.org/m2/ https://repo.maven.apache.org/maven2/ https://dl.google.com/dl/android/maven2/; do
+              printf '%s -> ' "$u"; curl -s -o /dev/null -m 15 -w '%{http_code}\n' "$u" || echo "injoignable"
+            done
+            echo "::endgroup::"
+            echo "::error title=Construction Gradle échouée::Trois essais ont échoué. Voir le groupe « Résumé de la construction ratée »."
+            exit 1
+          fi
           APK=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
           if [ -z "$APK" ]; then echo "::error::APK introuvable après la construction."; exit 1; fi
           mkdir -p "$GITHUB_WORKSPACE/sortie"
