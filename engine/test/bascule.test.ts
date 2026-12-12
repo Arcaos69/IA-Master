@@ -111,8 +111,17 @@ Deno.test('avant le lancement : assez de quota, mesure périmée ou sans mesure 
   }
 });
 
-Deno.test('avant le lancement : remise à zéro proche → reprise programmée sur le même compte, rien n’est lancé', async () => {
-  const t = chatSetup([reading('claude-1', 95, 20), reading('claude-2', 10, 180)]);
+Deno.test('avant le lancement : remise à zéro proche mais un autre compte libre → on bascule tout de suite, sans attendre', async () => {
+  const t = chatSetup([reading('claude-1', 92, 12), reading('claude-2', 17, 180)]);
+  const calls: ToolRequest[] = [];
+  const runTool: ToolRunner = (req) => (calls.push(req), req.onEvent({ kind: 'final', text: 'Voilà' }), Promise.resolve({}));
+  assertEquals(await processJob(t.job, { ...t.deps, runTool }, new AbortController().signal), 'done');
+  assertEquals(calls.map((c) => c.profile.id), ['claude-2']);
+  assertEquals(t.scheduled, []);
+});
+
+Deno.test('avant le lancement : tous les comptes bloqués, remise à zéro proche → reprise programmée sur le premier libéré, rien n’est lancé', async () => {
+  const t = chatSetup([reading('claude-1', 95, 20), reading('claude-2', 96, 180)]);
   const calls: ToolRequest[] = [];
   const runTool: ToolRunner = (req) => (calls.push(req), Promise.resolve({}));
   const outcome = await processJob(t.job, { ...t.deps, runTool }, new AbortController().signal);
@@ -130,7 +139,8 @@ Deno.test('avant le lancement : remise à zéro proche → reprise programmée s
 
 Deno.test('reprise impossible à programmer (refus, panne) : la demande continue comme avant', async () => {
   for (const failing of [() => Promise.resolve(false), () => Promise.reject(new Error('base en panne'))]) {
-    const t = chatSetup([reading('claude-1', 95, 20)]);
+    // Les deux comptes sont bloqués (un compte sans mesure compterait comme libre) ; Claude 1 se libère le premier.
+    const t = chatSetup([reading('claude-1', 95, 20), reading('claude-2', 96, 180)]);
     const calls: ToolRequest[] = [];
     const runTool: ToolRunner = (req) => (calls.push(req), req.onEvent({ kind: 'final', text: 'Ok' }), Promise.resolve({}));
     const outcome = await processJob(t.job, { ...t.deps, scheduleResume: failing, runTool }, new AbortController().signal);
@@ -221,8 +231,17 @@ Deno.test('pendant la réponse : semaine à 95 % → l’autre compte continue ;
   assertEquals(pacedCalls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
 });
 
-Deno.test('pendant la réponse : mesure à 93 % mais remise à zéro dans 15 min → reprise programmée, texte déjà reçu gardé', async () => {
+Deno.test('pendant la réponse : mesure à 93 % remise à zéro dans 15 min, autre compte libre → on bascule quand même', async () => {
   const t = chatSetup([reading('claude-1', 60, 180), reading('claude-2', 20, 180)]);
+  const calls: ToolRequest[] = [];
+  const runTool = longRun([{ kind: 'delta', text: 'Début du travail' }, limitEvent(93, 15)], calls);
+  assertEquals(await processJob(t.job, { ...t.deps, runTool }, new AbortController().signal), 'done');
+  assertEquals(calls.map((c) => c.profile.id), ['claude-1', 'claude-2']);
+  assertEquals(t.scheduled, []);
+});
+
+Deno.test('pendant la réponse : mesure à 93 % remise à zéro dans 15 min, tous les comptes bloqués → reprise programmée, texte déjà reçu gardé', async () => {
+  const t = chatSetup([reading('claude-1', 60, 180), reading('claude-2', 96, 180)]);
   const calls: ToolRequest[] = [];
   const runTool = longRun([{ kind: 'delta', text: 'Début du travail' }, limitEvent(93, 15)], calls);
   const outcome = await processJob(t.job, { ...t.deps, runTool }, new AbortController().signal);
@@ -490,6 +509,60 @@ Deno.test('chantier : compte presque au bout → pause (rien n’est poussé), r
     assertEquals(requests.length, 1);
     assert(requests[0].prompt.length > 0);
     assertEquals(mem.stateOf(id), 'reported');
+    await manager.stop();
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test('chantier : démarre sur un compte bloqué (remise à zéro proche) mais l’autre compte est libre → part sur l’autre compte, aucune attente', async () => {
+  const root = Deno.makeTempDirSync({ prefix: 'ia-bascule-' });
+  const id = '3f9a1c2b-0000-4000-8000-000000000002';
+  try {
+    const remote = await makeRemote(root);
+    const mem = memoryStore();
+    mem.addProject({ id: 'p1' });
+    mem.addMaster('p1');
+    mem.addTask({ id, project_id: 'p1', title: 'Écran de connexion', branch: chantierBranch(id, 'Écran de connexion'), run_state: 'queued' });
+    const base = Date.now();
+    const readings: QuotaReading[] = [reading('claude-1', 92, 12, base), reading('claude-2', 17, 180, base)];
+    const scheduled: NewResume[] = [];
+    const requests: ToolRequest[] = [];
+    const github: GithubCall = (body) =>
+      Promise.resolve(
+        body.action === 'push_token'
+          ? { ok: true, data: { token: `gho_${'a1B2c3D4e5'.repeat(4)}`, default_branch: 'main' } }
+          : body.action === 'pr'
+            ? { ok: true, data: { pr_number: 7, pr_url: 'https://github.com/antoine/recettes/pull/7' } }
+            : { ok: false, code: 'unknown', message: 'action inconnue' },
+      );
+    const manager = createChantierManager({
+      store: { ...mem.store, heldTaskIds: () => Promise.resolve(new Set<string>()) },
+      jobStore: mem.store,
+      engineId: 'engine-1',
+      engineKind: 'server',
+      profiles: () => [claude1, claude2],
+      runTool: (req) => {
+        requests.push(req);
+        Deno.writeTextFileSync(`${req.cwd}/connexion.ts`, 'export const connexion = true;\n');
+        req.onEvent({ kind: 'final', text: 'Fait.' });
+        return Promise.resolve({});
+      },
+      github,
+      git: createGit(root),
+      remoteUrl: () => remote,
+      chantierDir: (taskId) => `${root}/chantiers/${taskId}`,
+      log: () => {},
+      mergeRetryMs: 0,
+      flushEveryMs: 0,
+      quotas: () => Promise.resolve(readings),
+      scheduleResume: (r) => (scheduled.push(r), Promise.resolve(true)),
+    });
+    await manager.tick();
+    await waitFor(() => mem.stateOf(id) !== 'queued' && mem.stateOf(id) !== 'running', 'le chantier terminé');
+    assertEquals(scheduled, []);
+    assert(requests.length >= 1);
+    assertEquals(requests[0].profile.id, 'claude-2');
     await manager.stop();
   } finally {
     Deno.removeSync(root, { recursive: true });

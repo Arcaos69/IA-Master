@@ -83,12 +83,19 @@ test('bascule : assez de quota, on continue', () => {
   assert.equal(decideClaudeAccount([five('claude-1', 90), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
 });
 
-test('bascule : bas mais la remise à zéro est proche, reprise sur le même compte (+ 1 minute)', () => {
-  const d = decideClaudeAccount([five('claude-1', 95, 20), five('claude-2', 10)], IDS, 'claude-1', now);
-  assert.deepEqual(d, { action: 'programmer', compte: 'claude-1', a: new Date(now + 21 * 60000) });
-  // Pile 30 minutes : encore « proche » ; 31 minutes : on bascule.
-  assert.equal(decideClaudeAccount([five('claude-1', 95, 30), five('claude-2', 10)], IDS, 'claude-1', now).action, 'programmer');
-  assert.equal(decideClaudeAccount([five('claude-1', 95, 31), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
+test('bascule : bas mais la remise à zéro est proche, un autre compte libre : on bascule quand même', () => {
+  // Claude 1 à 92 % sur 5 h, remise à zéro dans 12 min ; Claude 2 à 17 % : on part sur Claude 2.
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 92, 12), five('claude-2', 17)], IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
+  assert.equal(decideClaudeAccount([five('claude-1', 95, 20), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
+  assert.equal(decideClaudeAccount([five('claude-1', 95, 30), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
+  // Claude 1 bloqué, Claude 2 sans mesure : on bascule vers Claude 2.
+  assert.deepEqual(decideClaudeAccount([five('claude-1', 92, 12)], IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
+});
+
+test('bascule : les deux comptes à 92 %, remises à zéro dans 12 et 40 min : reprise sur le premier', () => {
+  const r = [five('claude-1', 92, 12), five('claude-2', 92, 40)];
+  assert.deepEqual(decideClaudeAccount(r, IDS, 'claude-1', now), { action: 'programmer', compte: 'claude-1', a: new Date(now + 13 * 60000) });
+  assert.deepEqual(decideClaudeAccount(r, IDS, 'claude-2', now), { action: 'programmer', compte: 'claude-1', a: new Date(now + 13 * 60000) });
 });
 
 test('bascule : bas, remise à zéro lointaine, un autre compte est libre', () => {
@@ -114,7 +121,7 @@ test('bascule : compte refusé (rejected), même sans pourcentage', () => {
   const refused = reading({ profile_id: 'claude-1', status: 'rejected', used_pct: null, resets_at: at(240) });
   assert.deepEqual(decideClaudeAccount([refused, five('claude-2', 10)], IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
   const soon = reading({ profile_id: 'claude-1', status: 'rejected', used_pct: null, resets_at: at(10) });
-  assert.deepEqual(decideClaudeAccount([soon, five('claude-2', 10)], IDS, 'claude-1', now), { action: 'programmer', compte: 'claude-1', a: new Date(now + 11 * 60000) });
+  assert.deepEqual(decideClaudeAccount([soon, five('claude-2', 10)], IDS, 'claude-1', now), { action: 'basculer', vers: 'claude-2' });
   // L'autre compte est refusé aussi : on attend celui qui revient le premier.
   const other = reading({ profile_id: 'claude-2', status: 'rejected', used_pct: null, resets_at: at(60) });
   assert.deepEqual(decideClaudeAccount([refused, other], IDS, 'claude-1', now), { action: 'programmer', compte: 'claude-2', a: new Date(now + 61 * 60000) });
@@ -151,8 +158,8 @@ test('bascule semaine : 95 % de marge, 99 % dans les dernières 24 h', () => {
   // Dernières 24 h : on use le compte jusqu'à 99 %.
   assert.deepEqual(decideClaudeAccount([week('claude-1', 98, 20 * 60), five('claude-2', 10)], IDS, 'claude-1', now), { action: 'continuer' });
   assert.equal(decideClaudeAccount([week('claude-1', 99, 20 * 60), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
-  // Semaine qui se remet à zéro dans 30 min : on attend ce compte.
-  assert.equal(decideClaudeAccount([week('claude-1', 99.5, 20), five('claude-2', 10)], IDS, 'claude-1', now).action, 'programmer');
+  // Semaine qui se remet à zéro dans 20 min mais un autre compte est libre : on bascule.
+  assert.equal(decideClaudeAccount([week('claude-1', 99.5, 20), five('claude-2', 10)], IDS, 'claude-1', now).action, 'basculer');
 });
 
 test('bascule : vers le compte le moins rempli sur sa jauge la plus remplie (5 h ou semaine)', () => {
