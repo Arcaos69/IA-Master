@@ -279,8 +279,18 @@ async function parcoursQuestion() {
   await etape('la conversation avec la question tient en 360 px', () => verifierLargeur(page, 'projet-question'));
   await page.screenshot({ path: `${out}question-panneau.png` });
 
-  await etape('le bouton du choix conseillé est actif', () =>
-    page.getByRole('button', { name: `${conseille} (conseillé)`, exact: true }).click({ timeout: 30_000 }),
+  // Le choix existe deux fois : dans le panneau épinglé et dans la carte de la conversation (« Question pour toi »).
+  const nomChoix = `${conseille} (conseillé)`;
+  await etape('la carte de la conversation montre aussi le choix conseillé', () =>
+    page
+      .getByRole('group', { name: /^Question pour toi/ })
+      .getByRole('button', { name: nomChoix, exact: true })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: 30_000 }),
+  );
+  await etape('le bouton du choix conseillé du panneau est actif', () =>
+    panneau.getByRole('button', { name: nomChoix, exact: true }).click({ timeout: 30_000 }),
   );
   await etape('la réponse apparaît dans la conversation', () =>
     visible(`Réponse à ta question « ${question} » : ${conseille}`, { exact: true }).waitFor({ timeout: 15_000 }),
