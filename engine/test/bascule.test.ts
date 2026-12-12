@@ -139,7 +139,8 @@ Deno.test('avant le lancement : tous les comptes bloqués, remise à zéro proch
 
 Deno.test('reprise impossible à programmer (refus, panne) : la demande continue comme avant', async () => {
   for (const failing of [() => Promise.resolve(false), () => Promise.reject(new Error('base en panne'))]) {
-    const t = chatSetup([reading('claude-1', 95, 20)]);
+    // Les deux comptes sont bloqués (un compte sans mesure compterait comme libre) ; Claude 1 se libère le premier.
+    const t = chatSetup([reading('claude-1', 95, 20), reading('claude-2', 96, 180)]);
     const calls: ToolRequest[] = [];
     const runTool: ToolRunner = (req) => (calls.push(req), req.onEvent({ kind: 'final', text: 'Ok' }), Promise.resolve({}));
     const outcome = await processJob(t.job, { ...t.deps, scheduleResume: failing, runTool }, new AbortController().signal);
