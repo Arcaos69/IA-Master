@@ -113,7 +113,50 @@ L'installateur n'est pas signé : Windows affiche un avertissement.
 
 - **Ordinateur et mobile (web)** : ouvrir le site, puis « Installer l'application » dans Chrome/Edge, ou
   « Partager > Sur l'écran d'accueil » dans Safari (manifeste PWA dans `apps/app/public`).
-- **App native Android / iPhone** : `cd apps/app && npx eas-cli@latest build --profile apercu`
-  (compte Expo gratuit requis ; pour iPhone, un compte Apple Developer est nécessaire). Définir
-  `EXPO_PUBLIC_SUPABASE_URL` et `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` dans les variables d'environnement EAS.
+- **Application Android (fichier .apk)** : fabriquée par GitHub, sans compte Expo. Sur ton téléphone :
+  1. Ouvre le site IA Master, va dans Réglages > Applications, touche « Application Android » (ou ouvre
+     `https://github.com/Arcaos69/IA-Master/releases/download/android/IA-Master.apk`).
+  2. Si Android le demande, autorise ton navigateur à installer des applications (« Autoriser depuis cette source »).
+  3. Ouvre le fichier téléchargé et touche « Installer ».
+
+  Ensuite, l'app regarde au démarrage s'il existe une version plus récente et affiche un bandeau « Mettre à jour ».
+  Les notifications ne sont pas encore dans l'application Android (il faudra un projet Firebase) : garde l'app
+  ouverte ou utilise le site.
+- **App iPhone** : pas encore (compte Apple Developer nécessaire).
 - Icônes : `python3 apps/app/scripts/generate-icons.py`.
+
+### Fabrication de l'APK (workflow « Application Android »)
+
+`.github/workflows/application-android.yml` lance `expo prebuild --platform android` (le dossier `android/` n'est
+jamais dans le dépôt), puis Gradle `assembleRelease`. Le numéro de version Android (`versionCode`) vaut le numéro de
+construction GitHub (`ANDROID_VERSION_CODE`, lu par `apps/app/app.config.js`) : il augmente à chaque fois.
+En pull request, l'APK est construit avec des valeurs factices, sans signature officielle ni publication. Sur `main`,
+il est signé avec la clé secrète puis publié dans la release au tag fixe `android` (pré-version, jamais « latest » :
+le lien du moteur et la release `bureau` ne bougent pas), avec `version.json` (numéro et date) que l'app lit pour
+proposer les mises à jour. Sur `main`, la construction échoue avec un message clair si un secret de signature manque.
+
+### Créer la clé de signature Android (une seule fois, sous Windows)
+
+Android n'accepte une mise à jour que si l'APK est signé par **la même clé** que la version déjà installée. Cette
+clé est secrète : le dépôt est public, elle ne doit **jamais** y être ajoutée, ni envoyée dans un chat. Elle vit
+seulement dans les secrets GitHub (et dans une sauvegarde à toi). Si tu la perds, il faudra désinstaller l'app puis
+la réinstaller.
+
+1. Ouvre PowerShell (menu Démarrer > « PowerShell ») et installe Java : `winget install Microsoft.OpenJDK.17`.
+   Ferme puis rouvre PowerShell.
+2. Va dans un dossier à toi, hors du dépôt : `cd $HOME\Documents`.
+3. Choisis un mot de passe long (lettres et chiffres seulement) et note-le dans ton gestionnaire de mots de passe.
+   Crée la clé en remplaçant `MOTDEPASSE` par ce mot de passe (une seule commande, sur une seule ligne) :
+   `keytool -genkeypair -keystore ia-master.jks -alias ia-master -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12 -dname "CN=IA Master" -storepass MOTDEPASSE -keypass MOTDEPASSE`
+4. Le fichier `ia-master.jks` est créé. **Fais-en tout de suite une copie de sauvegarde** (clé USB ou coffre de mots de
+   passe) : c'est ta seule copie.
+5. Copie son contenu en texte : `[Convert]::ToBase64String([IO.File]::ReadAllBytes("ia-master.jks")) | Set-Clipboard`
+6. Sur GitHub, ouvre le dépôt, puis Settings > Secrets and variables > Actions > « New repository secret ».
+   Crée ces 4 secrets (nom exact, puis valeur) :
+   - `ANDROID_KEYSTORE_BASE64` : colle ce que tu as copié à l'étape 5 (Ctrl+V) ;
+   - `ANDROID_KEYSTORE_PASSWORD` : ton mot de passe ;
+   - `ANDROID_KEY_ALIAS` : `ia-master` ;
+   - `ANDROID_KEY_PASSWORD` : le même mot de passe.
+7. Vide le presse-papiers (copie un mot au hasard) et ne mets jamais `ia-master.jks` dans le dépôt.
+8. Relance le workflow « Application Android » (Actions > Application Android > Run workflow, branche `main`) : au
+   bout de quelques minutes, l'APK est dans la release « android ».

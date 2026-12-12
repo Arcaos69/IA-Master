@@ -35,8 +35,8 @@ function NativeNotifications() {
     <ThemedView type="backgroundElement" style={styles.card}>
       <ThemedText type="smallBold">Notifications</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Bientôt dans l’app mobile. En attendant, ouvre IA Master dans ton navigateur : tu peux déjà les activer depuis
-        cette carte.
+        Les notifications arrivent bientôt dans l’application Android. En attendant, garde IA Master ouverte ou utilise
+        le site.
       </ThemedText>
     </ThemedView>
   );

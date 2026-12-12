@@ -3,6 +3,7 @@ import './storage-polyfill';
 
 import type { Database } from '@ia-master/core';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { AppState, Platform } from 'react-native';
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -23,3 +24,14 @@ export const supabase: SupabaseClient<Database> | null = isSupabaseConfigured
       },
     })
   : null;
+
+// Sur téléphone, le jeton de session ne se renouvelle que pendant que l'app est ouverte : sans cela, une session
+// gardée longtemps en arrière-plan serait périmée au retour. (Le navigateur gère déjà cela seul.)
+if (supabase && canPersist && Platform.OS !== 'web') {
+  const refreshWhileActive = (state: string | null | undefined) => {
+    if (state === 'active') supabase.auth.startAutoRefresh();
+    else supabase.auth.stopAutoRefresh();
+  };
+  refreshWhileActive(AppState.currentState);
+  AppState.addEventListener('change', refreshWhileActive);
+}

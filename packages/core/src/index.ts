@@ -22,3 +22,4 @@ export * from './master.ts';
 export * from './ai-roles.ts';
 export * from './agents.ts';
 export * from './markdown.ts';
+export * from './android-update.ts';
