@@ -59,11 +59,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      # Le runner ubuntu-latest a déjà un SDK Android : on affiche où il est, pour savoir où chercher si ça casse.
+      - name: Diagnostic Android (SDK du runner)
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-<vide>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<vide>}"
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "--- ls $SDK"; ls "$SDK" || true
+          echo "--- ls $SDK/build-tools"; ls "$SDK/build-tools" || true
+          echo "--- ls $SDK/cmdline-tools"; ls "$SDK/cmdline-tools" || true
       - run: npm ci
 
       - name: Adresse d’IA Master (publique)
@@ -92,6 +100,18 @@ jobs:
         working-directory: apps/app
         run: npx expo prebuild --platform android --no-install
 
+      # Gradle télécharge seul les paquets Android manquants, à condition que leurs licences soient acceptées.
+      - name: Accepter les licences Android
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          echo "sdkmanager : ${SDKMANAGER:-introuvable}"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || true
+          else
+            echo "::warning::sdkmanager introuvable dans $SDK/cmdline-tools : les licences ne sont pas acceptées ici, Gradle peut échouer s'il doit télécharger un paquet."
+          fi
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Construire l’APK (Gradle)
@@ -117,7 +137,15 @@ jobs:
         run: |
           KEYSTORE="$RUNNER_TEMP/ia-master.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
-          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          # Dernière version de build-tools installée (celle du runner, ou celle que Gradle vient de télécharger).
+          APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error title=apksigner introuvable::Aucun apksigner dans $SDK/build-tools. Contenu :"
+            ls "$SDK/build-tools" || true
+            exit 1
+          fi
+          echo "apksigner : $APKSIGNER"
           "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             sortie/IA-Master.apk
