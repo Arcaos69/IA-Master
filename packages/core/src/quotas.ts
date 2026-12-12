@@ -62,8 +62,6 @@ export const CLAUDE_SWITCH_SETTINGS = {
    */
   weekEndSwitchAtUsedPct: 99,
   weekEndHours: 24,
-  /** Si la remise à zéro arrive dans ce délai (minutes), on attend plutôt que de changer de compte. */
-  resetSoonMinutes: 30,
   /** Marge après la remise à zéro avant de reprendre (minutes). */
   resumeMarginMinutes: 1,
 };
@@ -194,10 +192,10 @@ function accountState(readings: QuotaReading[], id: string, now: number, setting
  *  - le compte actuel a de la marge (moins de 90 % sur 5 h, moins de 95 % sur la semaine, 99 % si elle se remet à zéro
  *    dans 24 h), ou aucune mesure : on continue (sur refus, le filet de sécurité est le
  *    changement de compte après coup de processJob) ;
- *  - sinon, si sa remise à zéro arrive dans 30 min ou moins : on reprendra sur CE compte juste après ;
- *  - sinon on bascule vers un autre compte prêt qui n'est pas bloqué, le moins rempli (jauge la plus remplie des deux). Un autre compte SANS mesure compte comme libre :
- *    sans mesure (jeton illisible), mieux vaut le tenter que programmer une attente, comme avant cette fonction ;
- *  - sinon on programme la reprise sur le compte qui se réinitialise le premier.
+ *  - sinon, si un autre compte prêt n'est pas bloqué, on bascule vers le moins rempli (jauge la plus remplie des deux),
+ *    même si la remise à zéro du compte actuel est toute proche : mieux vaut travailler tout de suite que d'attendre.
+ *    Un autre compte SANS mesure (jeton illisible) compte comme libre : mieux vaut le tenter que programmer une attente ;
+ *  - sinon (tous les comptes sont bloqués) on programme la reprise sur le compte qui se remet à zéro le premier.
  * `profileIds` = comptes Claude prêts. `now` en millisecondes.
  */
 export function decideClaudeAccount(
@@ -210,9 +208,6 @@ export function decideClaudeAccount(
   const current = accountState(readings, currentId, now, settings);
   if (!current.blocked) return { action: 'continuer' };
   const marginMs = settings.resumeMarginMinutes * 60_000;
-  if (current.freeInMs !== null && current.freeInMs <= settings.resetSoonMinutes * 60_000) {
-    return { action: 'programmer', compte: currentId, a: new Date(now + current.freeInMs + marginMs) };
-  }
   const others = profileIds
     .filter((id) => id !== currentId)
     .map((id) => ({ id, state: accountState(readings, id, now, settings) }));
