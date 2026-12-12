@@ -6,8 +6,10 @@ import {
   MAX_PARALLEL_CHANTIERS,
   RUN_STATE_LABELS,
   chantierTone,
+  finishedDate,
   isFinished,
   parseAutoMessage,
+  shelfOf,
   shortId,
   type ChantierTone,
   type RunState,
@@ -200,8 +202,13 @@ export function isCorrection(task: Pick<Task, 'run_state' | 'attempt'>, correcti
 /**
  * Colonne d'un chantier. Les brouillons (jamais lancés) n'ont pas de colonne : le Master ne les pilote pas encore.
  * La fusion en cours reste dans « Fusionné » (la carte garde son état « Fusion en cours »).
+ * Un chantier terminé change de colonne avec le temps, puis n'en a plus (Historique) : voir shelfOf.
  */
-export function columnOf(task: Pick<Task, 'run_state' | 'attempt'>, corrections: number | null = null): AgentColumnId | null {
+export function columnOf(
+  task: Pick<Task, 'run_state' | 'attempt'> & Partial<Pick<Task, 'finished_at' | 'updated_at'>>,
+  corrections: number | null = null,
+  now: number = Date.now(),
+): AgentColumnId | null {
   switch (task.run_state) {
     case 'draft':
       return null;
@@ -211,10 +218,13 @@ export function columnOf(task: Pick<Task, 'run_state' | 'attempt'>, corrections:
     case 'reported':
       return 'review';
     case 'merging':
-    case 'merged':
       return 'merged';
-    default:
+    case 'failed':
       return 'closed';
+    default: {
+      const shelf = shelfOf(task, now);
+      return shelf === 'history' ? null : shelf;
+    }
   }
 }
 
@@ -243,6 +253,8 @@ export type AgentCard = {
   /** « travaille depuis 12 min », « attend depuis 3 h 02 », « a duré 1 h 20 ». */
   elapsedText: string;
   updatedAt: string;
+  /** Date de fin d'un chantier terminé, sinon null. */
+  finishedAt: string | null;
 };
 
 function elapsedFor(task: Task, passes: readonly AgentMessage[], now: number): { ms: number; text: string } {
@@ -251,7 +263,8 @@ function elapsedFor(task: Task, passes: readonly AgentMessage[], now: number): {
     return Number.isFinite(t) ? t : now;
   };
   if (isFinished(task.run_state) || task.run_state === 'failed') {
-    const ms = Math.max(0, at(task.updated_at) - at(task.created_at));
+    const end = isFinished(task.run_state) ? (finishedDate(task) ?? task.updated_at) : task.updated_at;
+    const ms = Math.max(0, at(end) - at(task.created_at));
     return { ms, text: `a duré ${formatSpan(ms)}` };
   }
   if (task.run_state === 'running') {
@@ -275,7 +288,7 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
     const worker = index.worker.get(task.id) ?? [];
     const passes = worker.filter(isPass);
     const known = input.chats.some((c) => c.kind === 'worker' && c.task_id === task.id);
-    const column = columnOf(task, known ? correctionPrompts(worker).length : null);
+    const column = columnOf(task, known ? correctionPrompts(worker).length : null, now);
     if (!column) continue;
     const last = [...passes].reverse().find((m) => m.profile_id || m.model) ?? null;
     const elapsed = elapsedFor(task, passes, now);
@@ -300,6 +313,7 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
       elapsedMs: elapsed.ms,
       elapsedText: elapsed.text,
       updatedAt: task.updated_at,
+      finishedAt: isFinished(task.run_state) ? finishedDate(task) : null,
     });
   }
   return cards.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) * -1 || a.id.localeCompare(b.id));
@@ -315,9 +329,10 @@ export function buildBoard(cards: readonly AgentCard[], finishedPerColumn = 12):
   return AGENT_COLUMNS.map(({ id, label }) => {
     const own = cards.filter((c) => c.column === id);
     const done = id === 'merged' || id === 'closed';
-    const sorted = [...own].sort((a, b) => (done ? b.updatedAt.localeCompare(a.updatedAt) : a.updatedAt.localeCompare(b.updatedAt)));
-    // Une fusion en cours se voit toujours, même parmi beaucoup de chantiers fusionnés.
-    const shown = done ? sorted.filter((c, i) => i < finishedPerColumn || c.state === 'merging') : sorted;
+    const date = (c: AgentCard) => c.finishedAt ?? c.updatedAt;
+    const sorted = [...own].sort((a, b) => (done ? date(b).localeCompare(date(a)) : a.updatedAt.localeCompare(b.updatedAt)));
+    // Une fusion en cours, ou un échec qui attend une décision, se voit toujours parmi les chantiers terminés.
+    const shown = done ? sorted.filter((c, i) => i < finishedPerColumn || c.state === 'merging' || c.state === 'failed') : sorted;
     return { id, label, cards: shown, hidden: sorted.length - shown.length };
   });
 }

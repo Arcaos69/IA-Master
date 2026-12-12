@@ -43,6 +43,7 @@ export function fixtureTask(over: Partial<Task> = {}): Task {
     attention: '',
     engine_id: null,
     queued_at: null,
+    finished_at: null,
     ...over,
   };
 }

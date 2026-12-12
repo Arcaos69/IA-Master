@@ -81,6 +81,78 @@ export function isOpen(state: RunState): boolean {
   return !isFinished(state);
 }
 
+// ---------------------------------------------------------------------------
+// Rangement des chantiers terminés : « Fusionné » → « Fermé » → « Historique »
+// C'est un affichage calculé selon l'heure : l'état réel (run_state) ne change pas et rien n'est supprimé.
+// ---------------------------------------------------------------------------
+
+const HOUR_MS = 3_600_000;
+/** Temps passé dans « Fusionné » après la fusion. */
+export const MERGED_COLUMN_MS = 24 * HOUR_MS;
+/** Temps passé dans « Fermé » avant de partir dans l'Historique. */
+export const CLOSED_COLUMN_MS = 7 * 24 * HOUR_MS;
+
+type Dated = Partial<Pick<Task, 'finished_at' | 'updated_at'>>;
+
+/** Date de fin d'un chantier terminé : finished_at, ou à défaut updated_at (ancienne base). null si rien n'est lisible. */
+export function finishedDate(task: Dated): string | null {
+  for (const date of [task.finished_at, task.updated_at]) {
+    if (date && Number.isFinite(Date.parse(date))) return date;
+  }
+  return null;
+}
+
+/**
+ * Où ranger un chantier terminé : 'merged' (colonne « Fusionné »), 'closed' (colonne « Fermé ») ou 'history'.
+ * null : le chantier n'est pas terminé (un échec attend une décision, une fusion est en cours), il n'est jamais rangé.
+ */
+export function shelfOf(task: Pick<Task, 'run_state'> & Dated, now: number): 'merged' | 'closed' | 'history' | null {
+  if (!isFinished(task.run_state)) return null;
+  const date = finishedDate(task);
+  // Aucune date lisible : on ne cache pas le chantier.
+  const age = date ? now - Date.parse(date) : 0;
+  const mergedFor = task.run_state === 'merged' ? MERGED_COLUMN_MS : 0;
+  // L'horloge de l'appareil peut retarder sur celle de la base (âge négatif) : seul un « merged » va dans « Fusionné ».
+  if (mergedFor > 0 && age < mergedFor) return 'merged';
+  return age < mergedFor + CLOSED_COLUMN_MS ? 'closed' : 'history';
+}
+
+export function isArchived(task: Pick<Task, 'run_state'> & Dated, now: number): boolean {
+  return shelfOf(task, now) === 'history';
+}
+
+/** La même règle que isArchived, écrite pour la base (filtre « or » de PostgREST). */
+export function historyFilter(now: number): string {
+  const before = (ms: number) => new Date(now - ms).toISOString();
+  return [
+    `and(run_state.eq.merged,finished_at.lte.${before(MERGED_COLUMN_MS + CLOSED_COLUMN_MS)})`,
+    `and(run_state.in.(closed,cancelled),finished_at.lte.${before(CLOSED_COLUMN_MS)})`,
+  ].join(',');
+}
+
+/** Motif « ilike » qui cherche ce texte tel quel dans un titre (« % » et « _ » ne sont pas des jokers). */
+export function titlePattern(search: string): string {
+  // « * » vaut « % » pour PostgREST et ne s'échappe pas : on le remplace par « un caractère quelconque ».
+  return `%${search.trim().replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_')}%`;
+}
+
+const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+
+/** Regroupe une liste déjà triée par mois de fin : « Décembre 2026 ». */
+export function groupByMonth<T extends Dated>(list: readonly T[]): { label: string; items: T[] }[] {
+  const groups: { label: string; items: T[] }[] = [];
+  for (const item of list) {
+    const date = finishedDate(item);
+    const d = date ? new Date(date) : null;
+    const month = d ? `${MONTHS[d.getMonth()]} ${d.getFullYear()}` : 'date inconnue';
+    const label = month.charAt(0).toUpperCase() + month.slice(1);
+    const last = groups.at(-1);
+    if (last?.label === label) last.items.push(item);
+    else groups.push({ label, items: [item] });
+  }
+  return groups;
+}
+
 /**
  * Colonne tasks.status qui correspond à l'état d'un chantier (elle sert à l'accueil Atelier et aux notifications) :
  * fini ou abandonné → « Fini » ; attend Antoine (attention) → « À relire » ; pas lancé → « À faire » ; sinon « En cours ».

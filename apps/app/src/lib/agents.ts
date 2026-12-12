@@ -1,6 +1,6 @@
 // Données de l'écran « Agents » : les chantiers lancés, leurs sessions de travail et la conversation du Master de
 // chaque projet. Rien n'est écrit ici : lecture seule. La transformation est dans @ia-master/core (agents.ts).
-import type { AgentChat, AgentInput, AgentMessage, Task } from '@ia-master/core';
+import { isArchived, type AgentChat, type AgentInput, type AgentMessage, type Task } from '@ia-master/core';
 
 import { supabase } from '@/lib/supabase';
 
@@ -31,7 +31,10 @@ export async function loadAgentsData(): Promise<AgentInput> {
   if (open.error) throw open.error;
   const byId = new Map<string, Task>();
   for (const t of [...recent.data, ...open.data]) byId.set(t.id, t);
-  const tasks = [...byId.values()];
+  // Les chantiers partis dans l'Historique ne sont plus au tableau : inutile de charger leurs messages. Seuls des
+  // chantiers terminés sont rangés, jamais un chantier ouvert ou en échec.
+  const now = Date.now();
+  const tasks = [...byId.values()].filter((t) => !isArchived(t, now));
 
   const [workerChats, masterChats] = await Promise.all([
     tasks.length ? db.from('chats').select('id,kind,task_id,project_id').eq('kind', 'worker').in('task_id', tasks.map((t) => t.id)) : null,
