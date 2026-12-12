@@ -5,12 +5,13 @@
 //   ```fusionner  {"chantier": "3f9a1c2b"}                   fusionner la PR (après vérification côté serveur)
 //   ```fermer     {"chantier": "3f9a1c2b", "raison": "…"}     abandonner un chantier
 //   ```note       {"texte": "…"}                              ajouter une « prochaine étape »
+//   ```terminer   {"etape": "1a2b3c4d"}                       marquer une prochaine étape comme faite (elle disparaît)
 //   ```question   {"texte": "…"}                              demander une décision à Antoine
 //
 // L'analyse est stricte : un seul objet JSON par bloc, types vérifiés, aucune clé inconnue. Un bloc invalide n'est pas
 // exécuté : l'erreur est renvoyée au Master (et affichée à Antoine), jamais ignorée en silence.
 
-export const BLOCK_KINDS = ['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'question'] as const;
+export const BLOCK_KINDS = ['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'terminer', 'question'] as const;
 export type BlockKind = (typeof BLOCK_KINDS)[number];
 
 export type MasterBlock =
@@ -19,6 +20,7 @@ export type MasterBlock =
   | { kind: 'fusionner'; chantier: string }
   | { kind: 'fermer'; chantier: string; raison: string }
   | { kind: 'note'; texte: string }
+  | { kind: 'terminer'; etape: string }
   | { kind: 'question'; texte: string };
 
 /** Erreur d'un bloc dont la clôture manque : pendant que le Master écrit, ce n'est pas une faute, juste un bloc pas fini. */
@@ -139,6 +141,9 @@ function validate(kind: BlockKind, fields: Fields): MasterBlock {
     case 'note':
       onlyKeys(fields, ['texte']);
       return { kind, texte: text(fields, 'texte', 1, 2000) };
+    case 'terminer':
+      onlyKeys(fields, ['etape']);
+      return { kind, etape: text(fields, 'etape', 1, 36) };
     case 'question':
       onlyKeys(fields, ['texte']);
       return { kind, texte: text(fields, 'texte', 1, 1000) };

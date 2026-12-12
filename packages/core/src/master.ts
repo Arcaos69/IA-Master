@@ -79,6 +79,10 @@ const EXAMPLES = [
   '{"texte": "Brancher les notifications sur l’écran Réglages."}',
   '```',
   '',
+  '```terminer',
+  '{"etape": "1a2b3c4d"}',
+  '```',
+  '',
   '```question',
   '{"texte": "Un seul écran ou deux pour la connexion ?\\nPourquoi : le chantier de la connexion est arrêté tant que tu n’as pas choisi.\\n- Un seul écran (conseillé)\\n- Deux écrans"}',
   '```',
@@ -117,6 +121,7 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     '- fusionner : fusionne la PR du chantier (squash). Le serveur vérifie tout lui-même, voir plus bas.',
     '- fermer : abandonne un chantier non fusionné (la PR est fermée). Donne la raison.',
     '- note : ajoute une « prochaine étape » au projet.',
+    '- terminer : marque une prochaine étape comme faite (elle disparaît de la liste). Utilise-le quand le travail de l’étape est vraiment fini (PR fusionnée, décision prise). Donne l’identifiant entre crochets de l’état des prochaines étapes.',
     '- question : seulement quand une décision d’Antoine est vraiment indispensable (il est prévenu). Sinon, avance.',
     '',
     '## Poser une question à Antoine',
@@ -183,6 +188,19 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     .concat('\n');
 }
 
+/**
+ * Texte d'une prochaine étape. Une note du Master longue est enregistrée avec un titre coupé (« début… ») ET le texte
+ * entier en corps : on n'affiche alors que le corps. Une note avec un vrai titre et un corps reste « titre : corps ».
+ */
+export function noteText(note: Pick<Note, 'title' | 'body'>): string {
+  const title = note.title.trim();
+  const body = note.body.trim();
+  if (!body) return title;
+  if (!title) return body;
+  const start = title.replace(/…$/, '').trimEnd().replace(/\s+/g, ' ');
+  return body.replace(/\s+/g, ' ').startsWith(start) ? body : `${title} : ${body}`;
+}
+
 function oneLine(s: string, max: number): string {
   const flat = s.replace(/[\u0000-\u001f\u007f`]+/g, ' ').replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
@@ -218,7 +236,7 @@ export function buildMasterStateNote(input: { project: Pick<Project, 'auto_merge
   const notes = [...(input.notes ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, STATE_NOTES_SHOWN);
   if (notes.length) {
     lines.push('Prochaines étapes notées :');
-    for (const n of notes) lines.push(`- ${oneLine([n.title, n.body].filter((x) => x.trim()).join(' : '), 200)}`);
+    for (const n of notes) lines.push(`- [${shortId(n.id)}] ${oneLine(noteText(n), 200)}`);
   }
   return lines.join('\n');
 }

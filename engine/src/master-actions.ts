@@ -12,6 +12,7 @@ import {
   isFinished,
   type MasterBlock,
   MAX_OPEN_CHANTIERS,
+  noteText,
   parseMasterBlocks,
   parseRepoUrl,
   RUN_STATE_LABELS,
@@ -176,6 +177,17 @@ async function close(deps: ActionDeps, projectId: string, block: Extract<MasterB
   return { kind: 'fermer', status: 'done', chantier_id: task.id, message: `Chantier ${label(task)} abandonné.${github}${why}` };
 }
 
+async function finishNote(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'terminer' }>): Promise<ActionResult> {
+  const prefix = block.etape.replace(/[\s[\]-]/g, '').toLowerCase();
+  const notes = prefix ? await deps.store.notes(projectId) : [];
+  const matches = notes.filter((n) => n.id.replace(/-/g, '').toLowerCase().startsWith(prefix));
+  if (matches.length > 1) return refused('terminer', `Plusieurs prochaines étapes commencent par « ${block.etape} » : donne plus de caractères de l’identifiant.`);
+  if (matches.length === 0) return refused('terminer', `Aucune prochaine étape ne correspond à « ${block.etape} ». Relis l’état des prochaines étapes (identifiants entre crochets).`);
+  const note = matches[0];
+  await deps.store.deleteNote(projectId, note.id);
+  return { kind: 'terminer', status: 'done', message: `Étape terminée : ${oneLine(noteText(note), 140)}` };
+}
+
 /** Exécute un bloc ; une exception devient une erreur lisible, jamais un plantage. */
 async function execute(deps: ActionDeps, projectId: string, block: MasterBlock): Promise<ActionResult> {
   try {
@@ -192,6 +204,8 @@ async function execute(deps: ActionDeps, projectId: string, block: MasterBlock):
         await deps.store.addNote(projectId, oneLine(block.texte, 120), block.texte.length > 120 ? block.texte : '');
         return { kind: 'note', status: 'done', message: `Prochaine étape ajoutée : ${oneLine(block.texte, 140)}` };
       }
+      case 'terminer':
+        return await finishNote(deps, projectId, block);
       case 'question':
         // Rien à exécuter : la carte et la notification demandent la décision à Antoine.
         return { kind: 'question', status: 'done', message: block.texte };
