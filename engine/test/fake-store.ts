@@ -123,7 +123,7 @@ export function memoryStore(engineId = 'engine-1') {
         engine_id: m.engine_id ?? null,
         profile_id: m.profile_id ?? null,
         model: m.model ?? null,
-        error: null,
+        error: m.error ?? null,
         usage: null,
         attachments: [],
         notice: null,

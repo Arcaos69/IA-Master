@@ -14,9 +14,12 @@ import {
   type Engine,
   MASTER_EFFORT,
   MASTER_MODEL,
+  masterEffortFor,
   masterTitle,
+  savedChoice,
 } from '@ia-master/core';
 
+import { getAiChoice } from '@/lib/ai-choices';
 import { getProject, getTask, listNotes, listTasks } from '@/lib/data';
 import { supabase } from '@/lib/supabase';
 
@@ -105,7 +108,8 @@ export async function createChat(scope: { projectId?: string; taskId?: string } 
 
 /**
  * Le Master d'un projet (une seule conversation par projet) : créé au premier passage, contexte remis à jour à chaque
- * ouverture (il ne sert qu'au début d'une session de l'outil). Opus, effort élevé, comme l'ancien pilotage.
+ * ouverture (il ne sert qu'au début d'une session de l'outil). Un nouveau Master prend l'IA choisie dans Réglages ; sans
+ * choix : Claude Opus, effort élevé, comme l'ancien pilotage. Un Master déjà créé n'est pas modifié.
  */
 export async function getOrCreateMasterChat(projectId: string): Promise<Chat> {
   const db = client();
@@ -124,13 +128,18 @@ export async function getOrCreateMasterChat(projectId: string): Promise<Chat> {
     if (error) throw error;
     return data;
   }
+  // Choix de l'utilisateur (illisible ou absent : réglage par défaut, jamais un blocage).
+  const saved = savedChoice(await getAiChoice().catch(() => null), 'master');
+  const model = saved?.model ?? MASTER_MODEL;
+  // Le niveau de réflexion n'existe que chez Claude.
+  const claude = !saved || saved.tool === 'claude';
   const { data, error } = await db
     .from('chats')
     .insert({
       project_id: projectId,
       kind: 'master',
-      effort: MASTER_EFFORT,
-      model: MASTER_MODEL,
+      effort: claude ? (saved ? masterEffortFor(model) : MASTER_EFFORT) : null,
+      model,
       title: masterTitle(project),
       system_context: systemContext,
     })

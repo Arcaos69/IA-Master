@@ -7,10 +7,12 @@
 import {
   buildChantierEvent,
   type EngineProfile,
-  MASTER_AUTO_MODEL,
+  masterAutoModelFor,
   MAX_PARALLEL_CHANTIERS,
   pickToStart,
   type QuotaReading,
+  resolveAi,
+  savedChoice,
   steerClaudeAccount,
   type ClaudeSwitchSettings,
   type Task,
@@ -112,6 +114,30 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   // Le Master reçoit les rapports et les événements
   // -------------------------------------------------------------------------
 
+  /** Choix des IA de l'utilisateur ; une lecture impossible = réglage par défaut (jamais un blocage). */
+  async function savedAi(role: 'master' | 'worker') {
+    try {
+      return savedChoice(await store.aiChoice?.(), role);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Plus jamais de silence : le Master ne peut répondre à personne, la conversation le dit (une seule fois tant que rien
+   * ne change : la dernière réponse en erreur identique n'est pas répétée).
+   */
+  async function tellMasterNoAi(master: MasterChat, message: string): Promise<void> {
+    try {
+      const recent = await store.recentMessages(master.id, 10);
+      const lastAssistant = recent.find((m) => m.role === 'assistant');
+      if (lastAssistant?.status === 'error' && lastAssistant.error === message) return;
+      await store.addMessage(master.id, { role: 'assistant', status: 'error', content: '', error: message });
+    } catch (e) {
+      log(`↳ Message d’erreur du Master non écrit : ${safeError(e)}`);
+    }
+  }
+
   async function requestReply(projectId: string, known?: MasterChat | null): Promise<string | null> {
     const master = known ?? (await store.masterChat(projectId));
     if (!master) return null;
@@ -123,13 +149,24 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
         // Sans mesure, le compte habituel du Master reste choisi.
       }
     }
-    const profile = pickMasterProfile(deps.profiles(), master.profile_id, readings, Date.now(), deps.switchSettings?.());
-    if (!profile) {
-      log('↳ Le Master ne peut pas répondre : aucun compte Claude prêt sur ce moteur.');
+    // L'IA choisie par l'utilisateur pour son Master (sans choix : Claude Opus, comme toujours).
+    const saved = await savedAi('master');
+    const profiles = deps.profiles();
+    const chosen = resolveAi('master', profiles, saved);
+    if (!chosen.ok) {
+      log('↳ Le Master ne peut pas répondre : aucune IA prête sur ce moteur.');
+      await tellMasterNoAi(master, chosen.message);
       return null;
     }
-    // Réaction sans message d'Antoine : Sonnet (Opus seulement quand Antoine écrit lui-même).
-    return await store.requestMasterReply(master.id, deps.engineId, profile.id, MASTER_AUTO_MODEL);
+    // Claude : on garde la bascule entre comptes (compte habituel, sinon un autre prêt, sinon celui qui a le plus de marge).
+    const profile =
+      chosen.profile.tool === 'claude'
+        ? (pickMasterProfile(profiles, saved?.tool === 'claude' ? (saved.profileId ?? master.profile_id) : master.profile_id, readings, Date.now(), deps.switchSettings?.()) ?? chosen.profile)
+        : chosen.profile;
+    // Réaction sans message d'Antoine : Sonnet si le choix est Claude Opus (économie de crédits), sinon la même IA.
+    const replyId = await store.requestMasterReply(master.id, deps.engineId, profile.id, masterAutoModelFor(profile.tool, chosen.model));
+    if (replyId && chosen.notice && store.setNotice) await store.setNotice(replyId, chosen.notice).catch(() => {});
+    return replyId;
   }
 
   /** wake = false : simple information (PR fusionnée), écrite dans la conversation sans faire répondre le Master. */
@@ -167,6 +204,12 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       // Reprise programmée : le chantier retourne dans la file mais n'en sort pas avant l'heure prévue (voir heldTaskIds).
       log(`⏸ Chantier « ${task.title} » en pause : reprise programmée.`);
       await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '' });
+      return;
+    }
+    if (outcome.kind === 'blocked') {
+      // Plus d'IA capable de faire des chantiers (elle a disparu entre le tick et le lancement) : retour en file, expliqué.
+      await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: outcome.message });
+      await holdQueued([{ ...task, attention: outcome.message }], outcome.message);
       return;
     }
     if (outcome.kind === 'failed') {
@@ -230,6 +273,31 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     }
   }
 
+  /** Chantiers déjà signalés au Master faute d'IA (une seule fois par chantier tant que rien ne change). */
+  const blockedTold = new Set<string>();
+
+  /** Écrit l'explication dans le chantier resté en file et prévient le Master, une seule fois. */
+  async function holdQueued(tasks: readonly Pick<Task, 'id' | 'title' | 'project_id' | 'attention'>[], message: string): Promise<void> {
+    for (const t of tasks) {
+      if (t.attention !== message) await store.moveTask(t.id, ['queued'], { attention: message });
+      if (blockedTold.has(t.id)) continue;
+      blockedTold.add(t.id);
+      log(`⏸ Chantier « ${t.title} » en file : ${message}`);
+      await announce(t, message, 'event');
+    }
+  }
+
+  /** Vrai si une IA capable de faire des chantiers est prête ; sinon les chantiers en file sont expliqués et on s'arrête. */
+  async function workerAvailable(queued: readonly Task[]): Promise<boolean> {
+    const chosen = resolveAi('worker', deps.profiles(), await savedAi('worker'));
+    if (chosen.ok) {
+      blockedTold.clear();
+      return true;
+    }
+    await holdQueued(queued, chosen.message);
+    return false;
+  }
+
   async function tick(): Promise<void> {
     if (stopped || ticking) return;
     ticking = true;
@@ -242,6 +310,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       // Les chantiers dont la reprise est programmée attendent l'heure prévue (le moteur de reprises les libère).
       const held = await heldTaskIds();
       const queued = (await store.queuedTasks()).filter((t) => !held.has(t.id));
+      // Aucune IA capable de modifier le code : les chantiers restent en file, avec l'explication (une seule fois pour le Master).
+      if (queued.length > 0 && !(await workerAvailable(queued))) return;
       for (const next of pickToStart(queued, running.size, max)) {
         if (next.attempt >= MAX_ATTEMPTS) {
           await store.moveTask(next.id, ['queued'], {

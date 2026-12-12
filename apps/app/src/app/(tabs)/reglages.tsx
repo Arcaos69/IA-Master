@@ -3,6 +3,7 @@ import { LABELS, type AiProvider } from '@ia-master/core';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { AiRolesCard } from '@/components/ai-roles-card';
 import { ApplicationsCard } from '@/components/applications-card';
 import { EngineStatusCard } from '@/components/engine-status';
 import { GithubCard } from '@/components/github-card';
@@ -34,6 +35,7 @@ export default function ReglagesScreen() {
       <ApplicationsCard />
       <ServerCard />
       <EngineStatusCard />
+      <AiRolesCard />
       <NotificationsCard />
       <GithubCard />
       <Subscriptions />

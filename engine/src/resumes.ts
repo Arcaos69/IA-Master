@@ -4,7 +4,7 @@
 // Tout est dans la base : un redémarrage du serveur retrouve les reprises à faire. Une reprise n'est relancée qu'une
 // fois : elle est « prise » (etat = faite) par une mise à jour atomique AVANT la relance, et la base refuse deux reprises
 // à faire pour la même discussion.
-import { type EngineProfile, MASTER_MODEL, type ScheduledResume } from '@ia-master/core';
+import { type EngineProfile, MASTER_MODEL, savedChoice, type ScheduledResume } from '@ia-master/core';
 
 import type { ChantierStore } from './chantier-store.ts';
 import type { NewResume } from './job.ts';
@@ -146,7 +146,10 @@ export function createRelaunch(o: {
     if ((busy?.length ?? 0) > 0) return;
     if (chat.kind === 'master') {
       await o.store.addMessage(resume.chat_id, { role: 'user', content: RESUME_MESSAGE });
-      await o.store.requestMasterReply(resume.chat_id, o.engineId, profileId, MASTER_MODEL);
+      // La reprise se fait toujours sur un compte Claude : le modèle du choix de l'utilisateur s'il est Claude, sinon Opus.
+      const saved = savedChoice(await o.store.aiChoice?.().catch(() => null), 'master');
+      const model = saved?.tool === 'claude' && saved.model ? saved.model : MASTER_MODEL;
+      await o.store.requestMasterReply(resume.chat_id, o.engineId, profileId, model);
       return;
     }
     // Discussion libre ou de pilotage : exactement ce que fait l'app quand Antoine envoie un message (atomique).

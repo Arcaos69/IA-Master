@@ -1,4 +1,13 @@
-import { chantierTone, MASTER_MODEL, MASTER_QUICK_ACTIONS, type Project, type Task } from '@ia-master/core';
+import {
+  aiName,
+  chantierTone,
+  masterEffortFor,
+  MASTER_QUICK_ACTIONS,
+  type Project,
+  resolveAi,
+  savedChoice,
+  type Task,
+} from '@ia-master/core';
 import { Link, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -10,7 +19,9 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Accent, LinkTap, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { useEngines } from '@/hooks/use-engines';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiChoice } from '@/lib/ai-choices';
 import { getOrCreateMasterChat } from '@/lib/chat';
 import { watchTasks } from '@/lib/chantiers';
 import { getProject, listTasks } from '@/lib/data';
@@ -21,8 +32,8 @@ const SIDE_PANEL_WIDTH = 400;
 const isWeb = Platform.OS === 'web';
 
 /**
- * La page d'un projet s'ouvre sur la conversation « Master » : Claude Opus (réflexion élevée) qui discute avec Antoine,
- * découpe le travail en chantiers, lance Claude Code, relit les rapports et fusionne. Les infos du projet sont à côté
+ * La page d'un projet s'ouvre sur la conversation « Master » : l'IA choisie dans Réglages (sans choix : Claude Opus,
+ * réflexion élevée) qui discute avec Antoine, découpe le travail en chantiers, lance Claude Code, relit les rapports et fusionne. Les infos du projet sont à côté
  * (grand écran) ou repliables au-dessus (téléphone).
  */
 export default function ProjetScreen() {
@@ -75,7 +86,6 @@ export default function ProjetScreen() {
     <ChatView
       chatId={master.data.id}
       master
-      pilot={{ model: MASTER_MODEL, effortLabel: 'Réflexion élevée' }}
       quickActions={MASTER_QUICK_ACTIONS}
       emptyText={
         project.data.repo_url
@@ -112,6 +122,10 @@ export default function ProjetScreen() {
 /** En-tête de la conversation : retour aux projets, rôle du Master, alertes (dépôt manquant, chantiers qui attendent). */
 function MasterHeader({ project, error }: { project: Project; error: string | null }) {
   const color = projectColor(project.color);
+  const { targets, loading } = useEngines();
+  const choice = useAiChoice();
+  const resolved = resolveAi('master', targets.map((t) => t.profile), savedChoice(choice.data, 'master'));
+  const waiting = loading || choice.loading;
   return (
     <View style={styles.header}>
       {isWeb && (
@@ -124,11 +138,42 @@ function MasterHeader({ project, error }: { project: Project; error: string | nu
         <View style={styles.flex}>
           {isWeb && <ThemedText type="subtitle">Master · {project.name}</ThemedText>}
           <ThemedText type="small" themeColor="textSecondary">
-            Claude Opus, réflexion élevée. Il discute avec toi, écrit les prompts, lance Claude Code, relit les rapports et
-            fusionne les PR.
+            {waiting
+              ? 'Recherche de ton IA… '
+              : resolved.ok
+                ? `${aiName(resolved.profile, resolved.model)}${
+                    resolved.profile.tool === 'claude' ? `, réflexion ${masterEffortFor(resolved.model) === 'high' ? 'élevée' : 'moyenne'}` : ''
+                  }. `
+                : ''}
+            Il discute avec toi, écrit les prompts, lance Claude Code, relit les rapports et fusionne les PR.
           </ThemedText>
         </View>
       </View>
+      {!waiting && !resolved.ok && (
+        <View accessible role="alert" style={styles.alertBox}>
+          <ThemedText type="small" style={styles.warning}>
+            {resolved.message}
+          </ThemedText>
+          <Link href="/reglages" style={LinkTap}>
+            <ThemedText type="linkPrimary">Ouvrir les réglages →</ThemedText>
+          </Link>
+        </View>
+      )}
+      {!waiting && resolved.ok && resolved.notice && (
+        <ThemedText type="small" style={styles.warning}>
+          {resolved.notice}
+        </ThemedText>
+      )}
+      {!waiting && resolved.ok && resolved.advice.level === 'deconseille' && (
+        <View style={styles.alertBox}>
+          <ThemedText type="small" style={styles.warning}>
+            {resolved.advice.text}
+          </ThemedText>
+          <Link href="/reglages" style={LinkTap}>
+            <ThemedText type="linkPrimary">Changer d’IA dans Réglages →</ThemedText>
+          </Link>
+        </View>
+      )}
       {!project.repo_url && (
         <ThemedText type="small" style={styles.warning}>
           Pas de dépôt GitHub : le Master ne peut lancer aucun chantier. Choisis le dépôt dans la carte « GitHub ».
@@ -235,5 +280,6 @@ const styles = StyleSheet.create({
   },
   pressed: { opacity: 0.7 },
   warning: { color: Accent.warning },
+  alertBox: { gap: Spacing.one, alignItems: 'flex-start' },
   error: { color: Accent.danger },
 });
