@@ -168,7 +168,9 @@ la réinstaller.
    `keytool -genkeypair -keystore ia-master.jks -alias ia-master -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12 -dname "CN=IA Master" -storepass MOTDEPASSE -keypass MOTDEPASSE`
 4. Le fichier `ia-master.jks` est créé. **Fais-en tout de suite une copie de sauvegarde** (clé USB ou coffre de mots de
    passe) : c'est ta seule copie.
-5. Copie son contenu en texte : `[Convert]::ToBase64String([IO.File]::ReadAllBytes("ia-master.jks")) | Set-Clipboard`
+5. Copie son contenu en texte : `[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\ia-master.jks")) | Set-Clipboard`
+   (le `$PWD\` est nécessaire : `[IO.File]` ne suit pas le dossier courant de PowerShell). Le workflow tolère les espaces et
+   retours à la ligne ajoutés au collage, et affiche un message clair si la clé, le mot de passe ou l'alias est faux.
 6. Sur GitHub, ouvre le dépôt, puis Settings > Secrets and variables > Actions > « New repository secret ».
    Crée ces 4 secrets (nom exact, puis valeur) :
    - `ANDROID_KEYSTORE_BASE64` : colle ce que tu as copié à l'étape 5 (Ctrl+V) ;

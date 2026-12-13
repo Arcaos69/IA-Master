@@ -185,7 +185,46 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           KEYSTORE="$RUNNER_TEMP/ia-master.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          # La clé est supprimée quoi qu'il arrive (succès, échec ou arrêt du script).
+          trap 'rm -f "$KEYSTORE" "$GITHUB_WORKSPACE/sortie/IA-Master.apk.idsig"' EXIT
+
+          # Retire les espaces, tabulations et \r autour d'une valeur (copier-coller depuis Windows).
+          nettoyer() { printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+          ANDROID_KEYSTORE_PASSWORD=$(nettoyer "$ANDROID_KEYSTORE_PASSWORD")
+          ANDROID_KEY_ALIAS=$(nettoyer "$ANDROID_KEY_ALIAS")
+          ANDROID_KEY_PASSWORD=$(nettoyer "$ANDROID_KEY_PASSWORD")
+          export ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+
+          # 1. Décoder la clé (espaces et retours à la ligne tolérés).
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$KEYSTORE" 2>/dev/null; then
+            echo "::error title=Clé illisible::La clé ANDROID_KEYSTORE_BASE64 n’est pas un texte base64 valide : recopie-la."
+            exit 1
+          fi
+          TAILLE=$(wc -c < "$KEYSTORE" | tr -d ' ')
+          echo "Taille de la clé décodée : $TAILLE octets"
+          if [ "$TAILLE" -lt 1000 ]; then
+            echo "::error title=Clé trop petite::La clé décodée fait $TAILLE octets (moins de 1 000) : ce n’est sans doute pas le bon texte dans ANDROID_KEYSTORE_BASE64."
+            exit 1
+          fi
+
+          # 2. Vérifier le magasin de clés et l'alias.
+          if ! LISTE=$(LC_ALL=C keytool -list -keystore "$KEYSTORE" -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD 2>&1); then
+            printf '%s\n' "$LISTE" | sed -n '1,5p'
+            echo "::error title=Magasin de clés illisible::Mot de passe ANDROID_KEYSTORE_PASSWORD incorrect, ou fichier qui n’est pas la clé."
+            exit 1
+          fi
+          ALIAS_TROUVES=$(printf '%s\n' "$LISTE" | tr -d '\r' | grep -E ', (PrivateKeyEntry|trustedCertEntry|SecretKeyEntry),?' | sed -E 's/, [A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4},.*$//; s/, (PrivateKeyEntry|trustedCertEntry|SecretKeyEntry),?.*$//' || true)
+          echo "Alias présents dans la clé :"; printf '%s\n' "$ALIAS_TROUVES" | sed 's/^/  - /'
+          ALIAS_OK=""
+          while IFS= read -r a; do
+            a=$(nettoyer "$a")
+            if [ -n "$a" ] && [ "${a,,}" = "${ANDROID_KEY_ALIAS,,}" ]; then ALIAS_OK="$a"; fi
+          done <<< "$ALIAS_TROUVES"
+          if [ -z "$ALIAS_OK" ]; then
+            echo "::error title=Alias introuvable::L’alias ANDROID_KEY_ALIAS ne correspond pas ; alias présents : $(printf '%s' "$ALIAS_TROUVES" | tr '\n' ' ')"
+            exit 1
+          fi
+
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           # Dernière version de build-tools installée (celle du runner, ou celle que Gradle vient de télécharger).
           APKSIGNER=$(ls -d "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
@@ -195,12 +234,24 @@ jobs:
             exit 1
           fi
           echo "apksigner : $APKSIGNER"
-          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+
+          # 3. Signer, en gardant les messages d'apksigner (sortie standard et d'erreur).
+          CODE=0
+          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$ALIAS_OK" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-            sortie/IA-Master.apk
-          rm -f "$KEYSTORE"
-          "$APKSIGNER" verify --print-certs sortie/IA-Master.apk | grep -E 'Signer #1 certificate SHA-256|Verified'
-          rm -f sortie/IA-Master.apk.idsig
+            sortie/IA-Master.apk 2>&1 || CODE=$?
+          if [ "$CODE" -ne 0 ]; then
+            echo "::error title=Signature échouée::apksigner sign a renvoyé le code $CODE. Mot de passe de la clé ANDROID_KEY_PASSWORD incorrect ? (voir les messages ci-dessus)"
+            exit 1
+          fi
+
+          # 4. Vérifier : seul le code de retour compte (le texte affiché ne contient que des empreintes publiques).
+          CODE=0
+          "$APKSIGNER" verify --verbose --print-certs sortie/IA-Master.apk 2>&1 || CODE=$?
+          if [ "$CODE" -ne 0 ]; then
+            echo "::error title=Vérification de la signature échouée::apksigner verify a renvoyé le code $CODE (voir les messages ci-dessus)."
+            exit 1
+          fi
 
       - name: Fichier version.json
         run: |
