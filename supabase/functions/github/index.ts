@@ -15,6 +15,7 @@
 import type { Database } from '@ia-master/core';
 import { withSupabase } from '@supabase/server';
 
+import { refuseThirdPartyOAuth } from '../_shared/oauth-client.ts';
 import { handleGithub } from './github.ts';
 
 // Cache court des réponses de GitHub, propre à cette instance de la fonction.
@@ -23,6 +24,8 @@ const cache = new Map<string, { at: number; value: unknown }>();
 export default {
   fetch: withSupabase<Database>({ auth: 'user' }, async (req, ctx) => {
     if (req.method !== 'POST') return Response.json({ error: 'Méthode non autorisée' }, { status: 405 });
+    const refused = refuseThirdPartyOAuth(ctx);
+    if (refused) return refused;
     const userId = ctx.userClaims?.id;
     if (!userId) return Response.json({ error: 'Connexion requise.' }, { status: 401 });
     const body = await req.json().catch(() => null);
