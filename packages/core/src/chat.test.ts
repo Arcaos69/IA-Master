@@ -182,6 +182,25 @@ test('mergeMessages : relecture fusionnée, messages supprimés retirés', () =>
   assert.deepEqual(next, [a]);
 });
 
+test('mergeMessages : relecture partielle, les plus anciens messages déjà affichés sont gardés', () => {
+  const m = (id: string, at: string) => ({ id, created_at: `2026-12-09T10:00:0${at}Z`, status: 'done', content: id, updated_at: `2026-12-09T10:00:0${at}Z` });
+  const list = [m('a', '1'), m('b', '2'), m('c', '3')];
+  // Relecture des deux derniers : « a » (plus ancien) reste, « b » est présent, rien n'est perdu.
+  assert.deepEqual(mergeMessages(list, [m('b', '2'), m('c', '3')], true).map((x) => x.id), ['a', 'b', 'c']);
+  // Un message récent absent de la relecture est bien supprimé, même en relecture partielle.
+  assert.deepEqual(mergeMessages(list, [m('b', '2')], true).map((x) => x.id), ['a', 'b']);
+  // Relecture complète : « a » absent = supprimé.
+  assert.deepEqual(mergeMessages(list, [m('b', '2'), m('c', '3')]).map((x) => x.id), ['b', 'c']);
+});
+
+test('mergeMessage : une version identique garde le même objet (pas de nouveau rendu)', () => {
+  const a = { id: 'a', created_at: '2026-12-09T10:00:00Z', status: 'done', content: 'x', updated_at: '2026-12-09T10:00:01Z' };
+  const list = mergeMessages([a], [{ ...a }]);
+  assert.equal(list[0], a);
+  const changed = mergeMessages(list, [{ ...a, content: 'xy', updated_at: '2026-12-09T10:00:02Z' }]);
+  assert.notEqual(changed[0], a);
+});
+
 test('revealStep : lettre par lettre, rattrape le retard, jamais au-delà', () => {
   assert.equal(revealStep(0, 10, 16), 1);
   assert.equal(revealStep(0, 3000, 16), 160);

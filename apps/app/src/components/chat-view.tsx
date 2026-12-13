@@ -1,5 +1,6 @@
 import {
   attachmentKind,
+  compareMessages,
   defaultChoice,
   steerClaudeChoice,
   draftKey,
@@ -10,9 +11,16 @@ import {
   formatSize,
   messageCopyText,
   MAX_ATTACHMENTS,
+  bottomInset,
   mergeMessage,
   mergeMessages,
+  nextShown,
+  olderToFetch,
+  previousLabel,
+  hiddenCount,
   latestQuestion,
+  MESSAGES_LOAD,
+  MESSAGES_PAGE,
   masterEffortFor,
   masterInitialChoice,
   questionState,
@@ -21,10 +29,12 @@ import {
   type Chat,
   type ChatMessage,
   type QuestionState,
+  visibleFrom,
+  windowStartId,
 } from '@ia-master/core';
 import { Link, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   Image,
   KeyboardAvoidingView,
@@ -155,6 +165,14 @@ export function ChatView({
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  /** Premier message affiché : seuls les derniers sont montés (les anciens se déplient par paquets), la fenêtre ne glisse pas. */
+  const [firstId, setFirstId] = useState<string | null>(null);
+  /** Messages plus anciens encore sur le serveur (non lus). */
+  const [olderOnServer, setOlderOnServer] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const olderRef = useRef(0);
+  const firstIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -167,6 +185,9 @@ export function ChatView({
   const atEnd = useRef(true);
   /** Hauteur précédente du contenu : seul un contenu qui grandit fait suivre (replier un en-tête ne fait pas défiler). */
   const lastHeight = useRef(0);
+  /** Position de lecture et hauteur du contenu avant l'ajout de messages plus anciens (pour ne pas sauter). */
+  const offsetY = useRef(0);
+  const anchor = useRef<{ height: number; y: number } | null>(null);
   /** Antoine a remonté : bouton « ↓ » ; `fresh` : du nouveau est arrivé pendant qu'il lisait plus haut. */
   const [away, setAway] = useState(false);
   const [fresh, setFresh] = useState(false);
@@ -198,24 +219,84 @@ export function ChatView({
     return () => live.current.forEach(forgetPreview);
   }, []);
 
+  /** Relit les derniers messages (les plus anciens déjà affichés sont gardés). */
+  const readLatest = useCallback(async () => {
+    const page = await listMessages(chatId, MESSAGES_LOAD);
+    const oldest = page.messages[0];
+    const kept = oldest ? messagesRef.current.filter((m) => compareMessages(m, oldest) < 0).length : 0;
+    setMessages((list) => mergeMessages(list, page.messages, true));
+    setOlderOnServer(Math.max(0, page.older - kept));
+  }, [chatId]);
+
   const reload = useCallback(async () => {
     try {
-      const [c, m] = await Promise.all([getChat(chatId), listMessages(chatId)]);
+      const [c] = await Promise.all([getChat(chatId), readLatest()]);
       setChat(c);
-      setMessages((list) => mergeMessages(list, m));
     } catch (e) {
       setError(errorMessage(e));
     }
-  }, [chatId]);
+  }, [chatId, readLatest]);
 
   useEffect(() => {
-    const first = setTimeout(reload, 0);
+    // Autre conversation : on repart de zéro (les 30 derniers messages seulement).
+    const first = setTimeout(() => {
+      setMessages([]);
+      setFirstId(null);
+      setOlderOnServer(0);
+      anchor.current = null;
+      reload();
+    }, 0);
     const stop = watchChat(chatId, (m) => setMessages((list) => mergeMessage(list, m)));
     return () => {
       clearTimeout(first);
       stop();
     };
   }, [chatId, reload]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+    olderRef.current = olderOnServer;
+    firstIdRef.current = firstId;
+  });
+
+  // Fenêtre d'affichage : épinglée au premier chargement pour que l'arrivée d'un message ne décale pas la lecture.
+  const visible = useMemo(() => visibleFrom(messages, firstId, MESSAGES_PAGE), [messages, firstId]);
+  useEffect(() => {
+    if (firstId === null && messages.length > 0) {
+      const timer = setTimeout(() => setFirstId(windowStartId(messages, MESSAGES_PAGE)), 0);
+      return () => clearTimeout(timer);
+    }
+  }, [firstId, messages]);
+  const hidden = hiddenCount(messages.length, visible.length, olderOnServer);
+
+  /** Ajoute 30 messages plus anciens en haut ; lit d'abord le serveur s'il n'en reste pas assez en mémoire. */
+  const showEarlier = useCallback(async () => {
+    if (loadingOlder) return;
+    const list = messagesRef.current;
+    const shown = visibleFrom(list, firstIdRef.current, MESSAGES_PAGE).length;
+    const target = nextShown(shown, list.length, olderRef.current);
+    const need = olderToFetch(list.length, target, olderRef.current);
+    // Position de lecture avant l'ajout : la hauteur gagnée en haut est ajoutée au défilement pour ne pas sauter.
+    anchor.current = { height: lastHeight.current, y: offsetY.current };
+    let all = list;
+    if (need > 0 && list[0]) {
+      setLoadingOlder(true);
+      try {
+        // +1 : le message le plus ancien déjà lu revient (même date incluse) et sert de recoupement.
+        const page = await listMessages(chatId, need + 1, list[0].created_at);
+        for (const m of page.messages) all = mergeMessage(all, m);
+        setMessages((cur) => page.messages.reduce((acc, m) => mergeMessage(acc, m), cur));
+        setOlderOnServer(page.older);
+      } catch (e) {
+        anchor.current = null;
+        setError(errorMessage(e));
+        return;
+      } finally {
+        setLoadingOlder(false);
+      }
+    }
+    setFirstId(windowStartId(all, target));
+  }, [chatId, loadingOlder]);
 
   const active = messages.find((m) => m.role === 'assistant' && ACTIVE.includes(m.status));
 
@@ -230,6 +311,12 @@ export function ChatView({
   useEffect(() => {
     if (lastAsked) refreshQuestions();
   }, [lastAsked, refreshQuestions]);
+  // État de la question de chaque réponse du Master, calculé une fois (valeurs stables : les bulles ne se redessinent pas).
+  const questionById = useMemo(() => {
+    const map = new Map<string, QuestionState>();
+    if (master) for (const m of messages) if (latestQuestion(m.actions) !== null) map.set(m.id, questionState(messages, m.id));
+    return map;
+  }, [master, messages]);
   /** Un seul envoi à la fois, même si deux appuis arrivent avant que l'écran se mette à jour. */
   const sendLock = useRef(false);
 
@@ -246,7 +333,7 @@ export function ChatView({
 
   // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites).
   const last = messages[messages.length - 1];
-  const progress = `${messages.length}:${last?.status ?? ''}:${last?.content?.length ?? 0}:${last?.actions?.length ?? 0}`;
+  const progress = `${last?.id ?? ''}:${last?.status ?? ''}:${last?.content?.length ?? 0}:${last?.actions?.length ?? 0}`;
   useEffect(() => {
     // Antoine lit plus haut : sa position ne bouge pas, on lui signale seulement qu'il y a du nouveau.
     if (!atEnd.current) {
@@ -265,9 +352,9 @@ export function ChatView({
   // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit.
   useEffect(() => {
     if (!active) return;
-    const timer = setInterval(() => listMessages(chatId).then((m) => setMessages((list) => mergeMessages(list, m))).catch(() => {}), 4000);
+    const timer = setInterval(() => readLatest().catch(() => {}), 4000);
     return () => clearInterval(timer);
-  }, [active, chatId]);
+  }, [active, readLatest]);
 
   // Choix d'IA : celui d'Antoine, sinon le choix par défaut (dernier utilisé, IA conseillée, première en ligne). Pour
   // Claude, le compte conseillé d'après le % utilisé et la remise à zéro (discussion déjà commencée : gardé sauf s'il est
@@ -381,6 +468,13 @@ export function ChatView({
     }
   }
 
+  // Réponse d'un appui : fonction et objet stables (la dernière version de `send` est lue au moment de l'appui).
+  const sendRef = useRef(send);
+  useEffect(() => {
+    sendRef.current = send;
+  });
+  const onAnswer = useCallback((message: string) => void sendRef.current(message, true), []);
+
   // Pourquoi les boutons de réponse sont désactivés (null : on peut répondre).
   const answerBlocked = sending
     ? 'Envoi en cours…'
@@ -393,6 +487,8 @@ export function ChatView({
             ? 'Aucune IA prête : connecte-en une dans Réglages.'
             : 'Aucune IA Claude disponible : vérifie ton serveur dans Réglages.'
           : null;
+
+  const answerProps = useMemo(() => ({ blocked: answerBlocked, onAnswer }), [answerBlocked, onAnswer]);
 
   async function stop() {
     if (!active) return;
@@ -424,12 +520,21 @@ export function ChatView({
           }}
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            offsetY.current = contentOffset.y;
             const near = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
             atEnd.current = near;
             setAway(!near);
             if (near) setFresh(false);
           }}
           onContentSizeChange={(_w, h) => {
+            // Messages plus anciens ajoutés en haut : la hauteur gagnée est ajoutée au défilement, on reste sur le même message.
+            const before = anchor.current;
+            if (before) {
+              anchor.current = null;
+              lastHeight.current = h;
+              if (h > before.height) scroll.current?.scrollTo({ y: before.y + (h - before.height), animated: false });
+              return;
+            }
             const grew = h > lastHeight.current;
             lastHeight.current = h;
             // Suivi du texte qui s'écrit (sans animation, pas d'à-coups) seulement si Antoine est en bas.
@@ -473,11 +578,23 @@ export function ChatView({
               {emptyText ?? (readOnly ? 'Rien pour l’instant.' : 'Écris ton premier message ci-dessous.')}
             </ThemedText>
           )}
-          {messages.map((m) =>
+          {hidden > 0 ? (
+            <Pressable
+              role="button"
+              aria-label={previousLabel(hidden)}
+              disabled={loadingOlder}
+              onPress={showEarlier}
+              style={[styles.earlier, { borderColor: theme.border }]}>
+              <ThemedText type="small" themeColor="textSecondary">
+                {loadingOlder ? 'Chargement…' : previousLabel(hidden)}
+              </ThemedText>
+            </Pressable>
+          ) : null}
+          {visible.map((m) =>
             m.kind === 'report' ? (
-              <ReportCard key={m.id} message={m} />
+              <ReportCardMemo key={m.id} message={m} />
             ) : m.kind === 'event' ? (
-              <AutoNote key={m.id} message={m} />
+              <AutoNoteMemo key={m.id} message={m} />
             ) : (
               <Bubble
                 key={m.id}
@@ -487,8 +604,8 @@ export function ChatView({
                 master={master}
                 userLabel={userLabel}
                 showActions={m.id === last?.id}
-                question={master && latestQuestion(m.actions) !== null ? questionState(messages, m.id) : undefined}
-                answer={readOnly ? undefined : { blocked: answerBlocked, onAnswer: (message) => send(message, true) }}
+                question={questionById.get(m.id)}
+                answer={readOnly || !questionById.has(m.id) ? undefined : answerProps}
               />
             ),
           )}
@@ -589,7 +706,11 @@ export function ChatView({
   );
 }
 
-function Bubble({
+const ReportCardMemo = memo(ReportCard);
+const AutoNoteMemo = memo(AutoNote);
+
+/** Une bulle ne se redessine que si son message ou ses réglages changent : pendant qu'une réponse s'écrit, seule la dernière bouge. */
+const Bubble = memo(function Bubble({
   message,
   label,
   engineOnline,
@@ -685,7 +806,7 @@ function Bubble({
       </View>
     </Pressable>
   );
-}
+});
 
 /** Texte de l'IA : les blocs de code (et surtout les prompts pour Claude Code) ont un bouton Copier. */
 function MessageContent({ text, writing }: { text: string; writing: boolean }) {
@@ -768,6 +889,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     elevation: 3,
   },
+  earlier: { ...Tap, alignSelf: 'center', alignItems: 'center', paddingHorizontal: Spacing.three, borderRadius: Radius.large, borderWidth: 1 },
   messagesCompact: { paddingTop: Spacing.three },
   composer: {
     width: '100%',
@@ -775,7 +897,8 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: Spacing.four,
     paddingTop: Spacing.two,
-    paddingBottom: isWeb ? Spacing.four : BottomTabInset + Spacing.two,
+    // Android : les onglets natifs placent déjà le contenu au-dessus de la barre (pas de marge en double).
+    paddingBottom: isWeb ? Spacing.four : bottomInset(Platform.OS, BottomTabInset, Spacing.two),
     gap: Spacing.two,
   },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },

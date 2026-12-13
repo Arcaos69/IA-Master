@@ -68,17 +68,23 @@ export async function getChat(id: string): Promise<Chat> {
   return data;
 }
 
-export async function listMessages(chatId: string): Promise<ChatMessage[]> {
-  const { data, error } = await client()
-    .from('chat_messages')
-    .select('*')
-    .eq('chat_id', chatId)
-    .order('created_at')
-    // À date égale (anciens messages), la question d'Antoine (« user ») avant la réponse (« assistant »).
-    .order('role', { ascending: false })
-    .limit(500);
+/** Une tranche de la conversation (du plus ancien au plus récent) et ce qu'il reste de plus ancien sur le serveur. */
+export type MessagePage = { messages: ChatMessage[]; older: number };
+
+/**
+ * Lit les `limit` derniers messages d'une discussion (ou, avec `upTo`, les `limit` messages qui précèdent cette date
+ * incluse). Lus du plus récent au plus ancien puis remis dans l'ordre : à date égale (anciens messages), la question
+ * d'Antoine (« user ») avant la réponse (« assistant »). `older` : combien de messages restent avant cette tranche.
+ */
+export async function listMessages(chatId: string, limit: number, upTo?: string): Promise<MessagePage> {
+  let query = client().from('chat_messages').select('*', { count: 'exact' }).eq('chat_id', chatId);
+  if (upTo) query = query.lte('created_at', upTo);
+  const { data, error, count } = await query
+    .order('created_at', { ascending: false })
+    .order('role', { ascending: true })
+    .limit(limit);
   if (error) throw error;
-  return data;
+  return { messages: [...data].reverse(), older: Math.max(0, (count ?? data.length) - data.length) };
 }
 
 /** Crée une discussion ; liée à un projet ou une tâche, elle emporte leur contexte pour l'IA. */

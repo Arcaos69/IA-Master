@@ -23,6 +23,8 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
  */
 
 const isWeb = Platform.OS === 'web';
+/** Android : fond allégé (2 cercles par halo, pas d'onde au toucher), le téléphone n'est pas fait pour animer 12 cercles en continu. */
+const isAndroid = Platform.OS === 'android';
 const WARM = '#D99A2B';
 const RIPPLES = 4;
 const RIPPLE_SIZE = 260;
@@ -157,7 +159,7 @@ export function ConversationBackdrop({
   }, [hostRef, fire, glowOn, glowX, glowY]);
 
   // Téléphone : toucher écouté sur le conteneur (onTouchStart ne prend pas la main : clics et défilement restent intacts).
-  const onTouchStart = isWeb
+  const onTouchStart = isWeb || isAndroid
     ? undefined
     : (e: GestureResponderEvent) => {
         const { pageX, pageY } = e.nativeEvent;
@@ -195,7 +197,7 @@ export function ConversationBackdrop({
             ]}
           />
         )}
-        {!calm && ripples.map((r, i) => <RippleView key={i} ripple={r} color={tint} />)}
+        {!calm && !isAndroid && ripples.map((r, i) => <RippleView key={i} ripple={r} color={tint} />)}
       </View>
       {children}
     </View>
@@ -208,6 +210,9 @@ const HALOS = [
   { size: '80%', left: '45%', top: '40%', dx: -0.12, dy: -0.14 },
   { size: '60%', left: '5%', top: '55%', dx: 0.16, dy: -0.1 },
 ] as const;
+
+/** Cercles superposés d'un halo (iOS : 4 ; Android : 2, un peu plus marqués pour garder la même lueur). */
+const rings = isAndroid ? [1, 0.5] : [1, 0.74, 0.5, 0.28];
 
 function Halo({
   color,
@@ -252,8 +257,8 @@ function Halo({
         drift,
       ]}>
       {!isWeb &&
-        [1, 0.74, 0.5, 0.28].map((r) => (
-          <View key={r} style={[styles.ring, { width: `${r * 100}%`, backgroundColor: rgba(color, alpha / 4.5) }]} />
+        rings.map((r) => (
+          <View key={r} style={[styles.ring, { width: `${r * 100}%`, backgroundColor: rgba(color, alpha / (isAndroid ? 2.4 : 4.5)) }]} />
         ))}
     </Animated.View>
   );

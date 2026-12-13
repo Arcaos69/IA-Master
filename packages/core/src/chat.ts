@@ -165,18 +165,29 @@ export function compareMessages(a: Mergeable, b: Mergeable): number {
  */
 export function mergeMessage<T extends Mergeable>(list: readonly T[], message: T): T[] {
   const i = list.findIndex((m) => m.id === message.id);
-  if (i >= 0 && isOlder(message, list[i])) return list as T[];
+  if (i >= 0 && (isOlder(message, list[i]) || sameVersion(message, list[i]))) return list as T[];
   const next = i >= 0 ? list.map((m, j) => (j === i ? { ...m, ...message } : m)) : [...list, message];
   return next.sort(compareMessages);
 }
 
-/** Fusionne une relecture complète de la conversation avec ce qui est déjà affiché. */
-export function mergeMessages<T extends Mergeable>(list: readonly T[], fresh: readonly T[]): T[] {
+/**
+ * Fusionne une relecture de la conversation avec ce qui est déjà affiché. Relecture complète : un message absent a été
+ * supprimé. `partial` : la relecture ne couvre que les derniers messages, les plus anciens déjà affichés sont gardés.
+ */
+export function mergeMessages<T extends Mergeable>(list: readonly T[], fresh: readonly T[], partial = false): T[] {
   const ids = new Set(fresh.map((m) => m.id));
-  // Un message absent de la relecture a été supprimé.
-  let next = list.filter((m) => ids.has(m.id));
+  const oldest = [...fresh].sort(compareMessages)[0];
+  let next = list.filter((m) => ids.has(m.id) || (partial && oldest !== undefined && compareMessages(m, oldest) < 0));
   for (const m of fresh) next = mergeMessage(next, m);
   return next;
+}
+
+/** Même version que celle affichée (même date de mise à jour, même état, même longueur) : on garde l'objet, l'écran ne bouge pas. */
+function sameVersion(incoming: Mergeable, current: Mergeable): boolean {
+  if (!incoming.updated_at || incoming.updated_at !== current.updated_at || incoming.status !== current.status) return false;
+  const a = incoming as { content?: string | null; actions?: unknown[] | null };
+  const b = current as { content?: string | null; actions?: unknown[] | null };
+  return (a.content?.length ?? 0) === (b.content?.length ?? 0) && (a.actions?.length ?? 0) === (b.actions?.length ?? 0);
 }
 
 function isOlder(incoming: Mergeable, current: Mergeable): boolean {
