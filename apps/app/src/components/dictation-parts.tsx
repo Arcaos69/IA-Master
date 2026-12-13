@@ -55,7 +55,19 @@ export function DictationWave({ level, color }: { level: LevelRef; color: string
   );
 }
 
+/** Rangée de la transcription (application PC) : « Transcription… » ou la progression du téléchargement du modèle. */
+export function DictationStatus({ text }: { text: string }) {
+  return (
+    <View style={styles.waveRow} role="status" aria-live="polite" aria-label={text}>
+      <ThemedText type="small" numberOfLines={2} style={styles.status}>
+        {text}
+      </ThemedText>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  status: { flex: 1, minWidth: 0 },
   mic: { width: 16, height: 20, alignItems: 'center' },
   capsule: { width: 8, height: 12, borderRadius: 4, borderWidth: 2 },
   arc: {

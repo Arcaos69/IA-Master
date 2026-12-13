@@ -23,7 +23,7 @@ import {
 
 import { AiPicker } from '@/components/ai-picker';
 import { ComposerAttachments } from '@/components/composer-attachments';
-import { DictationWave, MicIcon } from '@/components/dictation-parts';
+import { DictationStatus, DictationWave, MicIcon } from '@/components/dictation-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Fonts, Spacing, Touch } from '@/constants/theme';
@@ -134,7 +134,7 @@ export function Composer({ inputRef, ...p }: Props) {
 
   function send() {
     // Le texte affiché part tel quel ; les derniers mots en route ne doivent pas réécrire la zone vidée.
-    if (dictation.listening) dictation.detach();
+    if (dictation.listening || dictation.transcribing) dictation.detach();
     p.onSend();
   }
 
@@ -166,7 +166,7 @@ export function Composer({ inputRef, ...p }: Props) {
           multiline
           style={[styles.input, { color: theme.text, maxHeight }, !isWeb && { minHeight: MIN_INPUT_HEIGHT }]}
         />
-        {dictation.listening ? (
+        {dictation.listening || dictation.transcribing ? (
           <View style={styles.toolbar}>
             <Pressable
               role="button"
@@ -179,16 +179,22 @@ export function Composer({ inputRef, ...p }: Props) {
                 </ThemedText>
               </View>
             </Pressable>
-            <DictationWave level={dictation.level} color={theme.text} />
-            <Pressable
-              role="button"
-              aria-label="Arrêter la dictée"
-              onPress={dictation.stop}
-              style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-              <View style={styles.send}>
-                <ThemedText style={styles.check}>✓</ThemedText>
-              </View>
-            </Pressable>
+            {dictation.statusText ? (
+              <DictationStatus text={dictation.statusText} />
+            ) : (
+              <DictationWave level={dictation.level} color={theme.text} />
+            )}
+            {dictation.listening && (
+              <Pressable
+                role="button"
+                aria-label="Arrêter la dictée"
+                onPress={dictation.stop}
+                style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+                <View style={styles.send}>
+                  <ThemedText style={styles.check}>✓</ThemedText>
+                </View>
+              </Pressable>
+            )}
           </View>
         ) : (
           <View style={styles.toolbar}>

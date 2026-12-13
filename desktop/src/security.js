@@ -25,6 +25,19 @@ function isExternalUrl(url) {
   return u?.protocol === 'https:' || u?.protocol === 'mailto:';
 }
 
-const isPermissionAllowed = (permission, url) => PERMISSIONS.has(permission) && isAppUrl(url);
+/**
+ * « media » (micro de la dictée) : seulement pour la page de l'app et seulement pour l'audio.
+ * `mediaTypes` (demande) ou `mediaType` (vérification) : tout ce qui n'est pas explicitement « audio » (vidéo, inconnu) est refusé.
+ */
+function isMediaAllowed(url, details) {
+  if (!isAppUrl(url)) return false;
+  const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : details?.mediaType ? [details.mediaType] : [];
+  return types.length > 0 && types.every((t) => t === 'audio');
+}
+
+function isPermissionAllowed(permission, url, details) {
+  if (permission === 'media') return isMediaAllowed(url, details);
+  return PERMISSIONS.has(permission) && isAppUrl(url);
+}
 
 module.exports = { APP_SCHEME, APP_HOST, APP_URL, isAppUrl, isExternalUrl, isPermissionAllowed };
