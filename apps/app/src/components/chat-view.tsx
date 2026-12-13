@@ -4,6 +4,14 @@ import {
   defaultChoice,
   steerClaudeChoice,
   draftKey,
+  enqueue,
+  nextToSend,
+  parseQueue,
+  queueKey,
+  removeFromQueue,
+  restoreToDraft,
+  serializeQueue,
+  type QueuedMessage,
   findModel,
   splitCodeBlocks,
   shortModelLabel,
@@ -56,10 +64,12 @@ import { Composer, type PendingFile, type QuickAction } from '@/components/compo
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, type QuestionAnswer, ReportCard } from '@/components/master-parts';
 import { QuestionPanel } from '@/components/question-parts';
+import { SendQueueList } from '@/components/send-queue-list';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, LinkTap, MaxContentWidth, Spacing, Radius, Tap } from '@/constants/theme';
+import { useAndroidKeyboardGap } from '@/hooks/use-android-keyboard-gap';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
@@ -104,6 +114,23 @@ function writeDraft(chatId: string, text: string) {
     else localStorage.removeItem(draftKey(chatId));
   } catch {
     // Stockage plein ou refusé : le brouillon n'est simplement pas gardé.
+  }
+}
+/** File d'attente d'une discussion dans le stockage local (même mécanisme que le brouillon). */
+function readQueue(chatId: string): QueuedMessage[] {
+  try {
+    return parseQueue(typeof localStorage !== 'undefined' ? localStorage.getItem(queueKey(chatId)) : null);
+  } catch {
+    return [];
+  }
+}
+function writeQueue(chatId: string, items: QueuedMessage[]) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (items.length > 0) localStorage.setItem(queueKey(chatId), serializeQueue(items));
+    else localStorage.removeItem(queueKey(chatId));
+  } catch {
+    // Stockage plein ou refusé : la file n'est simplement pas gardée.
   }
 }
 const ACTIVE = ['pending', 'running', 'cancel_requested'];
@@ -193,6 +220,8 @@ export function ChatView({
   const [fresh, setFresh] = useState(false);
   const root = useRef<ComponentRef<typeof View>>(null);
   const insets = useSafeAreaInsets();
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const kbGap = useAndroidKeyboardGap(frame);
 
   // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
   const draftReady = useRef<string | null>(null);
@@ -208,6 +237,31 @@ export function ChatView({
     // Tant que le brouillon n'est pas relu, on n'écrit rien (sinon le texte vide l'effacerait).
     if (draftReady.current === chatId) writeDraft(chatId, text);
   }, [chatId, text]);
+
+  // File d'attente : gardée par discussion, comme le brouillon. L'état porte l'id de sa discussion : jamais de mélange.
+  const [queueState, setQueueState] = useState<{ chatId: string; items: QueuedMessage[] } | null>(null);
+  const queue = useMemo(() => (queueState?.chatId === chatId ? queueState.items : []), [queueState, chatId]);
+  const [paused, setPaused] = useState(false);
+  const queueReady = useRef<string | null>(null);
+  const cancelHandled = useRef<string | null>(null);
+  const updateQueue = useCallback(
+    (fn: (q: QueuedMessage[]) => QueuedMessage[]) =>
+      setQueueState((s) => ({ chatId, items: fn(s?.chatId === chatId ? s.items : []) })),
+    [chatId],
+  );
+  useEffect(() => {
+    queueReady.current = null;
+    cancelHandled.current = null;
+    const timer = setTimeout(() => {
+      setQueueState({ chatId, items: readQueue(chatId) });
+      setPaused(false);
+      queueReady.current = chatId;
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [chatId]);
+  useEffect(() => {
+    if (queueReady.current === chatId && queueState?.chatId === chatId) writeQueue(chatId, queueState.items);
+  }, [chatId, queueState]);
 
   // Aperçus locaux (blob:) libérés au démontage : on garde la liste à jour dans une référence (écrite dans un effet).
   const liveUrls = useRef<(string | undefined)[]>([]);
@@ -429,12 +483,14 @@ export function ChatView({
   const dragging = useFileDrop(root, !readOnly && !!chat, onFiles);
 
   /** `answer` : réponse à une question d'un seul appui, sans toucher au brouillon ni aux fichiers joints. */
-  async function send(preset?: string, answer = false) {
-    const content = (preset ?? text).trim();
-    const attached = answer ? [] : files;
-    if ((!content && attached.length === 0) || (!answer && pending.length > 0) || !chat || !target || !choice) return;
-    if (sendLock.current) return;
+  async function send(preset?: string, answer = false, queued?: QueuedMessage): Promise<boolean> {
+    const content = (queued ? queued.text : (preset ?? text)).trim();
+    const attached = queued ? queued.files : answer ? [] : files;
+    if ((!content && attached.length === 0) || (!answer && !queued && pending.length > 0) || !chat || !target || !choice) return false;
+    if (sendLock.current) return false;
     sendLock.current = true;
+    // Antoine envoie lui-même (pas la file) : la pause de la file est levée.
+    if (!queued && !answer) setPaused(false);
     // Antoine envoie lui-même : on le ramène en bas pour voir son message et la réponse.
     atEnd.current = true;
     setAway(false);
@@ -451,21 +507,58 @@ export function ChatView({
         isFirst: messages.length === 0,
         attachments: attached,
       });
-      if (preset === undefined) setText('');
-      if (!answer) {
-        Object.values(previews).forEach((u) => forgetPreview(u));
-        setPreviews({});
-        setFiles([]);
+      if (queued) updateQueue((q) => removeFromQueue(q, queued.id));
+      else {
+        if (preset === undefined) setText('');
+        if (!answer) {
+          Object.values(previews).forEach((u) => forgetPreview(u));
+          setPreviews({});
+          setFiles([]);
+        }
       }
       refreshQuestions();
       await reload();
       if (stickToEnd) scroll.current?.scrollToEnd({ animated: false });
+      return true;
     } catch (e) {
       setError(errorMessage(e));
+      // Message de la file refusé : il reste en tête, la file attend qu'Antoine la relance.
+      if (queued) setPaused(true);
+      return false;
     } finally {
       sendLock.current = false;
       setSending(false);
     }
+  }
+
+  /** Pendant une réponse ou un envoi : le texte et les fichiers déjà téléversés partent dans la file. */
+  function enqueueDraft() {
+    if (!chat || pending.length > 0) return;
+    const content = text.trim();
+    if (!content && files.length === 0) return;
+    updateQueue((q) => enqueue(q, { id: `${Date.now()}-${Math.random()}`, text: content, files }));
+    Object.values(previews).forEach((u) => forgetPreview(u));
+    setPreviews({});
+    setFiles([]);
+    setText('');
+    setError(null);
+  }
+
+  function editQueued(id: string) {
+    const item = queue.find((q) => q.id === id);
+    if (!item) return;
+    const back = restoreToDraft(text, files, item);
+    updateQueue((q) => removeFromQueue(q, id));
+    setText(back.text);
+    setFiles(back.files);
+    input.current?.focus();
+  }
+
+  function resumeQueue() {
+    setPaused(false);
+    const first = queue[0];
+    // Rien d'actif : le premier part tout de suite (sinon il part à la fin de la réponse en cours).
+    if (first && !active && !sending && target && choice) void send(undefined, false, first);
   }
 
   // Réponse d'un appui : fonction et objet stables (la dernière version de `send` est lue au moment de l'appui).
@@ -490,8 +583,29 @@ export function ChatView({
 
   const answerProps = useMemo(() => ({ blocked: answerBlocked, onAnswer }), [answerBlocked, onAnswer]);
 
+  // Arrêter met la file en pause ; une réponse qui finit « cancelled » aussi (une seule fois par réponse).
+  const lastReply = [...messages].reverse().find((m) => m.role === 'assistant');
+  const lastStatus = lastReply?.status ?? null;
+  const cancelledId = lastReply?.status === 'cancelled' ? lastReply.id : null;
+  useEffect(() => {
+    if (!cancelledId || cancelHandled.current === cancelledId) return;
+    cancelHandled.current = cancelledId;
+    const timer = setTimeout(() => setPaused(true), 0);
+    return () => clearTimeout(timer);
+  }, [cancelledId]);
+
+  const ready = !!chat && chat.id === chatId && !enginesLoading && !!target && !!choice;
+  const next = nextToSend(queue, { active: !!active, sending, paused, lastStatus, ready });
+  // Départ automatique : un seul message à la fois, par le même chemin que l'envoi d'Antoine (sendLock en garde-fou).
+  useEffect(() => {
+    if (next) void sendRef.current(undefined, false, next);
+  }, [next?.id, sending]); // eslint-disable-line react-hooks/exhaustive-deps
+  const queueNote =
+    queue.length > 0 && !paused && !ready && !!chat && !enginesLoading ? 'En attente d’une IA prête pour envoyer.' : null;
+
   async function stop() {
     if (!active) return;
+    setPaused(true);
     try {
       await stopReply(active, engineOnlineById(active.engine_id));
       await reload();
@@ -501,6 +615,8 @@ export function ChatView({
   }
 
   return (
+    // Android (bord à bord) : le clavier recouvre l'écran, on laisse sous la conversation la marge calculée.
+    <View ref={frame} style={[styles.flex, kbGap > 0 && { paddingBottom: kbGap }]}>
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ThemedView style={styles.flex}>
         <ConversationBackdrop hostRef={root} tint={tint}>
@@ -645,15 +761,23 @@ export function ChatView({
         ) : (
           // Web : barre du bas du téléphone (encoche) ajoutée à la marge.
           <View style={[styles.composer, isWeb && { paddingBottom: Spacing.three + insets.bottom }]}>
+            <SendQueueList
+              queue={queue}
+              paused={paused}
+              note={queueNote}
+              onEdit={editQueued}
+              onRemove={(id) => updateQueue((q) => removeFromQueue(q, id))}
+              onResume={resumeQueue}
+            />
             <Composer
               inputRef={input}
               text={text}
               onChangeText={setText}
-              onSend={() => send()}
+              onSend={() => (active || sending ? enqueueDraft() : void send())}
               onStop={stop}
               active={!!active}
               sending={sending}
-              canSend={(!!text.trim() || files.length > 0) && pending.length === 0 && !!target}
+              canSend={(!!text.trim() || files.length > 0) && pending.length === 0 && (!!target || !!active || sending)}
               disabled={!chat}
               files={files}
               pending={pending}
@@ -703,6 +827,7 @@ export function ChatView({
         </ConversationBackdrop>
       </ThemedView>
     </KeyboardAvoidingView>
+    </View>
   );
 }
 
