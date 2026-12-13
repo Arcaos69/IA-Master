@@ -11,6 +11,10 @@ on:
       - 'packages/core/src/**'
   workflow_dispatch:
 
+# Le déploiement passe par les secrets Supabase ; le dépôt n'est lu que pour récupérer le code.
+permissions:
+  contents: read
+
 concurrency: deploy-supabase
 
 jobs:

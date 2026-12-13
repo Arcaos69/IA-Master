@@ -16,13 +16,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency: moteur-windows-${{ github.ref }}
 
 jobs:
   windows:
     runs-on: windows-latest
+    # Écriture nécessaire : l'étape « Publier » crée une release.
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash

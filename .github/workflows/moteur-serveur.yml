@@ -11,6 +11,10 @@ on:
       - '.github/workflows/moteur-serveur.yml'
   workflow_dispatch:
 
+# Le dépôt n'est lu que pour récupérer le code ; le dépôt du fichier passe par les secrets Supabase.
+permissions:
+  contents: read
+
 concurrency: moteur-serveur
 
 jobs:
