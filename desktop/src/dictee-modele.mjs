@@ -22,6 +22,17 @@ export function chooseDictationModel({ webgpu }) {
 /** Modèle de repli quand WebGPU est annoncé mais ne démarre pas. */
 export const fallbackModel = () => chooseDictationModel({ webgpu: false });
 
+/**
+ * Que faire après un échec ? Le modèle WebGPU qui échoue (chargement ou transcription) est remplacé par le
+ * modèle wasm, et la même transcription est réessayée. Renvoie ce modèle, ou null : pas de repli possible
+ * (déjà sur wasm, ou pas d'erreur) → l'erreur est rendue telle quelle.
+ */
+export function fallbackPlan(model, error) {
+  if (error === undefined || error === null) return null;
+  if (!model || model.device !== 'webgpu') return null;
+  return fallbackModel();
+}
+
 /** Pourcentage global (0-100, entier) d'un message de progression de transformers.js, ou null s'il n'en porte pas. */
 export function downloadPercent(event) {
   if (!event || event.status !== 'progress_total') return null;

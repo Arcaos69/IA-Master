@@ -19,6 +19,17 @@ test('dictée : WebGPU → whisper-small en q4, sinon whisper-base en q8 sur was
   assert.deepEqual(fallbackModel(), chooseDictationModel({ webgpu: false }));
 });
 
+test('dictée : repli WebGPU → wasm seulement si WebGPU échoue', async () => {
+  const { chooseDictationModel, fallbackModel, fallbackPlan } = await modele;
+  const gpu = chooseDictationModel({ webgpu: true });
+  const cpu = chooseDictationModel({ webgpu: false });
+  assert.deepEqual(fallbackPlan(gpu, new Error('webgpu')), fallbackModel());
+  assert.deepEqual(fallbackPlan(gpu, 'échec'), cpu);
+  assert.equal(fallbackPlan(cpu, new Error('wasm')), null); // wasm échoue aussi : l'erreur est rendue
+  assert.equal(fallbackPlan(gpu, null), null);
+  assert.equal(fallbackPlan(null, new Error('x')), null);
+});
+
 test('dictée : pourcentage de téléchargement', async () => {
   const { downloadPercent } = await modele;
   assert.equal(downloadPercent({ status: 'progress_total', progress: 41.6 }), 42);
