@@ -50,7 +50,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { targetKey } from '@/components/ai-picker';
 import { CodeBlock } from '@/components/code-block';
-import { ConversationBackdrop } from '@/components/conversation-backdrop';
+import { ConversationBackdrop, textZoneProps } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
 import { CopyButton } from '@/components/copy-button';
@@ -756,7 +756,8 @@ const Bubble = memo(function Bubble({
       <View style={[styles.bubbleColumn, master && !mine && styles.bubbleWide, mine && styles.mineColumn]}>
       <ThemedView
         type={mine ? undefined : 'backgroundElement'}
-        style={[styles.bubble, mine && styles.mine]}>
+        style={[styles.bubble, mine && styles.mine]}
+        {...textZoneProps()}>
         {!mine && (
           <ThemedText type="small" themeColor="textSecondary">
             {shortProfileLabel(label)}

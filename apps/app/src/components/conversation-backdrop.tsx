@@ -12,13 +12,17 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { shouldBlockMultiClick } from '@ia-master/core';
+
 import { Accent } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 /**
  * Fond vivant d'une conversation : de grands halos doux qui dérivent lentement, une lueur qui suit la souris (web et PC)
  * et une onde qui part du point touché. Tout est posé DERRIÈRE le contenu, ne capte aucun événement (pointerEvents « none »,
- * écoute sans preventDefault ni stopPropagation) et n'utilise que transform et opacity, sur le fil de l'interface.
+ * écoute des pointeurs sans preventDefault ni stopPropagation) et n'utilise que transform et opacity, sur le fil de l'interface.
+ * Seule exception (web) : un double ou triple clic sur le vide (hors bulle de message, champ, lien, bouton) est retenu par
+ * preventDefault sur mousedown, pour que le navigateur ne sélectionne pas de texte à côté de l'onde (voir shouldBlockMultiClick).
  * « Réduire les animations », onglet ou app cachés : les halos s'arrêtent, ni lueur ni onde.
  */
 
@@ -29,6 +33,11 @@ const WARM = '#D99A2B';
 const RIPPLES = 4;
 const RIPPLE_SIZE = 260;
 const GLOW_SIZE = 320;
+
+/** Props à étaler sur une zone de texte lisible (bulle, rapport, note) : pose data-bubble sur le web, rien ailleurs. */
+export function textZoneProps(): object {
+  return isWeb ? { dataSet: { bubble: '' } } : {};
+}
 
 function rgba(hex: string, alpha: number): string {
   const n = Number.parseInt(hex.slice(1), 16);
@@ -147,11 +156,18 @@ export function ConversationBackdrop({
       const { x, y } = local(e);
       fire(x, y);
     };
+    // Double ou triple clic sur le vide : le navigateur ne sélectionne plus le mot ou le paragraphe voisin.
+    // Le premier clic n'est jamais bloqué (la sélection d'une bulle, le focus et les boutons restent intacts).
+    const mousedown = (e: MouseEvent) => {
+      if (shouldBlockMultiClick(e.detail, e.target instanceof Element ? e.target : null)) e.preventDefault();
+    };
     const opts = { passive: true } as const;
+    node.addEventListener('mousedown', mousedown, { passive: false });
     node.addEventListener('pointermove', move, opts);
     node.addEventListener('pointerleave', leave, opts);
     node.addEventListener('pointerdown', down, opts);
     return () => {
+      node.removeEventListener('mousedown', mousedown);
       node.removeEventListener('pointermove', move);
       node.removeEventListener('pointerleave', leave);
       node.removeEventListener('pointerdown', down);
