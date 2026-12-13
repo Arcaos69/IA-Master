@@ -76,6 +76,61 @@ export function formatTokens(n: number): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
+const STOP_WORDS = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'un', 'une', 'et', 'à', 'a', 'au', 'aux', 'en', 'pour', 'sur', 'dans', 'd', 'l']);
+const NAME_MAX = 24;
+
+/**
+ * Nom court lisible d'un chantier : retire le préfixe « Domaine : », ignore ce qui suit une parenthèse, garde 2 à 3 mots
+ * significatifs (sans « de », « du », « la »…), première lettre en capitale, coupé proprement. Jamais vide.
+ */
+export function shortName(title: string): string {
+  let text = title.replace(/\s+/g, ' ').trim();
+  const colon = text.indexOf(':');
+  if (colon > 0 && colon <= 30 && text.slice(colon + 1).trim().length > 0) text = text.slice(colon + 1).trim();
+  text = text.replace(/\(.*$/, '').replace(/[«»"“”,;.!?]/g, ' ').trim();
+  const words = text.split(/[\s’']+/).filter(Boolean);
+  const significant = words.filter((w) => !STOP_WORDS.has(w.toLowerCase()));
+  const picked = (significant.length > 0 ? significant : words).slice(0, 3);
+  let name = '';
+  for (const w of picked) {
+    const next = name ? `${name} ${w}` : w;
+    if (next.length > NAME_MAX) break;
+    name = next;
+  }
+  if (!name) name = (picked[0] ?? '').slice(0, NAME_MAX - 1) + (picked[0] && picked[0].length > NAME_MAX - 1 ? '…' : '');
+  if (!name) return 'Chantier';
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** Crans de la jauge de tokens : 0 sans mesure, sinon 1 à 5 sur une échelle logarithmique (`max` = le plus gros du moment). */
+export function tokenTier(tokens: number | null, max: number): number {
+  if (tokens === null || !(tokens > 0)) return 0;
+  if (!(max > 1) || tokens >= max) return 5;
+  return Math.min(5, Math.max(1, Math.ceil((Math.log(1 + tokens) / Math.log(1 + max)) * 5)));
+}
+
+/** Le plus gros consommateur parmi les chantiers qui travaillent (pas « En file »), tokens > 0 ; égalité : le plus ancien. */
+export function topSmoker(cards: readonly AgentCard[]): string | null {
+  let best: AgentCard | null = null;
+  for (const c of cards) {
+    if (!c.column || c.column === 'queued' || !c.tokens || c.tokens <= 0) continue;
+    if (!best || c.tokens > (best.tokens ?? 0) || (c.tokens === best.tokens && (c.elapsedMs > best.elapsedMs || (c.elapsedMs === best.elapsedMs && c.id < best.id)))) best = c;
+  }
+  return best?.id ?? null;
+}
+
+/** La brique la plus gourmande de tout le mur (tokens > 0), une seule ; égalité : la fusion la plus ancienne. */
+export function wallTopBrick(rows: readonly WallRow[]): string | null {
+  let best: AgentCard | null = null;
+  const at = (c: AgentCard) => Date.parse(c.finishedAt ?? c.updatedAt) || 0;
+  for (const row of rows)
+    for (const c of row.bricks) {
+      if (!c.tokens || c.tokens <= 0) continue;
+      if (!best || c.tokens > (best.tokens ?? 0) || (c.tokens === best.tokens && (at(c) < at(best) || (at(c) === at(best) && c.id < best.id)))) best = c;
+    }
+  return best?.id ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Capacité
 // ---------------------------------------------------------------------------
@@ -184,8 +239,7 @@ export const AGENT_COLUMNS = [
   { id: 'running', label: 'En cours' },
   { id: 'review', label: 'À relire' },
   { id: 'correction', label: 'En correction' },
-  { id: 'merged', label: 'Fusionné' },
-  { id: 'closed', label: 'Fermé / échec' },
+  { id: 'merging', label: 'En cours de fusion' },
 ] as const;
 export type AgentColumnId = (typeof AGENT_COLUMNS)[number]['id'];
 
@@ -202,14 +256,13 @@ export function isCorrection(task: Pick<Task, 'run_state' | 'attempt'>, correcti
 }
 
 /**
- * Colonne d'un chantier. Les brouillons (jamais lancés) n'ont pas de colonne : le Master ne les pilote pas encore.
- * La fusion en cours reste dans « Fusionné » (la carte garde son état « Fusion en cours »).
- * Un chantier terminé change de colonne avec le temps, puis n'en a plus (Historique) : voir shelfOf.
+ * Station d'un chantier sur le Plateau (5 étapes). Un échec attend une décision : il est « À relire ».
+ * Les brouillons (jamais lancés) et les chantiers terminés (fusionnés : brique du mur ; fermés, annulés : Historique)
+ * n'ont pas de station : null.
  */
 export function columnOf(
-  task: Pick<Task, 'run_state' | 'attempt'> & Partial<Pick<Task, 'finished_at' | 'updated_at'>>,
+  task: Pick<Task, 'run_state' | 'attempt'>,
   corrections: number | null = null,
-  now: number = Date.now(),
 ): AgentColumnId | null {
   switch (task.run_state) {
     case 'draft':
@@ -218,26 +271,26 @@ export function columnOf(
     case 'running':
       return isCorrection(task, corrections) ? 'correction' : task.run_state;
     case 'reported':
+    case 'failed':
       return 'review';
     case 'merging':
-      return 'merged';
-    case 'failed':
-      return 'closed';
-    default: {
-      const shelf = shelfOf(task, now);
-      return shelf === 'history' ? null : shelf;
-    }
+      return 'merging';
+    default:
+      return null;
   }
 }
 
 export type AgentCard = {
   id: string;
   shortId: string;
+  /** Nom court lisible, tiré du titre (voir shortName) : c'est lui qu'on affiche sous un personnage et dans la bulle. */
+  name: string;
   title: string;
   projectId: string;
   state: RunState;
   stateLabel: string;
-  column: AgentColumnId;
+  /** Station sur le Plateau ; null pour une fusion terminée (brique du mur). */
+  column: AgentColumnId | null;
   tone: ChantierTone;
   attention: string;
   attempt: number;
@@ -249,6 +302,8 @@ export type AgentCard = {
   model: string | null;
   /** Vrai quand Claude Code travaille à cet instant (point animé). */
   working: boolean;
+  /** Compte du passage de travail en cours (message au statut « running »), pas celui d'un ancien passage ; null si inconnu. */
+  workingProfileId: string | null;
   /** Tokens consommés par la session de travail, ou null si aucune mesure. */
   tokens: number | null;
   elapsedMs: number;
@@ -290,13 +345,15 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
     const worker = index.worker.get(task.id) ?? [];
     const passes = worker.filter(isPass);
     const known = input.chats.some((c) => c.kind === 'worker' && c.task_id === task.id);
-    const column = columnOf(task, known ? correctionPrompts(worker).length : null, now);
-    if (!column) continue;
+    const column = columnOf(task, known ? correctionPrompts(worker).length : null);
+    // Brouillon, ou terminé et rangé (fermé, annulé, fusion de plus de 7 jours) : hors du Plateau.
+    if (task.run_state === 'draft' || shelfOf(task, now) === 'history') continue;
     const last = [...passes].reverse().find((m) => m.profile_id || m.model) ?? null;
     const elapsed = elapsedFor(task, passes, now);
     cards.push({
       id: task.id,
       shortId: shortId(task.id),
+      name: shortName(task.title),
       title: task.title,
       projectId: task.project_id,
       state: task.run_state,
@@ -311,6 +368,8 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
       account: accountLabel(last?.profile_id),
       model: modelLabel(last?.model),
       working: task.run_state === 'running',
+      workingProfileId:
+        task.run_state === 'running' ? ([...passes].reverse().find((m) => m.status === 'running')?.profile_id ?? null) : null,
       tokens: sumTokens(passes),
       elapsedMs: elapsed.ms,
       elapsedText: elapsed.text,
@@ -354,7 +413,7 @@ export function agentPose(card: Pick<AgentCard, 'state' | 'column'>): AgentPoseI
 // Le Plateau : la scène (stations, mur des fusions, déplacements, bulle du Master, batteries)
 // ---------------------------------------------------------------------------
 
-/** Un chantier actif posé sur une des 6 stations de la ligne de production. */
+/** Un chantier actif posé sur une des 5 stations de la ligne de production. */
 export type StageCharacter = {
   id: string;
   card: AgentCard;
@@ -364,26 +423,20 @@ export type StageCharacter = {
   pose: AgentPoseId;
 };
 
-/** Une brique du mur : fusion (vermillon) ou fermeture / annulation (gris barré). */
-export type StageBrick = { id: string; kind: 'fusion' | 'ferme'; card: AgentCard };
+/** Un chantier qui travaille à cet instant avec un compte connu : le câble de ce compte va à sa station. */
+export type StageWorker = { id: string; profileId: string; station: 'running' | 'correction' };
 
 export type Stage = {
   characters: StageCharacter[];
-  /** Les plus récentes d'abord. */
-  bricks: { fusion: StageBrick[]; ferme: StageBrick[] };
-  /** Briques non montrées (au-delà de la limite par type). */
-  hidden: { fusion: number; ferme: number };
-  /** Compte du chantier qui travaille à cet instant, ou null. */
+  /** Chantiers « running » dont le compte du passage en cours est connu (aucun câble sans eux). */
+  workers: StageWorker[];
+  /** Compte du premier chantier qui travaille à cet instant (passage en cours), ou null. */
   workingProfileId: string | null;
 };
 
-export const STAGE_WALL_LIMIT = 12;
-
-const stageDate = (c: AgentCard) => c.finishedAt ?? c.updatedAt;
-
-/** Pose chaque carte active sur sa station et range les chantiers terminés en briques. `capacity` : réservé à la mise en page. */
+/** Pose chaque carte active sur sa station. `capacity` : réservé à la mise en page. */
 export function buildStage(cards: readonly AgentCard[], _capacity?: Capacity | null): Stage {
-  const active = cards.filter(isActiveCard);
+  const active = cards.filter((c) => isActiveCard(c) && c.column !== null);
   const queue = active
     .filter((c) => c.column === 'queued')
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id));
@@ -391,30 +444,45 @@ export function buildStage(cards: readonly AgentCard[], _capacity?: Capacity | n
     .map((card) => ({
       id: card.id,
       card,
-      station: card.column,
+      station: card.column as AgentColumnId,
       rank: card.column === 'queued' ? queue.findIndex((q) => q.id === card.id) + 1 : null,
       pose: agentPose(card),
     }))
     .sort((a, b) => a.card.updatedAt.localeCompare(b.card.updatedAt) || a.id.localeCompare(b.id));
+  const workers: StageWorker[] = characters
+    .filter((c) => c.card.state === 'running' && c.card.working && c.card.workingProfileId && (c.station === 'running' || c.station === 'correction'))
+    .map((c) => ({ id: c.id, profileId: c.card.workingProfileId as string, station: c.station as 'running' | 'correction' }));
+  return { characters, workers, workingProfileId: workers[0]?.profileId ?? null };
+}
 
-  const bricksOf = (kind: 'fusion' | 'ferme') => {
-    const own = cards
-      .filter((c) => (kind === 'fusion' ? c.state === 'merged' : c.state === 'closed' || c.state === 'cancelled'))
-      .sort((a, b) => stageDate(b).localeCompare(stageDate(a)) || a.id.localeCompare(b.id));
-    return {
-      shown: own.slice(0, STAGE_WALL_LIMIT).map((card): StageBrick => ({ id: card.id, kind, card })),
-      hidden: Math.max(0, own.length - STAGE_WALL_LIMIT),
-    };
-  };
-  const fusion = bricksOf('fusion');
-  const ferme = bricksOf('ferme');
-  const working = active.find((c) => c.state === 'running' && c.profileId);
-  return {
-    characters,
-    bricks: { fusion: fusion.shown, ferme: ferme.shown },
-    hidden: { fusion: fusion.hidden, ferme: ferme.hidden },
-    workingProfileId: working?.profileId ?? null,
-  };
+// ---------------------------------------------------------------------------
+// Le mur des fusions : 7 derniers jours, une rangée par projet
+// ---------------------------------------------------------------------------
+
+export type WallRow = {
+  projectId: string;
+  /** Date de la fusion la plus récente de ce projet (ISO). */
+  lastAt: string;
+  /** Les fusions du projet, la plus ancienne à gauche. */
+  bricks: AgentCard[];
+};
+
+/**
+ * Les fusions des 7 derniers jours (pas de limite de nombre), groupées par projet : une rangée par projet, briques par
+ * date de fusion (la plus ancienne d'abord), rangées du projet qui a fusionné le plus récemment au plus ancien.
+ */
+export function fusionWall(cards: readonly AgentCard[], now: number = Date.now()): WallRow[] {
+  const date = (c: AgentCard) => c.finishedAt ?? c.updatedAt;
+  const ms = (c: AgentCard) => Date.parse(date(c)) || 0;
+  const merged = cards.filter((c) => c.state === 'merged' && shelfOf({ run_state: 'merged', finished_at: c.finishedAt, updated_at: c.updatedAt }, now) === 'merged');
+  const rows = new Map<string, AgentCard[]>();
+  for (const c of merged) rows.set(c.projectId, [...(rows.get(c.projectId) ?? []), c]);
+  return [...rows.entries()]
+    .map(([projectId, bricks]): WallRow => {
+      bricks.sort((a, b) => ms(a) - ms(b) || a.id.localeCompare(b.id));
+      return { projectId, lastAt: date(bricks[bricks.length - 1]), bricks };
+    })
+    .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt) || a.projectId.localeCompare(b.projectId));
 }
 
 export type StageMove = { id: string; from: AgentColumnId; to: AgentColumnId };
@@ -422,7 +490,7 @@ export type StageArrival = { id: string; station: AgentColumnId; at: number };
 /** Un paquet sur un lien : vermillon Master → chantier (lancement, correction), crème chantier → Master (rapport reçu). */
 export type StagePacket = {
   id: string;
-  reason: 'launch' | 'fix' | 'report';
+  reason: 'launch' | 'fix' | 'report' | 'merge';
   color: 'vermillon' | 'creme';
   direction: 'to-chantier' | 'to-master';
 };
@@ -449,6 +517,7 @@ export function diffStations(prev: Pick<Stage, 'characters'>, next: Pick<Stage, 
     diff.moves.push({ id: c.id, from: old.station, to: c.station });
     if (c.station === 'correction') diff.packets.push({ id: c.id, reason: 'fix', color: 'vermillon', direction: 'to-chantier' });
     else if (c.station === 'review') diff.packets.push({ id: c.id, reason: 'report', color: 'creme', direction: 'to-master' });
+    else if (c.station === 'merging') diff.packets.push({ id: c.id, reason: 'merge', color: 'vermillon', direction: 'to-chantier' });
   }
   for (const c of prev.characters) if (!after.has(c.id)) diff.departures.push(c.id);
   return diff;
@@ -463,7 +532,8 @@ export function badgeOf(
   return { digit: digit ?? null, letter };
 }
 
-export type MasterLine = { text: string; idle: boolean };
+/** `focus` : le chantier dont parle la bulle (il est toujours posé sur la station qui correspond), null au repos. */
+export type MasterLine = { text: string; idle: boolean; focus: string | null };
 export const MASTER_LAUNCH_MS = 8000;
 
 /** La phrase de la bulle du Master, par priorité (fusion, relecture, lancement récent, attente, échec, repos). */
@@ -473,20 +543,21 @@ export function masterLine(
   now: number = Date.now(),
 ): MasterLine {
   const active = cards.filter(isActiveCard);
-  const say = (text: string): MasterLine => ({ text, idle: false });
+  const say = (text: string, c: AgentCard): MasterLine => ({ text, idle: false, focus: c.id });
   const merging = active.find((c) => c.state === 'merging');
-  if (merging) return say(merging.prNumber ? `Fusion de la PR n° ${merging.prNumber}` : 'Fusion en cours');
+  if (merging) return say(merging.prNumber ? `Fusion de la PR n° ${merging.prNumber}` : 'Fusion en cours', merging);
   const reported = active.find((c) => c.state === 'reported');
-  if (reported) return say(`Je relis ${reported.shortId}`);
+  if (reported) return say(`Je relis « ${reported.name} »`, reported);
   const launched = active.find(
     (c) => c.state === 'queued' && recent.some((r) => r.id === c.id && now - r.at >= 0 && now - r.at < MASTER_LAUNCH_MS),
   );
-  if (launched) return say(`Je lance ${launched.shortId}`);
+  if (launched) return say(`Je lance « ${launched.name} »`, launched);
   const running = active.find((c) => c.state === 'running');
-  if (running) return say(`J'attends le rapport de ${running.shortId}`);
-  const failed = active.filter((c) => c.state === 'failed');
-  if (failed.length > 0 && failed.length === active.length) return say(`${failed[0].shortId} a échoué`);
-  return { text: 'Rien en cours', idle: true };
+  if (running) return say(`J'attends le rapport de « ${running.name} »`, running);
+  // Un échec attend une décision à « À relire » : le Master le dit.
+  const failed = active.find((c) => c.state === 'failed');
+  if (failed) return say(`« ${failed.name} » a échoué`, failed);
+  return { text: 'Rien en cours', idle: true, focus: null };
 }
 
 export type BatteryTone = 'normal' | 'warning' | 'danger';

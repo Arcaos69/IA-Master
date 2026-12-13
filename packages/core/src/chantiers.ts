@@ -82,15 +82,13 @@ export function isOpen(state: RunState): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Rangement des chantiers terminés : « Fusionné » → « Fermé » → « Historique »
+// Rangement des chantiers terminés : « mur des fusions » (7 jours) → « Historique »
 // C'est un affichage calculé selon l'heure : l'état réel (run_state) ne change pas et rien n'est supprimé.
 // ---------------------------------------------------------------------------
 
 const HOUR_MS = 3_600_000;
-/** Temps passé dans « Fusionné » après la fusion. */
-export const MERGED_COLUMN_MS = 24 * HOUR_MS;
-/** Temps passé dans « Fermé » avant de partir dans l'Historique. */
-export const CLOSED_COLUMN_MS = 7 * 24 * HOUR_MS;
+/** Temps pendant lequel une fusion reste sur le mur des fusions, avant de partir dans l'Historique. */
+export const WALL_MS = 7 * 24 * HOUR_MS;
 
 type Dated = Partial<Pick<Task, 'finished_at' | 'updated_at'>>;
 
@@ -103,18 +101,17 @@ export function finishedDate(task: Dated): string | null {
 }
 
 /**
- * Où ranger un chantier terminé : 'merged' (colonne « Fusionné »), 'closed' (colonne « Fermé ») ou 'history'.
- * null : le chantier n'est pas terminé (un échec attend une décision, une fusion est en cours), il n'est jamais rangé.
+ * Où ranger un chantier terminé : 'merged' (brique du mur des fusions, 7 jours pile) ou 'history'.
+ * Un chantier fermé ou annulé va dans l'Historique tout de suite. null : le chantier n'est pas terminé
+ * (un échec attend une décision, une fusion est en cours), il n'est jamais rangé.
  */
-export function shelfOf(task: Pick<Task, 'run_state'> & Dated, now: number): 'merged' | 'closed' | 'history' | null {
+export function shelfOf(task: Pick<Task, 'run_state'> & Dated, now: number): 'merged' | 'history' | null {
   if (!isFinished(task.run_state)) return null;
+  if (task.run_state !== 'merged') return 'history';
   const date = finishedDate(task);
-  // Aucune date lisible : on ne cache pas le chantier.
+  // Aucune date lisible : on ne cache pas le chantier. Horloge en retard (âge négatif) : il reste sur le mur.
   const age = date ? now - Date.parse(date) : 0;
-  const mergedFor = task.run_state === 'merged' ? MERGED_COLUMN_MS : 0;
-  // L'horloge de l'appareil peut retarder sur celle de la base (âge négatif) : seul un « merged » va dans « Fusionné ».
-  if (mergedFor > 0 && age < mergedFor) return 'merged';
-  return age < mergedFor + CLOSED_COLUMN_MS ? 'closed' : 'history';
+  return age < WALL_MS ? 'merged' : 'history';
 }
 
 export function isArchived(task: Pick<Task, 'run_state'> & Dated, now: number): boolean {
@@ -123,10 +120,9 @@ export function isArchived(task: Pick<Task, 'run_state'> & Dated, now: number): 
 
 /** La même règle que isArchived, écrite pour la base (filtre « or » de PostgREST). */
 export function historyFilter(now: number): string {
-  const before = (ms: number) => new Date(now - ms).toISOString();
   return [
-    `and(run_state.eq.merged,finished_at.lte.${before(MERGED_COLUMN_MS + CLOSED_COLUMN_MS)})`,
-    `and(run_state.in.(closed,cancelled),finished_at.lte.${before(CLOSED_COLUMN_MS)})`,
+    `and(run_state.eq.merged,finished_at.lte.${new Date(now - WALL_MS).toISOString()})`,
+    'run_state.in.(closed,cancelled)',
   ].join(',');
 }
 

@@ -28,8 +28,7 @@ import {
   statusFor,
   TRANSITIONS,
   truncateMiddle,
-  CLOSED_COLUMN_MS,
-  MERGED_COLUMN_MS,
+  WALL_MS,
   finishedDate,
   groupByMonth,
   historyFilter,
@@ -340,25 +339,23 @@ const fini = (run_state: RunState) => {
   return fixtureTask({ run_state, finished_at: date, updated_at: date });
 };
 
-test('rangement : un chantier fusionné passe de « Fusionné » à « Fermé » puis à l’Historique', () => {
-  assert.equal(MERGED_COLUMN_MS, 24 * HEURE);
-  assert.equal(CLOSED_COLUMN_MS, 7 * JOUR);
+test('rangement : une fusion reste sur le mur 7 jours pile, puis part dans l’Historique', () => {
+  assert.equal(WALL_MS, 7 * JOUR);
   const at = (age: number) => shelfOf(fini('merged'), FIN + age);
   assert.equal(at(0), 'merged');
-  assert.equal(at(JOUR - 1), 'merged');
-  assert.equal(at(JOUR), 'closed');
-  assert.equal(at(7 * JOUR), 'closed');
-  assert.equal(at(8 * JOUR - 1), 'closed');
-  assert.equal(at(8 * JOUR), 'history');
+  assert.equal(at(-60_000), 'merged', 'horloge de l’appareil en retard');
+  assert.equal(at(JOUR), 'merged');
+  assert.equal(at(7 * JOUR - 1), 'merged');
+  assert.equal(at(7 * JOUR), 'history');
+  assert.equal(isArchived(fini('merged'), FIN + 7 * JOUR), true);
+  assert.equal(isArchived(fini('merged'), FIN + 7 * JOUR - 1), false);
 });
 
-test('rangement : terminé ou abandonné, une semaine dans « Fermé »', () => {
+test('rangement : fermé ou annulé part tout de suite dans l’Historique', () => {
   for (const s of ['closed', 'cancelled'] as const) {
-    assert.equal(shelfOf(fini(s), FIN), 'closed');
-    assert.equal(shelfOf(fini(s), FIN - 60_000), 'closed', 'horloge de l’appareil en retard');
-    assert.equal(shelfOf(fini(s), FIN + 7 * JOUR - 1), 'closed');
-    assert.equal(shelfOf(fini(s), FIN + 7 * JOUR), 'history');
-    assert.equal(isArchived(fini(s), FIN + 7 * JOUR), true);
+    assert.equal(shelfOf(fini(s), FIN), 'history');
+    assert.equal(shelfOf(fini(s), FIN - 60_000), 'history');
+    assert.equal(isArchived(fini(s), FIN), true);
   }
 });
 
@@ -373,7 +370,7 @@ test('rangement : sans date de fin lisible, on prend updated_at ; sans aucune da
   for (const finished_at of [null, 'illisible', undefined]) {
     const task = { ...fini('merged'), finished_at };
     assert.equal(finishedDate(task), new Date(FIN).toISOString());
-    assert.equal(shelfOf(task, FIN + 8 * JOUR), 'history');
+    assert.equal(shelfOf(task, FIN + 7 * JOUR), 'history');
   }
   const rien = { run_state: 'merged' as const, finished_at: null, updated_at: 'illisible' };
   assert.equal(finishedDate(rien), null);
@@ -383,7 +380,7 @@ test('rangement : sans date de fin lisible, on prend updated_at ; sans aucune da
 test('historique : le filtre de la base suit les mêmes limites', () => {
   assert.equal(
     historyFilter(Date.parse('2026-12-20T00:00:00Z')),
-    'and(run_state.eq.merged,finished_at.lte.2026-12-12T00:00:00.000Z),and(run_state.in.(closed,cancelled),finished_at.lte.2026-12-13T00:00:00.000Z)',
+    'and(run_state.eq.merged,finished_at.lte.2026-12-13T00:00:00.000Z),run_state.in.(closed,cancelled)',
   );
 });
 
