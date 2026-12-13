@@ -10,7 +10,7 @@ import {
   SpaceGrotesk_700Bold,
   useFonts as useDisplayFonts,
 } from '@expo-google-fonts/space-grotesk';
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider, type Theme } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, type Href, type Theme } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, useColorScheme } from 'react-native';
 
@@ -24,6 +24,7 @@ import { UpdateBanner } from '@/components/update-banner';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { OpenQuestionsProvider } from '@/lib/open-questions';
+import { startNotificationOpening } from '@/lib/push';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
 /** En-têtes et fonds de navigation aux couleurs de l'atelier. */
@@ -69,6 +70,8 @@ export default function RootLayout() {
               <OpenQuestionsProvider>
                 {/* Application Android : bandeau « Mettre à jour » quand une version plus récente existe. */}
                 <UpdateBanner />
+                {/* Application Android : toucher une notification ouvre l'écran concerné. */}
+                <NotificationOpener />
                 {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
                 <Stack screenOptions={{ headerShown: false }} />
               </OpenQuestionsProvider>
@@ -80,6 +83,26 @@ export default function RootLayout() {
       <OpeningScreen fontsReady={fontsReady} ready={fontsReady && sessionKnown} />
     </>
   );
+}
+
+/** Écoute les notifications touchées (Android seulement) et ouvre la page indiquée, si elle est sûre. */
+function NotificationOpener() {
+  const router = useRouter();
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    startNotificationOpening((path) => router.push(path as Href))
+      .then((fn) => {
+        if (cancelled) fn();
+        else stop = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [router]);
+  return null;
 }
 
 /** Seul un utilisateur connecté voit l'application. */

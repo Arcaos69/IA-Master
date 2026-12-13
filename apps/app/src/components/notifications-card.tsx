@@ -9,7 +9,15 @@ import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { desktopVersion } from '@/lib/bureau';
 import { errorMessage } from '@/lib/errors';
-import { deviceState, disablePush, enablePush, listPrefs, sendTestNotification, setPref } from '@/lib/push';
+import {
+  deviceState,
+  disablePush,
+  enablePush,
+  listPrefs,
+  sendAndroidTestNotification,
+  sendTestNotification,
+  setPref,
+} from '@/lib/push';
 
 /** « Notifications » : prévient Antoine sur cet appareil (réponse d'IA, rapport de chantier, PR fusionnée, question du Master, panne, limite). */
 export function NotificationsCard() {
@@ -31,13 +39,153 @@ function DesktopNotifications() {
 }
 
 function NativeNotifications() {
+  if (Platform.OS === 'android') return <AndroidNotifications />;
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
       <ThemedText type="smallBold">Notifications</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Les notifications arrivent bientôt dans l’application Android. En attendant, garde IA Master ouverte ou utilise
-        le site.
+        Les notifications ne sont pas encore disponibles sur cet appareil. En attendant, garde IA Master ouverte ou
+        utilise le site.
       </ThemedText>
+    </ThemedView>
+  );
+}
+
+/** Application Android : notifications Firebase, mêmes types et mêmes réglages que sur le web. */
+function AndroidNotifications() {
+  const device = useAsync(deviceState);
+  const prefs = useAsync(listPrefs);
+  const [changed, setChanged] = useState<Partial<NotificationPrefs>>({});
+  const [busy, setBusy] = useState<'enable' | 'disable' | 'test' | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const state = device.data;
+  const values: NotificationPrefs | null = prefs.data && { ...prefs.data, ...changed };
+
+  async function run(kind: 'enable' | 'disable' | 'test', action: () => Promise<string | void>) {
+    setError(null);
+    setInfo(null);
+    setBusy(kind);
+    try {
+      const done = await action();
+      if (done) setInfo(done);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+      await device.reload();
+    }
+  }
+
+  async function toggle(type: NotificationType, enabled: boolean) {
+    setError(null);
+    setChanged((c) => ({ ...c, [type]: enabled }));
+    try {
+      await setPref(type, enabled);
+    } catch (e) {
+      setChanged((c) => ({ ...c, [type]: !enabled }));
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <ThemedView type="backgroundElement" style={styles.card}>
+      <ThemedText type="smallBold">Notifications</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary">
+        IA Master te prévient sur ce téléphone, même quand l’app est fermée. Choisis ce qui compte pour toi.
+      </ThemedText>
+
+      {!state && !device.error && (
+        <ThemedText type="small" themeColor="textSecondary">
+          Vérification de ce téléphone…
+        </ThemedText>
+      )}
+
+      {state?.kind === 'android-no-firebase' && (
+        <ThemedText type="small">
+          Cette version de l’application a été fabriquée sans Firebase : les notifications ne peuvent pas marcher. Il
+          faut ajouter le secret GOOGLE_SERVICES_JSON sur GitHub, puis refabriquer et réinstaller l’application.
+        </ThemedText>
+      )}
+
+      {state?.kind === 'blocked' && (
+        <ThemedText type="small">
+          Les notifications sont bloquées pour IA Master. Autorise-les dans les réglages d’Android (Applications, IA
+          Master, Notifications), puis reviens ici.
+        </ThemedText>
+      )}
+
+      {state?.kind === 'off' && (
+        <View style={styles.row}>
+          <Button
+            label="Activer sur ce téléphone"
+            loading={busy === 'enable'}
+            onPress={() =>
+              run('enable', async () => {
+                await enablePush();
+                await prefs.reload();
+                return 'Notifications activées sur ce téléphone.';
+              })
+            }
+          />
+        </View>
+      )}
+
+      {state?.kind === 'android-on' && (
+        <>
+          <View style={styles.row}>
+            <View style={styles.dot} />
+            <ThemedText type="smallBold">Activées sur ce téléphone</ThemedText>
+          </View>
+
+          {values &&
+            NOTIFICATION_TYPES.map((type) => (
+              <View key={type} style={styles.switchRow}>
+                <Pressable accessible={false} focusable={false} onPress={() => toggle(type, !values[type])} style={styles.grow}>
+                  <ThemedText type="smallBold">{NOTIFICATION_INFO[type].label}</ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary">
+                    {NOTIFICATION_INFO[type].hint}
+                  </ThemedText>
+                </Pressable>
+                <Switch
+                  aria-label={NOTIFICATION_INFO[type].label}
+                  value={values[type]}
+                  onValueChange={(enabled) => toggle(type, enabled)}
+                  trackColor={{ true: Accent.primary }}
+                />
+              </View>
+            ))}
+          {prefs.error && <ThemedText style={styles.danger}>{prefs.error}</ThemedText>}
+
+          <View style={styles.row}>
+            <Button
+              variant="secondary"
+              label="Envoyer une notification test"
+              loading={busy === 'test'}
+              onPress={() =>
+                run('test', async () => {
+                  await sendAndroidTestNotification(state.token);
+                  return 'Notification envoyée : elle arrive dans quelques secondes.';
+                })
+              }
+            />
+            <Pressable
+              role="button"
+              aria-label="Désactiver les notifications sur ce téléphone"
+              style={Tap}
+              disabled={busy !== null}
+              onPress={() => run('disable', async () => void (await disablePush()))}>
+              <ThemedText type="small" style={styles.danger}>
+                Désactiver sur ce téléphone
+              </ThemedText>
+            </Pressable>
+          </View>
+        </>
+      )}
+
+      {info && <ThemedText type="small">{info}</ThemedText>}
+      {(error ?? device.error) && <ThemedText style={styles.danger}>{error ?? device.error}</ThemedText>}
     </ThemedView>
   );
 }

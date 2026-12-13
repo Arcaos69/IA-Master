@@ -1,5 +1,6 @@
-// Notifications push dans le navigateur (PWA) : abonnement de l'appareil et réglages.
-// Web uniquement : l'app mobile native n'a pas encore ses notifications.
+// Notifications push : abonnement de l'appareil et réglages.
+// - Navigateur (PWA) : web push.
+// - App Android : jeton Firebase (FCM) de l'appareil, lu avec getDevicePushTokenAsync (jamais le service d'Expo).
 import {
   applicationServerKeyBytes,
   type NotificationPrefs,
@@ -7,6 +8,7 @@ import {
   pushSupport,
   resolvePrefs,
 } from '@ia-master/core';
+import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 import { desktopVersion } from '@/lib/bureau';
@@ -17,10 +19,30 @@ function client() {
   return supabase;
 }
 
+/** Nom du canal Android : le même que celui que la fonction « push » met dans chaque message. */
+const ANDROID_CHANNEL_ID = 'iamaster';
+
+/** Vrai si Firebase (google-services.json) a été mis dans cet APK par le workflow. */
+function firebaseInApk(): boolean {
+  return Constants.expoConfig?.extra?.pushConfigured === true;
+}
+
+/**
+ * Adresse à ouvrir quand on touche une notification : un chemin de l'app (« /… »), jamais une adresse extérieure.
+ * Même règle que public/sw.js : sinon l'accueil.
+ */
+export function safeAppPath(path: unknown): string {
+  return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') ? path : '/';
+}
+
 /** Où en est cet appareil. */
 export type DeviceState =
-  /** App mobile native : pas encore de notifications. */
+  /** App mobile native autre qu'Android : pas de notifications. */
   | { kind: 'native' }
+  /** App Android sans Firebase dans l'APK : les notifications ne peuvent pas marcher. */
+  | { kind: 'android-no-firebase' }
+  /** App Android avec les notifications actives : le jeton de l'appareil est enregistré. */
+  | { kind: 'android-on'; token: string }
   /** Application PC : le web push n'y fonctionne pas, pas encore de notifications. */
   | { kind: 'desktop' }
   /** Navigateur trop ancien ou sans notifications. */
@@ -70,6 +92,7 @@ async function saveSubscription(subscription: PushSubscription): Promise<void> {
 }
 
 export async function deviceState(): Promise<DeviceState> {
+  if (Platform.OS === 'android') return androidState();
   if (Platform.OS !== 'web' || typeof window === 'undefined') return { kind: 'native' };
   if (desktopVersion() !== null) return { kind: 'desktop' };
   const level = support();
@@ -118,6 +141,7 @@ async function publicKey(): Promise<string> {
  * À appeler directement depuis un clic (le navigateur n'affiche la demande de permission qu'à cette condition).
  */
 export async function enablePush(): Promise<void> {
+  if (Platform.OS === 'android') return enableAndroid();
   const permission = await Notification.requestPermission();
   if (permission === 'denied') {
     throw new Error('Les notifications sont bloquées pour ce site. Autorise-les dans les réglages du navigateur.');
@@ -142,6 +166,7 @@ export async function enablePush(): Promise<void> {
 
 /** Coupe les notifications sur cet appareil (les autres appareils et les réglages ne changent pas). */
 export async function disablePush(): Promise<void> {
+  if (Platform.OS === 'android') return disableAndroid();
   const subscription = await currentSubscription();
   if (!subscription) return;
   const { error } = await client().from('push_subscriptions').delete().eq('endpoint', subscription.endpoint);
@@ -160,6 +185,112 @@ export async function sendTestNotification(endpoint: string): Promise<void> {
       data?.removed
         ? 'Cet appareil n’était plus abonné. Désactive puis réactive les notifications.'
         : 'Le navigateur n’a pas accepté la notification. Réessaie dans un instant.',
+    );
+  }
+}
+
+// --- App Android (Firebase Cloud Messaging) ---
+
+/** Chargé seulement sur Android : le module n'a aucune raison d'être lu sur le web ou le PC. */
+function notifications() {
+  return import('expo-notifications');
+}
+
+/** Crée le canal « IA Master » (obligatoire sur Android 8+ pour que les notifications s'affichent). */
+async function ensureChannel(): Promise<void> {
+  const Notifications = await notifications();
+  await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
+    name: 'IA Master',
+    importance: Notifications.AndroidImportance.HIGH,
+  });
+}
+
+/**
+ * Prépare les notifications de l'app Android : affichage quand l'app est ouverte, canal, et ouverture de l'écran
+ * concerné quand on touche une notification. Renvoie une fonction qui arrête l'écoute.
+ */
+export async function startNotificationOpening(open: (path: string) => void): Promise<() => void> {
+  if (Platform.OS !== 'android') return () => {};
+  const Notifications = await notifications();
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: false,
+      shouldSetBadge: false,
+    }),
+  });
+  await ensureChannel().catch(() => {});
+
+  const openFrom = (response: { notification: { request: { content: { data?: unknown } } } } | null) => {
+    if (!response) return;
+    const data = response.notification.request.content.data as { url?: unknown } | undefined;
+    open(safeAppPath(data?.url));
+    Notifications.clearLastNotificationResponse();
+  };
+  // L'app était fermée : c'est la notification touchée qui l'a lancée.
+  openFrom(Notifications.getLastNotificationResponse());
+  const subscription = Notifications.addNotificationResponseReceivedListener(openFrom);
+  return () => subscription.remove();
+}
+
+async function currentToken(): Promise<string> {
+  const Notifications = await notifications();
+  const { data } = await Notifications.getDevicePushTokenAsync();
+  if (typeof data !== 'string' || data.length < 20) throw new Error('Android n’a pas donné de jeton de notification. Réessaie.');
+  return data;
+}
+
+async function androidState(): Promise<DeviceState> {
+  if (!firebaseInApk()) return { kind: 'android-no-firebase' };
+  const Notifications = await notifications();
+  const permission = await Notifications.getPermissionsAsync();
+  if (!permission.granted) return permission.canAskAgain ? { kind: 'off' } : { kind: 'blocked' };
+
+  const token = await currentToken();
+  const { data, error } = await client().from('fcm_tokens').select('id').eq('token', token).limit(1);
+  if (error) throw error;
+  return data && data.length > 0 ? { kind: 'android-on', token } : { kind: 'off' };
+}
+
+async function enableAndroid(): Promise<void> {
+  if (!firebaseInApk()) {
+    throw new Error('Cette version de l’application ne contient pas Firebase : les notifications ne peuvent pas marcher.');
+  }
+  const Notifications = await notifications();
+  await ensureChannel();
+  const permission = await Notifications.requestPermissionsAsync();
+  if (!permission.granted) {
+    throw new Error(
+      permission.canAskAgain
+        ? 'Tu n’as pas autorisé les notifications. Touche le bouton pour réessayer.'
+        : 'Les notifications sont bloquées pour IA Master. Autorise-les dans les réglages d’Android (Applications, IA Master, Notifications).',
+    );
+  }
+  const token = await currentToken();
+  const { error } = await client().rpc('register_fcm_token', {
+    p_token: token,
+    p_device: `${Platform.OS} ${Platform.Version}`.slice(0, 100),
+  });
+  if (error) throw error;
+}
+
+async function disableAndroid(): Promise<void> {
+  const { error } = await client().from('fcm_tokens').delete().eq('token', await currentToken());
+  if (error) throw error;
+}
+
+/** Envoie une notification de test à ce téléphone seulement. */
+export async function sendAndroidTestNotification(token: string): Promise<void> {
+  const { data, error } = await client().functions.invoke<{ sent: number; removed: number }>('push', {
+    body: { action: 'test', token },
+  });
+  if (error) throw await functionError(error);
+  if (!data || data.sent < 1) {
+    throw new Error(
+      data?.removed
+        ? 'Ce téléphone n’était plus enregistré. Désactive puis réactive les notifications.'
+        : 'Firebase n’a pas accepté la notification. Réessaie dans un instant.',
     );
   }
 }

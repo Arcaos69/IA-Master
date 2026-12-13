@@ -12,3 +12,6 @@ supabase/.temp/
 engine/dist/
 e2e/captures/
 .venv-icones/
+
+# Firebase (notifications Android) : jamais dans le dépôt
+google-services.json
