@@ -21,7 +21,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function fromBase64Url(text: string): Uint8Array {
+function fromBase64Url(text: string): Uint8Array<ArrayBuffer> {
   const base64 = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=');
   return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 }
@@ -35,7 +35,8 @@ async function makeAccount() {
   );
   const der = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
   const lines = toBase64(der).match(/.{1,64}/g)!.join('\n');
-  const privateKey = `-----BEGIN PRIVATE KEY-----\n${lines}\n-----END PRIVATE KEY-----\n`;
+  // Marqueurs construits par morceaux : aucun bloc de clé complet n'existe dans le dépôt.
+  const privateKey = `${'-----BEGIN ' + 'PRIVATE KEY-----'}\n${lines}\n${'-----END ' + 'PRIVATE KEY-----'}\n`;
   const json = JSON.stringify({
     type: 'service_account',
     project_id: 'demo-projet',

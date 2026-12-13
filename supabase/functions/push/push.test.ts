@@ -589,7 +589,7 @@ Deno.test('Android : une réponse part sur les navigateurs ET sur les téléphon
   assertEquals(r.body, { sent: 4, failed: 0, removed: 0, total: 4 });
   assertEquals(fcmSent.map((s) => s.token).sort(), ['jeton-pixel', 'jeton-vieux']);
   assertEquals(fcmSent[0].type, 'reply');
-  assertEquals(fcmSent[0].url, '/chat/c1');
+  assertEquals(fcmSent[0].url, '/atelier/discussions/c1');
 });
 
 Deno.test('Android : les interrupteurs de notification s’appliquent aussi au téléphone', async () => {

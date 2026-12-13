@@ -44,8 +44,8 @@ export function parseServiceAccount(raw: string | undefined | null): ServiceAcco
   return { projectId, clientEmail, privateKey, tokenUri: str(o.token_uri) ?? DEFAULT_TOKEN_URI };
 }
 
-function pemToDer(pem: string): Uint8Array {
-  const body = pem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s+/g, '');
+function pemToDer(pem: string): Uint8Array<ArrayBuffer> {
+  const body = pem.replace(/-----(?:BEGIN|END) PRIVATE KEY-----|\s+/g, '');
   return Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
 }
 
