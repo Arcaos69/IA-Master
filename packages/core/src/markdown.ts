@@ -388,6 +388,15 @@ function parseLink(s: string, start: number): { label: string; href: string; end
   return { label: s.slice(start + 1, j), href: m[1], end: j + 1 + m[0].length };
 }
 
+/**
+ * Paragraphe qui commence par « Tu n'as rien à faire » (apostrophe droite ou typographique, gras ou non, majuscules
+ * ou non) : l'écran l'affiche dans l'encadré « Rien à faire pour toi ». Une phrase au milieu d'un paragraphe ne compte pas.
+ */
+export function isNothingToDo(content: MdInline[]): boolean {
+  const text = inlinePlainText(content).replace(/[’‘ʼ`´]/g, "'").replace(/\s+/g, ' ').trim();
+  return /^tu n'as rien à faire(?![\p{L}\p{N}])/iu.test(text);
+}
+
 /** Texte brut d'un morceau en ligne (pour l'accessibilité et l'estimation de largeur des colonnes). */
 export function inlinePlainText(nodes: MdInline[]): string {
   return nodes

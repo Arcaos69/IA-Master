@@ -86,6 +86,7 @@ export default function ProjetScreen() {
     <ChatView
       chatId={master.data.id}
       master
+      tint={projectColor(project.data.color)}
       quickActions={MASTER_QUICK_ACTIONS}
       emptyText={
         project.data.repo_url

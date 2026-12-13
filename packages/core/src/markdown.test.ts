@@ -1,7 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { inlinePlainText, type MdBlock, parseInline, parseMarkdown, safeLinkHref } from './markdown.ts';
+import { inlinePlainText, isNothingToDo, type MdBlock, parseInline, parseMarkdown, safeLinkHref } from './markdown.ts';
+
+test('isNothingToDo : encadré « Tu n’as rien à faire »', () => {
+  const yes = (s: string) => {
+    const b = parseMarkdown(s)[0];
+    return b?.kind === 'paragraph' && isNothingToDo(b.content);
+  };
+  assert.equal(yes("Tu n'as rien à faire pour l'instant."), true);
+  assert.equal(yes('Tu n’as rien à faire.'), true);
+  assert.equal(yes("**Tu n'as rien à faire** pour l'instant"), true);
+  assert.equal(yes("**Tu n’as rien à faire pour l’instant.** Le Master s'en occupe."), true);
+  assert.equal(yes("tu n'as rien à faire : attends la fin."), true);
+  assert.equal(yes("TU N'AS RIEN À FAIRE"), true);
+  assert.equal(yes("Tu n'as rien à faire\nLe Master continue."), true);
+  // Phrase au milieu d'un paragraphe, autre texte, texte vide : pas d'encadré.
+  assert.equal(yes("Pour l'instant, tu n'as rien à faire."), false);
+  assert.equal(yes("Tu n'as rien à faires"), false);
+  assert.equal(yes('Tu as quelque chose à faire.'), false);
+  assert.equal(yes(''), false);
+  assert.equal(isNothingToDo([]), false);
+  assert.equal(isNothingToDo([{ kind: 'text', text: '   ' }]), false);
+});
 
 /** Vraie réponse du Master (10/12/2026) qui s'affichait avec ses ** , # et | bruts. */
 const REAL = `Les 6 chantiers sont fusionnés. Sur les 6, 3 changent ce que tu vois dans l'app : ce sont les seuls à tester.
