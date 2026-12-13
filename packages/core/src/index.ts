@@ -12,6 +12,7 @@ export * from './keyboard.ts';
 export * from './server-setup.ts';
 export * from './attachments.ts';
 export * from './composer.ts';
+export * from './send-queue.ts';
 export * from './pilot.ts';
 export * from './kit.ts';
 export * from './quotas.ts';
