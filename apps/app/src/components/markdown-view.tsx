@@ -1,10 +1,11 @@
-import { inlinePlainText, type MdAlign, type MdBlock, type MdInline, parseMarkdown } from '@ia-master/core';
+import { inlinePlainText, isNothingToDo, type MdAlign, type MdBlock, type MdInline, parseMarkdown } from '@ia-master/core';
 import * as WebBrowser from 'expo-web-browser';
 import { Fragment, memo, type ReactNode, useMemo } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, Text, type TextStyle, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Fonts, Radius, Spacing } from '@/constants/theme';
+import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 
 const CURSOR = ' ▍';
@@ -36,6 +37,7 @@ function Block({ block, cursor }: { block: MdBlock; cursor: boolean }): ReactNod
   const theme = useTheme();
   switch (block.kind) {
     case 'paragraph':
+      if (isNothingToDo(block.content)) return <NothingToDo block={block} cursor={cursor} />;
       return (
         <ThemedText selectable>
           <Inlines nodes={block.content} />
@@ -83,6 +85,26 @@ function Block({ block, cursor }: { block: MdBlock; cursor: boolean }): ReactNod
   }
 }
 
+/** Encadré vert « Tu n'as rien à faire » : bien visible, lisible sur fond clair comme sombre. */
+function NothingToDo({ block, cursor }: { block: Extract<MdBlock, { kind: 'paragraph' }>; cursor: boolean }) {
+  const dark = useColorScheme() === 'dark';
+  const ink = dark ? '#9FD1A3' : '#2F5B33';
+  return (
+    <View
+      role="group"
+      aria-label="Rien à faire pour toi"
+      style={[styles.calm, { backgroundColor: dark ? 'rgba(94,140,97,0.20)' : 'rgba(94,140,97,0.16)' }]}>
+      <View aria-hidden style={[styles.calmIcon, { backgroundColor: dark ? '#9FD1A3' : Accent.success }]}>
+        <Text style={[styles.calmTick, { color: dark ? '#16140F' : '#FFFFFF' }]}>✓</Text>
+      </View>
+      <ThemedText selectable style={[styles.flex, { color: ink }]}>
+        <Inlines nodes={block.content} linkColor={ink} />
+        {cursor ? CURSOR : ''}
+      </ThemedText>
+    </View>
+  );
+}
+
 /** Largeur d'une colonne estimée d'après son texte le plus long : bornée pour rester lisible sur téléphone. */
 function columnWidths(block: Extract<MdBlock, { kind: 'table' }>): number[] {
   return block.header.map((h, c) => {
@@ -122,7 +144,7 @@ function Table({ block }: { block: Extract<MdBlock, { kind: 'table' }> }) {
   );
 }
 
-function Inlines({ nodes }: { nodes: MdInline[] }) {
+function Inlines({ nodes, linkColor }: { nodes: MdInline[]; linkColor?: string }) {
   const theme = useTheme();
   return (
     <>
@@ -158,8 +180,8 @@ function Inlines({ nodes }: { nodes: MdInline[] }) {
             );
           case 'link':
             return (
-              <Text key={i} accessibilityRole="link" onPress={() => openLink(n.href)} style={[styles.link, { color: theme.accentText }]}>
-                <Inlines nodes={n.children} />
+              <Text key={i} accessibilityRole="link" onPress={() => openLink(n.href)} style={[styles.link, { color: linkColor ?? theme.accentText }]}>
+                <Inlines nodes={n.children} linkColor={linkColor} />
               </Text>
             );
         }
@@ -179,6 +201,17 @@ const headingByLevel = [headingStyles.h1, headingStyles.h2, headingStyles.h3, he
 const styles = StyleSheet.create({
   root: { gap: Spacing.two + Spacing.one },
   flex: { flex: 1, minWidth: 0 },
+  calm: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: Spacing.two + Spacing.one,
+    padding: Spacing.three,
+    borderLeftWidth: 4,
+    borderLeftColor: Accent.success,
+    borderRadius: Radius.medium,
+  },
+  calmIcon: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  calmTick: { fontFamily: Fonts.bold, fontSize: 13, lineHeight: 16 },
   heading: { fontFamily: Fonts.bold, letterSpacing: -0.2, marginTop: Spacing.one },
   rule: { height: 1, marginVertical: Spacing.one },
   quote: { borderLeftWidth: 3, paddingLeft: Spacing.three, gap: Spacing.two },
