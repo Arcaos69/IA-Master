@@ -95,6 +95,24 @@ génère elle-même ses clés VAPID au premier appel, la migration génère le s
 préviennent la fonction via `pg_net`, et `pg_cron` la réveille chaque minute (pannes, remises à zéro).
 Sur iPhone, l'app doit d'abord être ajoutée à l'écran d'accueil (iOS 16.4 ou plus).
 
+**Application Android (Firebase Cloud Messaging, en direct, sans le service d'Expo).** Réglages > Notifications >
+« Activer sur ce téléphone » demande la permission Android, lit le jeton Firebase de l'appareil
+(`getDevicePushTokenAsync`) et l'enregistre (table `fcm_tokens`, fonction `register_fcm_token`). La fonction `push`
+envoie alors chaque notification aux navigateurs (web push) et aux téléphones (FCM HTTP v1, jeton d'accès obtenu
+par un JWT signé avec le compte de service), avec les mêmes réglages par type. Les jetons que Firebase déclare périmés
+(`UNREGISTERED`, `NOT_FOUND`) sont supprimés. Toucher une notification ouvre l'écran concerné (seulement un chemin
+interne de l'app, comme dans `sw.js`). À configurer une seule fois (rien dans le dépôt) :
+
+1. Créer un projet Firebase, y ajouter une application Android de package `com.arcaos69.iamaster`.
+2. Secret GitHub **`GOOGLE_SERVICES_JSON`** : tout le contenu du fichier `google-services.json` de cette application.
+   Le workflow « Application Android » l'écrit hors du dépôt avant `expo prebuild`, sans l'afficher.
+3. Secret Supabase (Edge Functions > Secrets) **`FCM_SERVICE_ACCOUNT`** : le fichier JSON d'un compte de service
+   Firebase (Paramètres du projet > Comptes de service > Générer une clé privée), en entier.
+4. Refabriquer l'application (workflow « Application Android ») et la réinstaller.
+
+Sans `GOOGLE_SERVICES_JSON`, l'APK se construit quand même, sans notifications ; Réglages le dit clairement. Sans
+`FCM_SERVICE_ACCOUNT`, la fonction `push` ignore les téléphones sans erreur (le web push continue).
+
 ```bash
 cd supabase/functions/push && deno test --allow-env --allow-read .
 ```
@@ -120,8 +138,8 @@ L'installateur n'est pas signé : Windows affiche un avertissement.
   3. Ouvre le fichier téléchargé et touche « Installer ».
 
   Ensuite, l'app regarde au démarrage s'il existe une version plus récente et affiche un bandeau « Mettre à jour ».
-  Les notifications ne sont pas encore dans l'application Android (il faudra un projet Firebase) : garde l'app
-  ouverte ou utilise le site.
+  Les notifications Android demandent un projet Firebase : secrets `GOOGLE_SERVICES_JSON` (GitHub) et
+  `FCM_SERVICE_ACCOUNT` (Supabase), voir la section « Notifications ». Sans eux, l'app marche mais sans notifications.
 - **App iPhone** : pas encore (compte Apple Developer nécessaire).
 - Icônes : `python3 apps/app/scripts/generate-icons.py`.
 
