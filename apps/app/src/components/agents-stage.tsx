@@ -15,6 +15,9 @@ import {
   fusionWall,
   masterLine,
   stationGroups,
+  tokenTier,
+  topSmoker,
+  wallTopBrick,
   type AgentCard,
   type AgentColumnId,
   type BatterySlot,
@@ -28,7 +31,7 @@ import {
 } from '@ia-master/core';
 import { useIsFocused } from 'expo-router';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -59,7 +62,7 @@ const INK = '#F2ECE0';
 const SOFT = '#A39A8A';
 
 const SPR = 64; // personnage 16 × 16 à 4 px
-const SLOT_H = SPR + 20;
+const SLOT_H = SPR + 52; // personnage + nom (2 lignes) + jauge
 const SLOT_W = 76;
 const SCREEN_X = 68; // le bureau (écran) est à droite du personnage
 const SCREEN_W = 48;
@@ -69,6 +72,10 @@ const GAP = 32; // espace entre le Master et la ligne de production
 const BUS = 16; // le bus horizontal, sous le Master
 const HEAD = 36; // titre + nombre de chaque station
 const WIDE_MIN = 840; // largeur de la zone à partir de laquelle les 5 stations s'alignent
+const NARROW_MAX = 440; // en dessous, les batteries passent sous le Master
+const GOLD = '#E6B422'; // brique du monument : jaune-ocre chaud, sans dégradé
+const GOLD_HI = '#F7D56A';
+const PIPE = '#8A5A33';
 const MAX_ANIMATED = 12;
 const WALK_MS = 700;
 
@@ -77,14 +84,37 @@ type Pt = { x: number; y: number };
 const STATION_LABEL = Object.fromEntries(AGENT_COLUMNS.map((c) => [c.id, c.label])) as Record<AgentColumnId, string>;
 const who = (c: Pick<AgentCard, 'account' | 'model'>) => [c.account, c.model].filter(Boolean).join(' · ') || 'compte inconnu';
 const tokensOf = (c: AgentCard) => (c.tokens === null ? '—' : formatTokens(c.tokens));
-const detailOf = (c: AgentCard) =>
-  `${c.elapsedText} · ${tokensOf(c)} tokens · ${who(c)} · tentative n° ${Math.max(1, c.attempt)}`;
 const dateOf = (c: AgentCard) => {
   const t = Date.parse(c.finishedAt ?? c.updatedAt);
   return Number.isFinite(t) ? new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
 };
-const tipOfCharacter = (c: AgentCard) =>
-  `${c.title} · ${detailOf(c)}${c.state === 'failed' && c.attention ? ` · ${c.attention}` : ''}`;
+
+/** Une ligne de la fiche : une étiquette, une valeur. */
+type Fact = [label: string, value: string];
+type Fiche = { id: string; wall: boolean; title: string; facts: Fact[]; badges: string[]; label: string };
+
+function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }): Fiche {
+  const attempt = `n° ${Math.max(1, c.attempt)}`;
+  const facts: Fact[] = wall
+    ? [
+        ['Fusionné le', dateOf(c)],
+        ['Durée', c.elapsedText],
+        ['Tokens', tokensOf(c)],
+        ['Compte · modèle', who(c)],
+        ['Tentative', attempt],
+      ]
+    : [
+        ['Étape', c.stateLabel],
+        ['Depuis', c.elapsedText],
+        ['Compte · modèle', who(c)],
+        ['Tokens', tokensOf(c)],
+        ['Tentative', attempt],
+      ];
+  if (!wall && c.state === 'failed' && c.attention) facts.push(['Raison', c.attention]);
+  const badges = [flags.smoker ? 'Le plus gourmand du moment' : '', flags.monument ? 'Le monument de la semaine' : ''].filter(Boolean);
+  const label = `${c.title}. ${facts.map(([k, v]) => `${k} : ${v}`).join('. ')}${badges.length ? `. ${badges.join('. ')}` : ''}`;
+  return { id: c.id, wall, title: c.title, facts, badges, label };
+}
 
 // ---------------------------------------------------------------------------
 // Ce que la scène retient d'un changement de données (déplacements, arrivées, paquets, annonces)
@@ -110,8 +140,8 @@ function useStageEvents(stage: Stage, key: string, now: number): Events {
       const diff = diffStations(seen.stage, stage, now);
       const byId = new Map(stage.characters.map((c) => [c.id, c.card]));
       const lines = [
-        ...diff.moves.map((m) => `${byId.get(m.id)?.shortId ?? m.id} passe ${STATION_LABEL[m.to]}`),
-        ...diff.arrivals.map((a) => `${byId.get(a.id)?.shortId ?? a.id} arrive ${STATION_LABEL[a.station]}`),
+        ...diff.moves.map((m) => `${byId.get(m.id)?.name ?? m.id} passe ${STATION_LABEL[m.to]}`),
+        ...diff.arrivals.map((a) => `${byId.get(a.id)?.name ?? a.id} arrive ${STATION_LABEL[a.station]}`),
       ];
       if (diff.moves.length + diff.arrivals.length + diff.departures.length > 0) {
         setEvents((prev) => ({
@@ -297,7 +327,7 @@ function Battery({ label, view, working, animate }: { label: string; view: Batte
           <View style={[styles.weekFill, { width: `${view.weekPct ?? 0}%` }]} />
         </View>
         <ThemedText style={styles.small}>{view.weekPct === null ? '7 j : inconnu' : `7 j : ${view.weekPct} %`}</ThemedText>
-        <ThemedText style={styles.small}>{view.resetText}</ThemedText>
+        {view.fivePct !== null && <ThemedText style={styles.small}>{view.resetText}</ThemedText>}
       </Animated.View>
     </View>
   );
@@ -461,13 +491,24 @@ export function AgentsStage(props: AgentsStageProps) {
     return new Set(order.slice(0, MAX_ANIMATED).map((c) => c.id));
   }, [stage.characters]);
 
-  const [charTip, setCharTip] = useState<string | null>(null);
-  const [wallTip, setWallTip] = useState<string | null>(null);
+  // La fiche : au survol sur grand écran, en feuille de bas d'écran (Ouvrir / Fermer) sur téléphone.
+  type Pick = { id: string; wall: boolean };
+  const [hov, setHov] = useState<Pick | null>(null);
+  const [pin, setPin] = useState<Pick | null>(null);
+  const smokerId = useMemo(() => topSmoker(cards), [cards]);
+  const monumentId = useMemo(() => wallTopBrick(wall), [wall]);
+  const maxTokens = useMemo(() => {
+    let m = 0;
+    for (const c of stage.characters) m = Math.max(m, c.card.tokens ?? 0);
+    for (const r of wall) for (const b of r.bricks) m = Math.max(m, b.tokens ?? 0);
+    return m;
+  }, [stage.characters, wall]);
 
   // Deux mesures seulement : la largeur de la zone, la hauteur du haut (plus la largeur du Master pour les batteries).
   const [areaW, setAreaW] = useState<number | null>(null);
   const [topH, setTopH] = useState<number | null>(null);
   const [masterW, setMasterW] = useState(0);
+  const [batTop, setBatTop] = useState(0);
   const ready = areaW !== null && topH !== null;
 
   const slotCount = useMemo(() => {
@@ -475,6 +516,7 @@ export function AgentsStage(props: AgentsStageProps) {
     for (const c of AGENT_COLUMNS) out[c.id] = c.id === 'running' ? Math.max(groups.running.length, capacity.maxParallel) : groups[c.id].length;
     return out;
   }, [groups, capacity.maxParallel]);
+  const narrow = areaW !== null && areaW < NARROW_MAX;
   const g = ready ? computeGeo(areaW, topH, slotCount) : null;
   const wide = g ? g.wide : windowWide;
 
@@ -489,7 +531,12 @@ export function AgentsStage(props: AgentsStageProps) {
   const bubbleText = focus?.state === 'failed' && focus.attention ? `${line.text} : ${focus.attention}` : line.text;
 
   const hasLoop = groups.review.length + groups.correction.length > 0;
-  const hoverTip = (id: string | null) => setCharTip(id ? (stage.characters.find((c) => c.id === id) ? tipOfCharacter(stage.characters.find((c) => c.id === id)!.card) : null) : null);
+  const showSheet = !wide;
+  const pick = showSheet ? pin : hov;
+  const pickedCard = pick ? (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id) : undefined;
+  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }) : null;
+  const onHover = (id: string | null, isWall: boolean) => setHov(id ? { id, wall: isWall } : null);
+  const onPick = (id: string, isWall: boolean) => (showSheet ? setPin({ id, wall: isWall }) : onOpen(id));
 
   return (
     <View>
@@ -514,24 +561,44 @@ export function AgentsStage(props: AgentsStageProps) {
               setTopH((p) => (p === h ? p : h));
             }}>
             <Bubble text={bubbleText} idle={line.idle} />
-            <View style={styles.topRow}>
-              <View style={styles.side}>
-                <Battery label={slots[0].label} view={batteryViews[0]} working={lit[0]} animate={focused} />
-              </View>
-              <View
-                style={styles.masterBox}
-                onLayout={(e) => {
-                  const w = e.nativeEvent.layout.width;
-                  setMasterW((p) => (p === w ? p : w));
-                }}
-                aria-label={line.idle ? 'Le Master se repose' : `Le Master : ${bubbleText}`}
-                accessible>
-                <PixelAgent master px={5} pose={masterPose} animate={focused} />
-              </View>
-              <View style={styles.side}>
-                <Battery label={slots[1].label} view={batteryViews[1]} working={lit[1]} animate={focused} />
-              </View>
-            </View>
+            {(() => {
+              const masterEl = (
+                <View
+                  style={styles.masterBox}
+                  onLayout={(e) => {
+                    const w = e.nativeEvent.layout.width;
+                    setMasterW((p) => (p === w ? p : w));
+                  }}
+                  aria-label={line.idle ? 'Le Master se repose' : `Le Master : ${bubbleText}`}
+                  accessible>
+                  <PixelAgent master px={5} pose={masterPose} animate={focused} />
+                </View>
+              );
+              const bat = (i: 0 | 1) => <Battery label={slots[i].label} view={batteryViews[i]} working={lit[i]} animate={focused} />;
+              if (narrow) {
+                return (
+                  <>
+                    {masterEl}
+                    <View
+                      style={styles.batRow}
+                      onLayout={(e) => {
+                        const y = Math.round(e.nativeEvent.layout.y);
+                        setBatTop((p) => (p === y ? p : y));
+                      }}>
+                      <View style={styles.side}>{bat(0)}</View>
+                      <View style={styles.side}>{bat(1)}</View>
+                    </View>
+                  </>
+                );
+              }
+              return (
+                <View style={styles.topRow}>
+                  <View style={styles.side}>{bat(0)}</View>
+                  {masterEl}
+                  <View style={styles.side}>{bat(1)}</View>
+                </View>
+              );
+            })()}
           </View>
 
           <View style={{ height: GAP }} />
@@ -578,8 +645,10 @@ export function AgentsStage(props: AgentsStageProps) {
                             walking={walking && !reduced}
                             animate={focused && animated.has(ch.id)}
                             band={multi ? (info.get(ch.card.projectId)?.color ?? null) : null}
-                            onOpen={onOpen}
-                            onHover={hoverTip}
+                            onPick={onPick}
+                            onHover={onHover}
+                            maxTokens={maxTokens}
+                            smoker={ch.id === smokerId}
                           />
                         </Walker>
                       );
@@ -592,7 +661,7 @@ export function AgentsStage(props: AgentsStageProps) {
           {/* Calque des liens, du câble et des paquets, dans le même repère que la zone */}
           {g && (
             <View style={StyleSheet.absoluteFill} pointerEvents="none" aria-hidden>
-              <Poly pts={[{ x: g.mx, y: g.T }, { x: g.mx, y: g.busY }]} color={LINE} />
+              <Poly pts={[{ x: g.mx, y: narrow ? batTop : g.T }, { x: g.mx, y: g.busY }]} color={LINE} />
               <Poly
                 pts={g.wide ? [{ x: g.st.queued.nx, y: g.busY }, { x: g.st.merging.nx, y: g.busY }] : [{ x: g.mx, y: g.busY }, { x: g.st.queued.nx, y: g.busY }]}
                 color={LINE}
@@ -642,7 +711,7 @@ export function AgentsStage(props: AgentsStageProps) {
 
               {/* Câble : du compte qui travaille (passage en cours) jusqu'au bureau de la station réelle */}
               {(() => {
-                const sideW = Math.max(0, (g.W - masterW - Spacing.two * 2) / 2);
+                const sideW = narrow ? (g.W - Spacing.three) / 2 : Math.max(0, (g.W - masterW - Spacing.two * 2) / 2);
                 const perStation: Partial<Record<AgentColumnId, number>> = {};
                 return stage.workers.map((w, k) => {
                   const slot = workerSlot(w.profileId);
@@ -692,8 +761,8 @@ export function AgentsStage(props: AgentsStageProps) {
           </ThemedText>
         )}
 
-        <ThemedText type="code" style={[styles.infoLine, { color: charTip ? INK : SOFT }]} numberOfLines={3}>
-          {charTip ?? LEGEND}
+        <ThemedText type="code" style={[styles.infoLine, { color: SOFT }]} numberOfLines={3}>
+          {LEGEND}
         </ThemedText>
 
         {/* Bas : le mur des fusions (7 derniers jours, une rangée par projet) */}
@@ -702,10 +771,10 @@ export function AgentsStage(props: AgentsStageProps) {
             Mur des fusions · 7 jours
           </ThemedText>
           <ThemedText type="code" style={{ color: SOFT }} numberOfLines={3}>
-            {wallTip ?? (wall.length === 0 ? 'Aucune fusion sur les 7 derniers jours' : wide ? 'Survole une brique pour la lire' : 'Touche une brique pour la lire, touche-la encore pour ouvrir sa fiche')}
+            {wall.length === 0 ? 'Aucune fusion sur les 7 derniers jours' : wide ? 'Survole une brique pour la lire, clique pour ouvrir' : 'Touche une brique pour lire sa fiche'}
           </ThemedText>
         </View>
-        <Wall rows={wall} info={info} onOpen={onOpen} onTip={setWallTip} />
+        <Wall rows={wall} info={info} onPick={onPick} onHover={onHover} maxTokens={maxTokens} monumentId={monumentId} />
       </View>
 
       <HistoryLink count={historyCount} projectId={historyProjectId} />
@@ -714,6 +783,67 @@ export function AgentsStage(props: AgentsStageProps) {
       <View accessibilityLiveRegion="polite" aria-live="polite" style={styles.live}>
         <ThemedText type="small">{events.announce}</ThemedText>
       </View>
+
+      {/* La fiche, rendue en dernier : opaque, au-dessus de tout, jamais coupée */}
+      {fiche && (
+        <FicheView
+          fiche={fiche}
+          sheet={showSheet}
+          onOpen={() => {
+            setPin(null);
+            onOpen(fiche.id);
+          }}
+          onClose={() => setPin(null)}
+        />
+      )}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Jauge de tokens : 1 à 5 crans pixel, échelle logarithmique ; sans mesure, un tiret
+// ---------------------------------------------------------------------------
+
+function Gauge({ tokens, max, small = false, color = Accent.primary }: { tokens: number | null; max: number; small?: boolean; color?: string }) {
+  const tier = tokenTier(tokens, max);
+  const w = small ? 4 : 6;
+  const h = small ? 3 : 8;
+  return (
+    <View aria-hidden style={[styles.gauge, !small && styles.gaugeWide]}>
+      {tier === 0 ? (
+        <ThemedText style={[styles.small, { color: SOFT }]}>—</ThemedText>
+      ) : (
+        <>
+          <View style={styles.crans}>
+            {Array.from({ length: 5 }, (_, i) => (
+              <View key={i} style={{ width: w, height: i < tier ? h : Math.max(2, h - 4), backgroundColor: i < tier ? color : LINE }} />
+            ))}
+          </View>
+          {!small && <ThemedText style={[styles.small, { color: SOFT }]}>{formatTokens(tokens ?? 0)}</ThemedText>}
+        </>
+      )}
+    </View>
+  );
+}
+
+/** Un petit pilon en pixels et sa fumée : une seule animation, figée en réduction des animations. */
+function Pipe({ animate }: { animate: boolean }) {
+  const t = useSharedValue(0);
+  useEffect(() => {
+    cancelAnimation(t);
+    t.value = 0;
+    if (animate) t.value = withRepeat(withTiming(1, { duration: 2000, easing: Easing.steps(5) }), -1);
+  }, [animate, t]);
+  const smoke = useAnimatedStyle(() => ({ opacity: animate ? 1 - t.value * 0.9 : 0.9, transform: [{ translateY: animate ? -t.value * 20 : 0 }] }));
+  return (
+    <View aria-hidden style={styles.pipe}>
+      <Animated.View style={[styles.smoke, smoke]}>
+        <View style={{ position: 'absolute', left: 0, top: 4, width: 4, height: 4, backgroundColor: SOFT }} />
+        <View style={{ position: 'absolute', left: 4, top: 0, width: 4, height: 4, backgroundColor: INK }} />
+      </Animated.View>
+      <View style={{ position: 'absolute', left: 0, top: 12, width: 8, height: 4, backgroundColor: PIPE }} />
+      <View style={{ position: 'absolute', left: 8, top: 8, width: 4, height: 8, backgroundColor: PIPE }} />
+      <View style={{ position: 'absolute', left: 8, top: 8, width: 4, height: 2, backgroundColor: '#2A1C10' }} />
     </View>
   );
 }
@@ -727,35 +857,80 @@ function CharacterButton({
   walking,
   animate,
   band,
-  onOpen,
+  onPick,
   onHover,
+  maxTokens,
+  smoker,
 }: {
   ch: StageCharacter;
   walking: boolean;
   animate: boolean;
   band: string | null;
-  onOpen: (id: string) => void;
-  onHover: (id: string | null) => void;
+  onPick: (id: string, wall: boolean) => void;
+  onHover: (id: string | null, wall: boolean) => void;
+  maxTokens: number;
+  smoker: boolean;
 }) {
   const badge = badgeOf(ch.card);
   const failed = ch.card.state === 'failed';
-  const label = `${ch.card.title}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}. Ouvrir la fiche`;
+  const label = `${ch.card.name}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
       role="button"
       aria-label={label}
-      onPress={() => onOpen(ch.id)}
-      onHoverIn={() => onHover(ch.id)}
-      onHoverOut={() => onHover(null)}
-      onFocus={() => onHover(ch.id)}
-      onBlur={() => onHover(null)}
+      onPress={() => onPick(ch.id, false)}
+      onHoverIn={() => onHover(ch.id, false)}
+      onHoverOut={() => onHover(null, false)}
+      onFocus={() => onHover(ch.id, false)}
+      onBlur={() => onHover(null, false)}
       style={styles.character}>
-      <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} />
-      <ThemedText style={[styles.small, styles.centerText, { color: INK }]} numberOfLines={1}>
+      <View>
+        <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} />
+        {smoker && !walking && <Pipe animate={animate} />}
+      </View>
+      <ThemedText style={[styles.small, styles.nameText]} numberOfLines={2}>
         {ch.rank ? `n° ${ch.rank} · ` : ''}
-        {ch.card.shortId}
+        {ch.card.name}
       </ThemedText>
+      <Gauge tokens={ch.card.tokens} max={maxTokens} />
     </Pressable>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// La fiche : fond opaque, texte contrasté, une ligne par information
+// ---------------------------------------------------------------------------
+
+function FicheView({ fiche, sheet, onOpen, onClose }: { fiche: Fiche; sheet: boolean; onOpen: () => void; onClose: () => void }) {
+  return (
+    <View
+      accessible
+      aria-label={fiche.label}
+      pointerEvents={sheet ? 'auto' : 'none'}
+      style={[styles.fiche, sheet ? styles.ficheSheet : styles.ficheFloat, { zIndex: 50, elevation: 24 }]}>
+      <ThemedText style={styles.ficheTitle}>{fiche.title}</ThemedText>
+      {fiche.badges.map((b) => (
+        <ThemedText key={b} style={styles.ficheBadge}>
+          {b}
+        </ThemedText>
+      ))}
+      {fiche.facts.map(([k, v]) => (
+        <View key={k} style={styles.factRow}>
+          <ThemedText style={styles.factLabel}>{k}</ThemedText>
+          <ThemedText style={styles.factValue}>{v}</ThemedText>
+        </View>
+      ))}
+      {sheet && (
+        <View style={styles.ficheButtons}>
+          <Pressable role="button" aria-label="Ouvrir le chantier" onPress={onOpen} style={[styles.btn, { backgroundColor: Accent.primary }]}>
+            <ThemedText style={[styles.btnText, { color: '#16140F' }]}>Ouvrir</ThemedText>
+          </Pressable>
+          <Pressable role="button" aria-label="Fermer la fiche" onPress={onClose} style={[styles.btn, { borderWidth: 2, borderColor: SOFT }]}>
+            <ThemedText style={[styles.btnText, { color: INK }]}>Fermer</ThemedText>
+          </Pressable>
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -763,18 +938,22 @@ function CharacterButton({
 // Le mur des fusions : une rangée par projet, défilement horizontal commun
 // ---------------------------------------------------------------------------
 
-const shortName = (name: string) => (name.length > 11 ? `${name.slice(0, 10)}…` : name);
+const projectShort = (name: string) => (name.length > 11 ? `${name.slice(0, 10)}…` : name);
 
 function Wall({
   rows,
   info,
-  onOpen,
-  onTip,
+  onPick,
+  onHover,
+  maxTokens,
+  monumentId,
 }: {
   rows: WallRow[];
   info: Map<string, { name: string; color: string }>;
-  onOpen: (id: string) => void;
-  onTip: (t: string | null) => void;
+  onPick: (id: string, wall: boolean) => void;
+  onHover: (id: string | null, wall: boolean) => void;
+  maxTokens: number;
+  monumentId: string | null;
 }) {
   if (rows.length === 0) {
     return (
@@ -794,7 +973,7 @@ function Wall({
             <View key={row.projectId} style={styles.wallLabel}>
               <View style={[styles.chip, { backgroundColor: p?.color ?? SOFT }]} />
               <ThemedText style={[styles.small, { color: INK, flex: 1 }]} numberOfLines={1}>
-                {shortName(p?.name ?? 'Projet')}
+                {projectShort(p?.name ?? 'Projet')}
               </ThemedText>
             </View>
           );
@@ -805,7 +984,7 @@ function Wall({
           {rows.map((row) => (
             <View key={row.projectId} style={styles.wallRow}>
               {row.bricks.map((c) => (
-                <Brick key={c.id} card={c} color={info.get(row.projectId)?.color ?? SOFT} onOpen={onOpen} onTip={onTip} />
+                <Brick key={c.id} card={c} color={info.get(row.projectId)?.color ?? SOFT} gold={c.id === monumentId} maxTokens={maxTokens} onPick={onPick} onHover={onHover} />
               ))}
             </View>
           ))}
@@ -815,23 +994,46 @@ function Wall({
   );
 }
 
-function Brick({ card, color, onOpen, onTip }: { card: AgentCard; color: string; onOpen: (id: string) => void; onTip: (t: string | null) => void }) {
-  const tipText = `${card.title} · fusionné le ${dateOf(card)} · ${detailOf(card)}`;
-  const label = `${card.title}, fusionné le ${dateOf(card)}, ${who(card)}, ${card.elapsedText}. Ouvrir la fiche`;
+function Brick({
+  card,
+  color,
+  gold,
+  maxTokens,
+  onPick,
+  onHover,
+}: {
+  card: AgentCard;
+  color: string;
+  gold: boolean;
+  maxTokens: number;
+  onPick: (id: string, wall: boolean) => void;
+  onHover: (id: string | null, wall: boolean) => void;
+}) {
+  const label = `${card.name}, fusionné le ${dateOf(card)}, ${who(card)}, ${card.elapsedText}${gold ? ', le monument de la semaine' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
       role="button"
       aria-label={label}
-      onPress={() => onOpen(card.id)}
-      onPressIn={() => onTip(tipText)}
-      onHoverIn={() => onTip(tipText)}
-      onHoverOut={() => onTip(null)}
-      onFocus={() => onTip(tipText)}
-      onBlur={() => onTip(null)}
+      onPress={() => onPick(card.id, true)}
+      onHoverIn={() => onHover(card.id, true)}
+      onHoverOut={() => onHover(null, true)}
+      onFocus={() => onHover(card.id, true)}
+      onBlur={() => onHover(null, true)}
       style={styles.brickTouch}>
-      <View aria-hidden style={[styles.brick, { backgroundColor: color }]}>
-        <View style={styles.brickTop} />
+      <View aria-hidden style={[styles.brick, { backgroundColor: gold ? GOLD : color }]}>
+        <View style={[styles.brickTop, gold && { backgroundColor: GOLD_HI }]} />
         <View style={styles.brickBottom} />
+        {gold && (
+          <View style={styles.crown}>
+            {[0, 6, 12].map((x) => (
+              <View key={x} style={{ position: 'absolute', left: x, top: 0, width: 4, height: 4, backgroundColor: GOLD_HI }} />
+            ))}
+            <View style={{ position: 'absolute', left: 0, top: 4, width: 16, height: 4, backgroundColor: GOLD_HI }} />
+          </View>
+        )}
+      </View>
+      <View style={styles.brickGauge}>
+        <Gauge tokens={card.tokens} max={maxTokens} small color={gold ? GOLD : SOFT} />
       </View>
     </Pressable>
   );
@@ -867,6 +1069,26 @@ const styles = StyleSheet.create({
   node: { position: 'absolute', width: 12, height: 12 },
   walker: { position: 'absolute', left: 0, top: 0 },
   character: { width: SLOT_W, height: SLOT_H, alignItems: 'center', minHeight: Touch },
+  nameText: { width: 108, maxWidth: 108, flexShrink: 0, textAlign: 'center', color: INK, marginTop: 2 },
+  gauge: { height: 12, marginTop: 2, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: Spacing.one },
+  gaugeWide: { width: 108, maxWidth: 108, flexShrink: 0, justifyContent: 'center' },
+  crans: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
+  pipe: { position: 'absolute', left: 38, top: 36, width: 12, height: 16 },
+  smoke: { position: 'absolute', left: 2, top: -8, width: 8, height: 8 },
+  batRow: { flexDirection: 'row', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
+  fiche: { backgroundColor: '#1B1812', borderWidth: 2, borderColor: Accent.primary, padding: Spacing.three, gap: Spacing.one },
+  ficheFloat: { position: 'absolute', right: Spacing.three, bottom: Spacing.three, width: 340, maxWidth: '90%' },
+  ficheSheet: { position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as 'absolute', left: 0, right: 0, bottom: 0, borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0, paddingBottom: Spacing.four },
+  ficheTitle: { fontFamily: Fonts.monoBold, fontSize: 14, lineHeight: 20, color: INK, marginBottom: Spacing.one },
+  ficheBadge: { fontFamily: Fonts.monoBold, fontSize: 12, lineHeight: 16, color: GOLD },
+  factRow: { flexDirection: 'row', gap: Spacing.two, alignItems: 'flex-start' },
+  factLabel: { fontFamily: Fonts.mono, fontSize: 12, lineHeight: 18, color: SOFT, width: 112 },
+  factValue: { fontFamily: Fonts.mono, fontSize: 12, lineHeight: 18, color: INK, flex: 1 },
+  ficheButtons: { flexDirection: 'row', gap: Spacing.two, marginTop: Spacing.two },
+  btn: { flex: 1, minHeight: Touch, alignItems: 'center', justifyContent: 'center' },
+  btnText: { fontFamily: Fonts.monoBold, fontSize: 14 },
+  crown: { position: 'absolute', left: 10, top: -8, width: 16, height: 8 },
+  brickGauge: { position: 'absolute', bottom: 3, left: 0, right: 0, alignItems: 'center' },
   packet: { position: 'absolute', left: 0, top: 0, width: 4, height: 4 },
   screenBox: { width: SCREEN_W, gap: 2 },
   screenGlass: { width: SCREEN_W, height: 32, backgroundColor: '#0E0C09', borderWidth: 2, borderColor: LINE, padding: 3, overflow: 'hidden' },
@@ -880,7 +1102,7 @@ const styles = StyleSheet.create({
   chip: { width: 8, height: 8 },
   wallScroll: { flex: 1 },
   wallRow: { flexDirection: 'row', height: Touch },
-  brickTouch: { width: Touch, height: Touch, justifyContent: 'center', alignItems: 'center' },
+  brickTouch: { width: Touch, height: Touch, justifyContent: 'center', alignItems: 'center', paddingBottom: 4 },
   brick: { width: 36, height: 20 },
   brickTop: { position: 'absolute', left: 0, right: 0, top: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.28)' },
   brickBottom: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 4, backgroundColor: 'rgba(0,0,0,0.3)' },
