@@ -63,7 +63,8 @@ const WALK_MS = 700;
 
 type Pt = { x: number; y: number };
 type Rect = { x: number; y: number; w: number; h: number };
-const rectOf = (e: LayoutChangeEvent): Rect => {
+const NO_RECT: Rect = { x: 0, y: 0, w: 0, h: 0 };
+const rectOf =(e: LayoutChangeEvent): Rect => {
   const { x, y, width, height } = e.nativeEvent.layout;
   return { x, y, w: width, h: height };
 };
@@ -287,7 +288,7 @@ function Battery({
           <View style={[styles.weekFill, { width: `${view.weekPct ?? 0}%` }]} />
         </View>
         <ThemedText style={styles.small}>{view.weekPct === null ? '7 j : inconnu' : `7 j : ${view.weekPct} %`}</ThemedText>
-        <ThemedText style={styles.small} numberOfLines={2}>
+        <ThemedText style={styles.small}>
           {view.resetText}
         </ThemedText>
       </Animated.View>
@@ -373,12 +374,26 @@ export function AgentsStage(props: AgentsStageProps) {
   const [master, setMaster] = useState<Rect>();
   const [bats, setBats] = useState<(Rect | undefined)[]>([]);
   const [rail, setRail] = useState<Rect>();
-  const [cells, setCells] = useState<Partial<Record<AgentColumnId, Rect>>>({});
+  const [sizes, setCells] = useState<Partial<Record<AgentColumnId, Rect>>>({});
+  // Les stations s'empilent (ou s'alignent) sans espace : leur position se déduit des tailles mesurées, car
+  // la position d'une cellule ne relance pas `onLayout` quand seule celle d'une voisine change.
+  const cells: Partial<Record<AgentColumnId, Rect>> = {};
+  let along = 0;
+  for (const col of AGENT_COLUMNS) {
+    const s = sizes[col.id];
+    if (!s) break;
+    cells[col.id] = wide ? { x: along, y: 0, w: s.w, h: s.h } : { x: 0, y: along, w: s.w, h: s.h };
+    along += wide ? s.w : s.h;
+  }
   const keep = <T,>(set: (v: T) => void, prev: Rect | undefined, next: Rect, v: T) => {
     if (!same(prev, next)) set(v);
   };
 
-  const ready = !!(top && master && rail && cells.queued);
+  const ready = !!(top && master && rail && AGENT_COLUMNS.every((c) => cells[c.id]));
+  // Rectangles de repli : le compilateur lit leurs champs avant les gardes `ready`.
+  const topR = top ?? NO_RECT;
+  const masterR = master ?? NO_RECT;
+  const railR = rail ?? NO_RECT;
   const originX = wide ? 6 : 30;
   const headH = wide ? 44 : 26;
   const slotsOf = (id: AgentColumnId) => (id === 'running' ? Math.max(groups.running.length, capacity.maxParallel) : groups[id].length);
@@ -394,13 +409,13 @@ export function AgentsStage(props: AgentsStageProps) {
   };
 
   // Points de la scène (le Master, les stations) dans le repère du rail et dans celui de la scène.
-  const masterPt = ready ? { x: top!.x + master!.x + master!.w / 2, y: top!.y + master!.y + master!.h } : null;
-  const toRail = (p: Pt): Pt => ({ x: p.x - rail!.x, y: p.y - rail!.y });
+  const masterPt = ready ? { x: topR.x + masterR.x + masterR.w / 2, y: topR.y + masterR.y + masterR.h } : null;
+  const toRail = (p: Pt): Pt => ({ x: p.x - railR.x, y: p.y - railR.y });
   const nodePt = (id: AgentColumnId): Pt => {
     const c = cells[id]!;
-    return wide ? { x: rail!.x + c.x + c.w / 2, y: rail!.y + c.y + 8 } : { x: rail!.x + 11, y: rail!.y + c.y + 10 };
+    return wide ? { x: railR.x + c.x + c.w / 2, y: railR.y + c.y + 8 } : { x: railR.x + 11, y: railR.y + c.y + 10 };
   };
-  const busY = ready ? rail!.y - 8 : 0;
+  const busY = ready ? railR.y - 8 : 0;
   const cableY = busY - 8;
   const path = (id: AgentColumnId): Pt[] => {
     const m = masterPt!;
@@ -575,7 +590,7 @@ export function AgentsStage(props: AgentsStageProps) {
         {/* Calques par-dessus la scène : liens Master ↔ chantiers, câble de la batterie, boucle de correction, paquets */}
         {ready && (
           <View style={StyleSheet.absoluteFill} pointerEvents="none" aria-hidden>
-            <Poly pts={[masterPt!, { x: masterPt!.x, y: busY }, ...(wide ? [{ x: nodePt('queued').x, y: busY }] : [{ x: rail!.x + 11, y: busY }, { x: rail!.x + 11, y: rail!.y + 4 }])]} color={LINE} />
+            <Poly pts={[masterPt!, { x: masterPt!.x, y: busY }, ...(wide ? [{ x: nodePt('queued').x, y: busY }] : [{ x: railR.x + 11, y: busY }, { x: railR.x + 11, y: railR.y + 4 }])]} color={LINE} />
             {wide && <Poly pts={[{ x: nodePt('queued').x, y: busY }, { x: nodePt('closed').x, y: busY }]} color={LINE} />}
             {wide &&
               AGENT_COLUMNS.filter((c) => groups[c.id].length > 0).map((c) => (
@@ -586,17 +601,18 @@ export function AgentsStage(props: AgentsStageProps) {
                 color={Accent.primary}
                 arrow
                 pts={(() => {
-                  const b = bats[workingSlot]!;
-                  const bx = top!.x + b.x + b.w / 2;
-                  const by = top!.y + b.y + b.h;
+                  // Les batteries sont alignées en bas de la rangée et centrées dans leur moitié (mesures relatives au parent).
+                  const sideW = Math.max(0, (topR.w - masterR.w - Spacing.two * 2) / 2);
+                  const bx = workingSlot === 0 ? topR.x + sideW / 2 : topR.x + topR.w - sideW / 2;
+                  const by = topR.y + topR.h + 2;
                   const n = nodePt('running');
                   return wide
                     ? [{ x: bx, y: by }, { x: bx, y: cableY }, { x: n.x, y: cableY }, { x: n.x, y: n.y - 4 }]
-                    : [{ x: bx, y: by }, { x: bx, y: cableY }, { x: rail!.x + 22, y: cableY }, { x: rail!.x + 22, y: n.y }, { x: rail!.x + 16, y: n.y }];
+                    : [{ x: bx, y: by }, { x: bx, y: cableY }, { x: railR.x + 22, y: cableY }, { x: railR.x + 22, y: n.y }, { x: railR.x + 16, y: n.y }];
                 })()}
               />
             )}
-            <CorrectionLoop wide={wide} rail={rail!} cells={cells} headH={headH} />
+            {stage.characters.length > 0 && <CorrectionLoop wide={wide} rail={railR} cells={cells} headH={headH} />}
             {events.packets.map((run) => {
               const target = stage.characters.find((c) => c.id === run.id);
               if (!target || !cells[target.station]) return null;
