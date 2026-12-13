@@ -1,5 +1,5 @@
 // Application PC d'IA Master : l'export web embarqué, servi sur app://ia-master/ dans sa propre fenêtre.
-const { app, BrowserWindow, Menu, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, protocol, screen, session, shell } = require('electron');
 const { mkdtempSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { readFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -138,15 +138,25 @@ function createWindow() {
   win.loadURL(APP_URL).catch((error) => console.warn('Chargement :', error.message));
 }
 
+/** Remet la fenêtre au premier plan (réduite ou cachée derrière une autre). */
+function focusWindow() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
 if (!app.requestSingleInstanceLock()) {
   // Déjà ouverte : l'autre instance passe devant. En essai, c'est un échec.
   app.exit(essai ? 2 : 0);
 } else {
-  app.on('second-instance', () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+  app.on('second-instance', focusWindow);
+  // Clic sur une notification : la page demande de remettre la fenêtre au premier plan (seulement la nôtre,
+  // et seulement depuis une page de l'app).
+  ipcMain.handle('ia-master:focus-window', (event) => {
+    if (!win || event.sender !== win.webContents || !isAppUrl(event.senderFrame?.url ?? '')) return false;
+    focusWindow();
+    return true;
   });
   app.on('window-all-closed', () => app.quit());
 

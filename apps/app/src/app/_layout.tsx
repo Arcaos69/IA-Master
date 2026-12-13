@@ -23,6 +23,7 @@ import { ThemedView } from '@/components/themed-view';
 import { UpdateBanner } from '@/components/update-banner';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import { startDesktopNotifications } from '@/lib/desktop-notifications';
 import { OpenQuestionsProvider } from '@/lib/open-questions';
 import { startNotificationOpening } from '@/lib/push';
 import { isSupabaseConfigured } from '@/lib/supabase';
@@ -72,6 +73,8 @@ export default function RootLayout() {
                 <UpdateBanner />
                 {/* Application Android : toucher une notification ouvre l'écran concerné. */}
                 <NotificationOpener />
+                {/* Application PC : notifications Windows par la connexion temps réel. */}
+                <DesktopNotifier />
                 {/* Onglets de l'app, et pages hors onglets (consentement OAuth). */}
                 <Stack screenOptions={{ headerShown: false }} />
               </OpenQuestionsProvider>
@@ -102,6 +105,13 @@ function NotificationOpener() {
       stop?.();
     };
   }, [router]);
+  return null;
+}
+
+/** Application PC seulement : affiche une notification Windows quand la fenêtre n'a pas le focus. */
+function DesktopNotifier() {
+  const router = useRouter();
+  useEffect(() => startDesktopNotifications((path) => router.push(path as Href)), [router]);
   return null;
 }
 

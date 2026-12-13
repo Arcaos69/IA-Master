@@ -113,6 +113,20 @@ interne de l'app, comme dans `sw.js`). À configurer une seule fois (rien dans l
 Sans `GOOGLE_SERVICES_JSON`, l'APK se construit quand même, sans notifications ; Réglages le dit clairement. Sans
 `FCM_SERVICE_ACCOUNT`, la fonction `push` ignore les téléphones sans erreur (le web push continue).
 
+**Application PC (Windows), sans serveur ni secret.** Le web push ne marche pas dans Electron : tant que l'app est
+ouverte (fenêtre réduite dans la barre des tâches comprise), `apps/app/src/lib/desktop-notifications.ts` écoute la
+connexion temps réel de Supabase (`tasks`, `chat_messages`) et affiche une notification Windows (API `Notification`).
+Détection pure et testée dans `packages/core/src/desktop-notifications.ts`. Au clic, la fenêtre revient au premier
+plan (petit pont `focusWindow` du preload, vérifié côté processus principal) puis l'app ouvre la page (chemin interne
+seulement, comme `sw.js`).
+- Couverts : réponse d'IA, à toi de jouer (chantier à relire, question du Master), rapport de chantier, PR fusionnée,
+  chantier en échec. Mêmes interrupteurs par type que le web (`notification_prefs`), plus l'interrupteur
+  « Notifications sur ce PC » propre à l'ordinateur (stockage local) et un bouton « Notification de test » local.
+- Non couverts : panne, limite atteinte, remise à zéro (calculées par le serveur à l'heure, sans ligne qui change à
+  écouter).
+- Rien au premier chargement (état de départ mémorisé), un événement ne s'affiche qu'une fois, et rien quand la
+  fenêtre a le focus. Application fermée : aucune notification ; pour cela, utiliser le site dans un navigateur.
+
 ```bash
 cd supabase/functions/push && deno test --allow-env --allow-read .
 ```

@@ -3,7 +3,8 @@ const APP_SCHEME = 'app';
 const APP_HOST = 'ia-master';
 const APP_URL = `${APP_SCHEME}://${APP_HOST}/`;
 
-const PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
+// « notifications » : les notifications Windows de l'app (API web Notification), pour la seule origine de l'app.
+const PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'notifications']);
 
 function parse(url) {
   try {
