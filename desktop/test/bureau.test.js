@@ -78,6 +78,16 @@ test('navigation et permissions', () => {
   }
   assert.ok(isPermissionAllowed('clipboard-sanitized-write', 'app://ia-master'));
   assert.ok(!isPermissionAllowed('media', 'app://ia-master'));
+  // Micro de la dictée : audio seulement, et seulement pour la page de l'app.
+  assert.ok(isPermissionAllowed('media', 'app://ia-master/', { mediaTypes: ['audio'] }));
+  assert.ok(isPermissionAllowed('media', 'app://ia-master/', { mediaType: 'audio' })); // vérification
+  assert.ok(!isPermissionAllowed('media', 'app://ia-master/', { mediaTypes: ['video'] }));
+  assert.ok(!isPermissionAllowed('media', 'app://ia-master/', { mediaTypes: ['audio', 'video'] }));
+  assert.ok(!isPermissionAllowed('media', 'app://ia-master/', { mediaType: 'video' }));
+  assert.ok(!isPermissionAllowed('media', 'app://ia-master/', { mediaType: 'unknown' }));
+  assert.ok(!isPermissionAllowed('media', 'app://ia-master/', { mediaTypes: [] }));
+  assert.ok(!isPermissionAllowed('media', 'https://exemple.fr/', { mediaTypes: ['audio'] }));
+  assert.ok(!isPermissionAllowed('media', 'app://autre/', { mediaTypes: ['audio'] }));
   assert.ok(isPermissionAllowed('notifications', 'app://ia-master/'));
   assert.ok(!isPermissionAllowed('notifications', 'https://exemple.fr'));
   assert.ok(!isPermissionAllowed('clipboard-read', 'https://exemple.fr'));

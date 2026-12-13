@@ -55,7 +55,7 @@ function serveWeb() {
         'content-type': mimeType(result.file),
         'cache-control': 'no-cache',
         'x-content-type-options': 'nosniff',
-        'content-security-policy': "script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'",
+        'content-security-policy': "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; object-src 'none'; base-uri 'self'",
       },
     });
   });
@@ -163,9 +163,12 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     serveWeb();
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) =>
-      callback(isPermissionAllowed(permission, details.requestingUrl)),
+      callback(isPermissionAllowed(permission, details.requestingUrl, details)),
     );
-    session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => isPermissionAllowed(permission, origin));
+    // Vérification : Electron donne `mediaType` (« audio », « video » ou « unknown »), seul « audio » passe.
+    session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) =>
+      isPermissionAllowed(permission, origin, details),
+    );
     Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu()));
     createWindow();
     if (essai) runEssai({ app, win });

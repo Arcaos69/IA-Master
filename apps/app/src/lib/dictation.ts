@@ -1,10 +1,18 @@
 // Dictée vocale de la zone de saisie, façon app Claude : gratuite, par la reconnaissance vocale du navigateur
 // (Web Speech API : Chrome, Edge, Safari, Samsung Internet). Le texte dicté s'ajoute au brouillon, sans envoyer.
-// Ailleurs (Firefox, appli native), `supported` vaut false et le bouton micro explique quoi faire.
+// Application PC (Electron) : la reconnaissance du navigateur ne répond pas ; on enregistre le micro, puis un
+// Whisper local transcrit (dictation-desktop.ts). Ailleurs (Firefox…), `supported` vaut false et le bouton explique quoi faire.
+import {
+  dictationFailureText,
+  isSilentAudio,
+  micFailureKind,
+  transcribingText,
+} from '@ia-master/core';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { Platform } from 'react-native';
 
 import { desktopVersion } from '@/lib/bureau';
+import { startRecorder, transcribe, type Recorder } from '@/lib/dictation-desktop';
 
 type Alternative = { transcript: string };
 type Result = { isFinal: boolean; length: number; [i: number]: Alternative };
@@ -30,9 +38,18 @@ type RecognitionCtor = new () => Recognition;
 export type LevelRef = RefObject<number>;
 
 function unsupportedMessage(): string {
-  return desktopVersion() !== null
-    ? "La dictée d'IA Master n'existe pas dans l'application PC. Clique dans la zone de saisie, puis appuie sur Windows + H : Windows écrit ce que tu dis."
-    : "La dictée n'est pas disponible dans ce navigateur. Essaie Chrome, Edge ou Safari, ou le micro du clavier de ton téléphone.";
+  return "La dictée n'est pas disponible dans ce navigateur. Essaie Chrome, Edge ou Safari, ou le micro du clavier de ton téléphone.";
+}
+
+/** Application PC : enregistrer puis transcrire en local (micro et workers y sont disponibles). */
+function isDesktopDictation(): boolean {
+  return (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    desktopVersion() !== null &&
+    typeof Worker !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia)
+  );
 }
 
 function recognitionCtor(): RecognitionCtor | null {
@@ -85,8 +102,12 @@ type Options = {
 };
 
 export function useDictation({ text, onChangeText, onError }: Options) {
-  const [supported] = useState(() => recognitionCtor() !== null);
+  const [desktop] = useState(isDesktopDictation);
+  const [supported] = useState(() => desktop || recognitionCtor() !== null);
   const [listening, setListening] = useState(false);
+  // Application PC : enregistrement terminé, texte en cours de transcription (et téléchargement du modèle).
+  const [transcribing, setTranscribing] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
   const level = useRef(0);
 
   // L'état vit dans une référence : les rappels du navigateur arrivent hors du cycle de rendu.
@@ -103,6 +124,9 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     stream: null as MediaStream | null,
     audio: null as AudioContext | null,
     timer: 0 as ReturnType<typeof setInterval> | 0,
+    recorder: null as Recorder | null,
+    starting: false,
+    cancelJob: null as (() => void) | null,
   });
   const latest = useRef({ text, onChangeText, onError });
   useEffect(() => {
@@ -227,7 +251,80 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     relaunch.current = launch;
   }, [launch]);
 
+  /** Application PC : coupe l'enregistrement et le travail en cours, sans toucher au brouillon. */
+  const releaseDesktop = useCallback(() => {
+    const st = s.current;
+    st.starting = false;
+    st.recorder?.discard();
+    st.recorder = null;
+    st.cancelJob?.();
+    st.cancelJob = null;
+    level.current = 0;
+    setListening(false);
+    setTranscribing(false);
+    setProgress(null);
+  }, []);
+
+  const stopDesktop = useCallback(() => {
+    const st = s.current;
+    const recorder = st.recorder;
+    if (!recorder) return;
+    st.recorder = null;
+    const samples = recorder.finish();
+    setListening(false);
+    if (isSilentAudio(samples)) {
+      latest.current.onError(dictationFailureText('silence'));
+      return;
+    }
+    setProgress(null);
+    setTranscribing(true);
+    st.cancelJob = transcribe(
+      samples,
+      (percent) => setProgress(percent),
+      (result) => {
+        st.cancelJob = null;
+        setTranscribing(false);
+        setProgress(null);
+        if ('failure' in result) {
+          latest.current.onError(dictationFailureText(result.failure));
+        } else if (!result.text.trim()) {
+          latest.current.onError(dictationFailureText('silence'));
+        } else {
+          // Le brouillon n'a pas bougé pendant l'enregistrement : le texte s'ajoute à ce qui est écrit à l'arrivée.
+          latest.current.onChangeText(appendDictation(latest.current.text, result.text));
+        }
+      },
+    );
+  }, []);
+
+  const startDesktop = useCallback(async () => {
+    const st = s.current;
+    if (st.recorder || st.starting || st.cancelJob) return;
+    latest.current.onError(null);
+    st.starting = true;
+    try {
+      const recorder = await startRecorder(
+        (v) => (level.current = v),
+        () => stopDesktop(), // 2 minutes atteintes : arrêt automatique puis transcription
+      );
+      if (!st.starting) {
+        recorder.discard(); // annulé pendant l'ouverture du micro
+        return;
+      }
+      st.starting = false;
+      st.recorder = recorder;
+      setListening(true);
+    } catch (e) {
+      st.starting = false;
+      latest.current.onError(dictationFailureText(micFailureKind((e as { name?: string } | null)?.name)));
+    }
+  }, [stopDesktop]);
+
   const start = useCallback(() => {
+    if (desktop) {
+      void startDesktop();
+      return;
+    }
     if (!recognitionCtor()) {
       latest.current.onError(unsupportedMessage());
       return;
@@ -245,32 +342,44 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     }
     setListening(true);
     void startLevels();
-  }, [launch, release, startLevels]);
+  }, [desktop, launch, release, startDesktop, startLevels]);
 
   /** Arrête l'écoute et garde le texte (les derniers mots arrivent juste après). */
   const stop = useCallback(() => {
+    if (desktop) {
+      stopDesktop();
+      return;
+    }
     const st = s.current;
     st.wanted = false;
     setListening(false);
     st.rec?.stop();
-  }, []);
+  }, [desktop, stopDesktop]);
 
   /** Coupe tout sans toucher au brouillon (envoi pendant la dictée, fermeture de l'écran). */
   const detach = useCallback(() => {
+    if (desktop) {
+      releaseDesktop();
+      return;
+    }
     const st = s.current;
     st.wanted = false;
     const rec = st.rec;
     release();
     rec?.abort();
-  }, [release]);
+  }, [desktop, release, releaseDesktop]);
 
   /** Abandonne la dictée : le brouillon redevient ce qu'il était avant. */
   const cancel = useCallback(() => {
     detach();
-    latest.current.onChangeText(s.current.base);
-  }, [detach]);
+    // Application PC : le brouillon n'a pas été touché pendant l'enregistrement, rien à remettre.
+    if (!desktop) latest.current.onChangeText(s.current.base);
+  }, [desktop, detach]);
 
   useEffect(() => detach, [detach]);
 
-  return { supported, listening, level, start, stop, cancel, detach };
+  /** Texte de la rangée pendant la transcription (ou le téléchargement du modèle) ; null sinon. */
+  const statusText = transcribing ? transcribingText(progress) : null;
+
+  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach };
 }
