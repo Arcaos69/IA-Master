@@ -8,6 +8,7 @@ export * from './recommend.ts';
 export * from './chat.ts';
 export * from './chat-window.ts';
 export * from './layout.ts';
+export * from './keyboard.ts';
 export * from './server-setup.ts';
 export * from './attachments.ts';
 export * from './composer.ts';

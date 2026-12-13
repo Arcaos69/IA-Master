@@ -60,6 +60,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, LinkTap, MaxContentWidth, Spacing, Radius, Tap } from '@/constants/theme';
+import { useAndroidKeyboardGap } from '@/hooks/use-android-keyboard-gap';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
@@ -193,6 +194,8 @@ export function ChatView({
   const [fresh, setFresh] = useState(false);
   const root = useRef<ComponentRef<typeof View>>(null);
   const insets = useSafeAreaInsets();
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const kbGap = useAndroidKeyboardGap(frame);
 
   // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
   const draftReady = useRef<string | null>(null);
@@ -501,6 +504,8 @@ export function ChatView({
   }
 
   return (
+    // Android (bord à bord) : le clavier recouvre l'écran, on laisse sous la conversation la marge calculée.
+    <View ref={frame} style={[styles.flex, kbGap > 0 && { paddingBottom: kbGap }]}>
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ThemedView style={styles.flex}>
         <ConversationBackdrop hostRef={root} tint={tint}>
@@ -703,6 +708,7 @@ export function ChatView({
         </ConversationBackdrop>
       </ThemedView>
     </KeyboardAvoidingView>
+    </View>
   );
 }
 
