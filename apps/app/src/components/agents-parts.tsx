@@ -202,10 +202,22 @@ export function OrchestrationMap({ groups, wide, onOpen }: { groups: Orchestrati
   const reduced = useReducedMotion();
   useEffect(ensureDashCss, []);
   if (groups.length === 0) {
+    // Le Master au repos (« z » qui clignote, sauf si on réduit les animations : AgentSprite le gère), avec sa bulle.
     return (
-      <ThemedText themeColor="textSecondary">
-        Aucun chantier actif pour l’instant : le Master n’a rien en cours. Demande-lui un chantier dans la page du projet.
-      </ThemedText>
+      <View style={[styles.group, { backgroundColor: PANEL.bg, borderColor: PANEL.soft }]}>
+        <GridBackdrop />
+        <View style={styles.master}>
+          <View style={[styles.halo, { borderColor: Accent.primary, backgroundColor: `${Accent.primary}26` }]}>
+            <AgentSprite chef pose="idle" animate px={5} />
+          </View>
+          <ThemedText type="label" style={{ color: Accent.primary }}>
+            Master
+          </ThemedText>
+          <ThemedText type="smallBold" style={[styles.agentText, { color: PANEL.text }]}>
+            Rien en cours. Demande un chantier au Master dans la page d’un projet.
+          </ThemedText>
+        </View>
+      </View>
     );
   }
   // 4 personnages par rangée en grand écran, 2 sur téléphone : des cellules en pourcentage, donc jamais de débordement.
