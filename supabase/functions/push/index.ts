@@ -6,6 +6,7 @@
 import type { Database } from '@ia-master/core';
 import { withSupabase } from '@supabase/server';
 
+import { refuseThirdPartyOAuth } from '../_shared/oauth-client.ts';
 import { createFcmSender } from './fcm.ts';
 import { handlePush, type PushRequest } from './push.ts';
 import { webPush } from './webpush.ts';
@@ -18,6 +19,11 @@ export default {
   // Jeton d'utilisateur ou, sans jeton, secret de la base (vérifié dans handlePush) : la base n'a pas de jeton.
   fetch: withSupabase<Database>({ auth: ['user', 'none'] }, async (req, ctx) => {
     if (req.method !== 'POST') return Response.json({ error: 'Méthode non autorisée' }, { status: 405 });
+    // Seuls les appels avec un jeton d'utilisateur sont concernés : le chemin x-push-secret (sans jeton) ne change pas.
+    if (ctx.authMode === 'user') {
+      const refused = refuseThirdPartyOAuth(ctx);
+      if (refused) return refused;
+    }
     const body = await req.json().catch(() => null);
     const request: PushRequest =
       ctx.authMode === 'user' && ctx.userClaims

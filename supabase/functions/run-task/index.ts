@@ -2,12 +2,16 @@
 import type { Database } from '@ia-master/core';
 import { withSupabase } from '@supabase/server';
 
+import { refuseThirdPartyOAuth } from '../_shared/oauth-client.ts';
 import { generate } from './providers.ts';
 import { RunError, runTask } from './run.ts';
 
 export default {
-  fetch: withSupabase<Database>({ auth: 'user' }, async (req, { supabase, supabaseAdmin }) => {
+  fetch: withSupabase<Database>({ auth: 'user' }, async (req, ctx) => {
+    const { supabase, supabaseAdmin } = ctx;
     if (req.method !== 'POST') return Response.json({ error: 'Méthode non autorisée' }, { status: 405 });
+    const refused = refuseThirdPartyOAuth(ctx);
+    if (refused) return refused;
     const body = await req.json().catch(() => null);
     const taskId = typeof body?.task_id === 'string' ? body.task_id : null;
     const modelId = typeof body?.model_id === 'string' ? body.model_id : null;
