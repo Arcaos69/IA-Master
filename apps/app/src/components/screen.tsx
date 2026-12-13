@@ -1,3 +1,4 @@
+import { bottomInset } from '@ia-master/core';
 import { Link, type Href } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Platform, ScrollView, StyleSheet } from 'react-native';
@@ -55,7 +56,8 @@ const styles = StyleSheet.create({
     padding: Spacing.four,
     // Sur le web, la barre d'onglets flotte en haut de la page.
     paddingTop: isWeb ? Spacing.six + Spacing.four : Spacing.four,
-    paddingBottom: BottomTabInset + Spacing.six,
+    // Android : les onglets natifs placent déjà le contenu au-dessus de la barre (pas de marge en double).
+    paddingBottom: bottomInset(Platform.OS, BottomTabInset, Spacing.six),
     gap: Spacing.four,
   },
 });

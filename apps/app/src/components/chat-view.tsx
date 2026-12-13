@@ -11,6 +11,7 @@ import {
   formatSize,
   messageCopyText,
   MAX_ATTACHMENTS,
+  bottomInset,
   mergeMessage,
   mergeMessages,
   nextShown,
@@ -896,7 +897,8 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: Spacing.four,
     paddingTop: Spacing.two,
-    paddingBottom: isWeb ? Spacing.four : BottomTabInset + Spacing.two,
+    // Android : les onglets natifs placent déjà le contenu au-dessus de la barre (pas de marge en double).
+    paddingBottom: isWeb ? Spacing.four : bottomInset(Platform.OS, BottomTabInset, Spacing.two),
     gap: Spacing.two,
   },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
