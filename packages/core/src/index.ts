@@ -14,6 +14,7 @@ export * from './kit.ts';
 export * from './quotas.ts';
 export * from './activity.ts';
 export * from './notifications.ts';
+export * from './desktop-notifications.ts';
 export * from './github.ts';
 export * from './chantiers.ts';
 export * from './master-blocks.ts';

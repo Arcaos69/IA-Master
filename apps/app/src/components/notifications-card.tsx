@@ -1,4 +1,5 @@
 import { NOTIFICATION_INFO, NOTIFICATION_TYPES, type NotificationPrefs, type NotificationType } from '@ia-master/core';
+import { useRouter, type Href } from 'expo-router';
 import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 
@@ -8,6 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { desktopVersion } from '@/lib/bureau';
+import {
+  desktopNotificationsEnabled,
+  setDesktopNotificationsEnabled,
+  showDesktopTestNotification,
+} from '@/lib/desktop-notifications';
 import { errorMessage } from '@/lib/errors';
 import {
   deviceState,
@@ -25,18 +31,101 @@ export function NotificationsCard() {
   return desktopVersion() !== null ? <DesktopNotifications /> : <WebNotifications />;
 }
 
-/** Application PC (état « desktop » de lib/push) : aucun bouton, il ne pourrait qu'échouer. */
+/** Application PC : notifications Windows tant que l'app est ouverte (même réduite), mêmes interrupteurs par type. */
 function DesktopNotifications() {
+  const router = useRouter();
+  const prefs = useAsync(listPrefs);
+  const [changed, setChanged] = useState<Partial<NotificationPrefs>>({});
+  const [deviceOn, setDeviceOn] = useState(desktopNotificationsEnabled);
+  const [info, setInfo] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const values: NotificationPrefs | null = prefs.data && { ...prefs.data, ...changed };
+
+  function switchDevice(enabled: boolean) {
+    setDeviceOn(enabled);
+    setDesktopNotificationsEnabled(enabled);
+  }
+
+  async function toggle(type: NotificationType, enabled: boolean) {
+    setError(null);
+    setChanged((c) => ({ ...c, [type]: enabled }));
+    try {
+      await setPref(type, enabled);
+    } catch (e) {
+      setChanged((c) => ({ ...c, [type]: !enabled }));
+      setError(errorMessage(e));
+    }
+  }
+
+  function test() {
+    setError(null);
+    setInfo(null);
+    try {
+      showDesktopTestNotification((path) => router.push(path as Href));
+      setInfo('Notification envoyée : regarde en bas à droite de l’écran.');
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
       <ThemedText type="smallBold">Notifications</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Elles arriveront bientôt dans l’application PC. Elles marchent déjà dans le navigateur : ouvre IA Master sur le
-        site, puis active-les dans Réglages.
+        IA Master te prévient avec une notification Windows quand l’application est ouverte ou réduite dans la barre des
+        tâches, et que sa fenêtre n’est pas au premier plan. Fermée, elle ne peut rien envoyer : utilise le site dans
+        ton navigateur pour être prévenu même quand elle est fermée.
       </ThemedText>
+
+      <View style={styles.switchRow}>
+        <Pressable accessible={false} focusable={false} onPress={() => switchDevice(!deviceOn)} style={styles.grow}>
+          <ThemedText type="smallBold">Notifications sur ce PC</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Propre à cet ordinateur : les autres appareils ne changent pas.
+          </ThemedText>
+        </Pressable>
+        <Switch
+          aria-label="Notifications sur ce PC"
+          value={deviceOn}
+          onValueChange={switchDevice}
+          trackColor={{ true: Accent.primary }}
+        />
+      </View>
+
+      {values &&
+        NOTIFICATION_TYPES.filter((type) => DESKTOP_TYPES.includes(type)).map((type) => (
+          <View key={type} style={styles.switchRow}>
+            <Pressable accessible={false} focusable={false} onPress={() => toggle(type, !values[type])} style={styles.grow}>
+              <ThemedText type="smallBold">{NOTIFICATION_INFO[type].label}</ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {NOTIFICATION_INFO[type].hint}
+              </ThemedText>
+            </Pressable>
+            <Switch
+              aria-label={NOTIFICATION_INFO[type].label}
+              value={values[type]}
+              onValueChange={(enabled) => toggle(type, enabled)}
+              trackColor={{ true: Accent.primary }}
+            />
+          </View>
+        ))}
+      {prefs.error && <ThemedText style={styles.danger}>{prefs.error}</ThemedText>}
+      <ThemedText type="small" themeColor="textSecondary">
+        Les alertes de panne, de limite et de remise à zéro ne s’affichent pas sur le PC (elles viennent du serveur).
+      </ThemedText>
+
+      <View style={styles.row}>
+        <Button variant="secondary" label="Notification de test" onPress={test} />
+      </View>
+
+      {info && <ThemedText type="small">{info}</ThemedText>}
+      {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
     </ThemedView>
   );
 }
+
+/** Types détectés côté PC (down, limit et reset sont calculés par le serveur). */
+const DESKTOP_TYPES: readonly NotificationType[] = ['reply', 'review', 'report', 'merged', 'failed'];
 
 function NativeNotifications() {
   if (Platform.OS === 'android') return <AndroidNotifications />;

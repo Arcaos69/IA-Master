@@ -78,6 +78,8 @@ test('navigation et permissions', () => {
   }
   assert.ok(isPermissionAllowed('clipboard-sanitized-write', 'app://ia-master'));
   assert.ok(!isPermissionAllowed('media', 'app://ia-master'));
+  assert.ok(isPermissionAllowed('notifications', 'app://ia-master/'));
+  assert.ok(!isPermissionAllowed('notifications', 'https://exemple.fr'));
   assert.ok(!isPermissionAllowed('clipboard-read', 'https://exemple.fr'));
 });
 
