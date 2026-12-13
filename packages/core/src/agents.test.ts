@@ -14,6 +14,11 @@ import {
   columnOf,
   diffStations,
   masterLine,
+  shortName,
+  tokenTier,
+  topSmoker,
+  wallTopBrick,
+  type WallRow,
   formatSpan,
   formatTokens,
   fusionWall,
@@ -410,18 +415,65 @@ test('masterLine : priorités et repos', () => {
   const que = fixtureTask({ id: 'que-0001-bbbb', run_state: 'queued' });
   assert.equal(line([run, rep, mrg]).text, 'Fusion de la PR n° 64');
   assert.equal(line([fixtureTask({ id: ID1, run_state: 'merging', pr_number: null })]).text, 'Fusion en cours');
-  assert.equal(line([run, rep]).text, `Je relis ${shortId(ID2)}`);
-  assert.equal(line([run, que], [{ id: que.id, at: NOW - 3000 }]).text, `Je lance ${shortId(que.id)}`);
-  assert.equal(line([run, que], [{ id: que.id, at: NOW - 9000 }]).text, `J'attends le rapport de ${shortId(run.id)}`);
-  assert.equal(line([fixtureTask({ id: ID1, run_state: 'failed' })]).text, `${shortId(ID1)} a échoué`);
+  assert.equal(line([run, rep]).text, 'Je relis « Écran connexion »');
+  assert.equal(line([run, que], [{ id: que.id, at: NOW - 3000 }]).text, 'Je lance « Écran connexion »');
+  assert.equal(line([run, que], [{ id: que.id, at: NOW - 9000 }]).text, 'J\'attends le rapport de « Écran connexion »');
+  assert.equal(line([fixtureTask({ id: ID1, run_state: 'failed' })]).text, '« Écran connexion » a échoué');
   // Un échec est à « À relire » : le Master le dit, même s'il reste un chantier en file.
-  assert.equal(line([fixtureTask({ id: ID1, run_state: 'failed' }), que]).text, `${shortId(ID1)} a échoué`);
+  assert.equal(line([fixtureTask({ id: ID1, run_state: 'failed' }), que]).text, '« Écran connexion » a échoué');
   assert.equal(line([que]).text, 'Rien en cours');
   assert.equal(line([run, rep]).focus, ID2);
   const idle = line([]);
   assert.equal(idle.text, 'Rien en cours');
   assert.equal(idle.idle, true);
   assert.equal(idle.focus, null);
+});
+
+test('shortName : nom court lisible, jamais vide', () => {
+  assert.equal(shortName('Écran de connexion'), 'Écran connexion');
+  assert.equal(shortName('Agents : finitions du Plateau (5 étapes, câbles justes)'), 'Finitions Plateau');
+  assert.equal(shortName('Ajouter la jauge de tokens sous les personnages'), 'Ajouter jauge tokens');
+  assert.equal(shortName('de la'), 'De la');
+  assert.equal(shortName(''), 'Chantier');
+  assert.ok(shortName('Anticonstitutionnellement anticonstitutionnellement').length <= 24);
+  assert.ok(shortName('x'.repeat(60)).length <= 24);
+});
+
+test('tokenTier : 0 sans mesure, 1 à 5 en logarithmique', () => {
+  assert.equal(tokenTier(null, 1000), 0);
+  assert.equal(tokenTier(0, 1000), 0);
+  assert.equal(tokenTier(1000, 1000), 5);
+  assert.equal(tokenTier(5, 1), 5);
+  assert.equal(tokenTier(1, 1_000_000), 1);
+  const tiers = [10, 100, 1000, 10_000, 100_000].map((t) => tokenTier(t, 100_000));
+  assert.deepEqual([...tiers].sort((a, b) => a - b), tiers);
+  assert.ok(tiers[0] >= 1 && tiers[4] === 5);
+});
+
+test('topSmoker : le plus gourmand qui travaille, pas En file, le plus ancien en cas d’égalité', () => {
+  const cards = cardsOf([
+    fixtureTask({ id: 'a-queued', run_state: 'queued' }),
+    fixtureTask({ id: 'b-run', run_state: 'running' }),
+    fixtureTask({ id: 'c-rep', run_state: 'reported' }),
+  ]);
+  const withTokens = (t: Record<string, { tokens: number | null; elapsedMs?: number }>) =>
+    cards.map((c) => ({ ...c, tokens: t[c.id]?.tokens ?? null, elapsedMs: t[c.id]?.elapsedMs ?? c.elapsedMs }));
+  assert.equal(topSmoker(withTokens({})), null);
+  assert.equal(topSmoker(withTokens({ 'a-queued': { tokens: 9000 } })), null);
+  assert.equal(topSmoker(withTokens({ 'a-queued': { tokens: 9000 }, 'b-run': { tokens: 10 } })), 'b-run');
+  assert.equal(topSmoker(withTokens({ 'b-run': { tokens: 0 } })), null);
+  assert.equal(topSmoker(withTokens({ 'b-run': { tokens: 500, elapsedMs: 1000 }, 'c-rep': { tokens: 500, elapsedMs: 9000 } })), 'c-rep');
+});
+
+test('wallTopBrick : une seule brique dorée, tokens > 0', () => {
+  const base = cardsOf([fixtureTask({ id: 'm1', run_state: 'running' }), fixtureTask({ id: 'm2', run_state: 'running' }), fixtureTask({ id: 'm3', run_state: 'running' })]);
+  const brick = (id: string, tokens: number | null, finishedAt: string) => ({ ...base.find((c) => c.id === id)!, tokens, finishedAt });
+  const rows = (...bricks: ReturnType<typeof brick>[][]): WallRow[] => bricks.map((b, i) => ({ projectId: `p${i}`, lastAt: b[0].finishedAt ?? '', bricks: b }));
+  assert.equal(wallTopBrick([]), null);
+  assert.equal(wallTopBrick(rows([brick('m1', null, at(1))])), null);
+  assert.equal(wallTopBrick(rows([brick('m1', 0, at(1))])), null);
+  assert.equal(wallTopBrick(rows([brick('m1', 100, at(1)), brick('m2', 300, at(2))], [brick('m3', 200, at(3))])), 'm2');
+  assert.equal(wallTopBrick(rows([brick('m1', 300, at(5))], [brick('m3', 300, at(3))])), 'm3');
 });
 
 test('badgeOf : compte et modèle, jamais inventés', () => {

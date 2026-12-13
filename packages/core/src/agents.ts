@@ -76,6 +76,61 @@ export function formatTokens(n: number): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
+const STOP_WORDS = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'un', 'une', 'et', 'à', 'a', 'au', 'aux', 'en', 'pour', 'sur', 'dans', 'd', 'l']);
+const NAME_MAX = 24;
+
+/**
+ * Nom court lisible d'un chantier : retire le préfixe « Domaine : », ignore ce qui suit une parenthèse, garde 2 à 3 mots
+ * significatifs (sans « de », « du », « la »…), première lettre en capitale, coupé proprement. Jamais vide.
+ */
+export function shortName(title: string): string {
+  let text = title.replace(/\s+/g, ' ').trim();
+  const colon = text.indexOf(':');
+  if (colon > 0 && colon <= 30 && text.slice(colon + 1).trim().length > 0) text = text.slice(colon + 1).trim();
+  text = text.replace(/\(.*$/, '').replace(/[«»"“”,;.!?]/g, ' ').trim();
+  const words = text.split(/[\s’']+/).filter(Boolean);
+  const significant = words.filter((w) => !STOP_WORDS.has(w.toLowerCase()));
+  const picked = (significant.length > 0 ? significant : words).slice(0, 3);
+  let name = '';
+  for (const w of picked) {
+    const next = name ? `${name} ${w}` : w;
+    if (next.length > NAME_MAX) break;
+    name = next;
+  }
+  if (!name) name = (picked[0] ?? '').slice(0, NAME_MAX - 1) + (picked[0] && picked[0].length > NAME_MAX - 1 ? '…' : '');
+  if (!name) return 'Chantier';
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** Crans de la jauge de tokens : 0 sans mesure, sinon 1 à 5 sur une échelle logarithmique (`max` = le plus gros du moment). */
+export function tokenTier(tokens: number | null, max: number): number {
+  if (tokens === null || !(tokens > 0)) return 0;
+  if (!(max > 1) || tokens >= max) return 5;
+  return Math.min(5, Math.max(1, Math.ceil((Math.log(1 + tokens) / Math.log(1 + max)) * 5)));
+}
+
+/** Le plus gros consommateur parmi les chantiers qui travaillent (pas « En file »), tokens > 0 ; égalité : le plus ancien. */
+export function topSmoker(cards: readonly AgentCard[]): string | null {
+  let best: AgentCard | null = null;
+  for (const c of cards) {
+    if (!c.column || c.column === 'queued' || !c.tokens || c.tokens <= 0) continue;
+    if (!best || c.tokens > (best.tokens ?? 0) || (c.tokens === best.tokens && (c.elapsedMs > best.elapsedMs || (c.elapsedMs === best.elapsedMs && c.id < best.id)))) best = c;
+  }
+  return best?.id ?? null;
+}
+
+/** La brique la plus gourmande de tout le mur (tokens > 0), une seule ; égalité : la fusion la plus ancienne. */
+export function wallTopBrick(rows: readonly WallRow[]): string | null {
+  let best: AgentCard | null = null;
+  const at = (c: AgentCard) => Date.parse(c.finishedAt ?? c.updatedAt) || 0;
+  for (const row of rows)
+    for (const c of row.bricks) {
+      if (!c.tokens || c.tokens <= 0) continue;
+      if (!best || c.tokens > (best.tokens ?? 0) || (c.tokens === best.tokens && (at(c) < at(best) || (at(c) === at(best) && c.id < best.id)))) best = c;
+    }
+  return best?.id ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Capacité
 // ---------------------------------------------------------------------------
@@ -228,6 +283,8 @@ export function columnOf(
 export type AgentCard = {
   id: string;
   shortId: string;
+  /** Nom court lisible, tiré du titre (voir shortName) : c'est lui qu'on affiche sous un personnage et dans la bulle. */
+  name: string;
   title: string;
   projectId: string;
   state: RunState;
@@ -296,6 +353,7 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
     cards.push({
       id: task.id,
       shortId: shortId(task.id),
+      name: shortName(task.title),
       title: task.title,
       projectId: task.project_id,
       state: task.run_state,
@@ -489,16 +547,16 @@ export function masterLine(
   const merging = active.find((c) => c.state === 'merging');
   if (merging) return say(merging.prNumber ? `Fusion de la PR n° ${merging.prNumber}` : 'Fusion en cours', merging);
   const reported = active.find((c) => c.state === 'reported');
-  if (reported) return say(`Je relis ${reported.shortId}`, reported);
+  if (reported) return say(`Je relis « ${reported.name} »`, reported);
   const launched = active.find(
     (c) => c.state === 'queued' && recent.some((r) => r.id === c.id && now - r.at >= 0 && now - r.at < MASTER_LAUNCH_MS),
   );
-  if (launched) return say(`Je lance ${launched.shortId}`, launched);
+  if (launched) return say(`Je lance « ${launched.name} »`, launched);
   const running = active.find((c) => c.state === 'running');
-  if (running) return say(`J'attends le rapport de ${running.shortId}`, running);
+  if (running) return say(`J'attends le rapport de « ${running.name} »`, running);
   // Un échec attend une décision à « À relire » : le Master le dit.
   const failed = active.find((c) => c.state === 'failed');
-  if (failed) return say(`${failed.shortId} a échoué`, failed);
+  if (failed) return say(`« ${failed.name} » a échoué`, failed);
   return { text: 'Rien en cours', idle: true, focus: null };
 }
 
