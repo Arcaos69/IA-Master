@@ -322,6 +322,20 @@ export type PushSubscriptionRow = {
   updated_at: string;
 };
 
+/**
+ * Un appareil Android qui reçoit les notifications (jeton Firebase Cloud Messaging).
+ * Migration 20261213100000_notifications_android.sql ; ajouté par la fonction register_fcm_token.
+ */
+export type FcmTokenRow = {
+  id: string;
+  owner_id: string;
+  /** Jeton FCM : secret, propre à l'appareil. */
+  token: string;
+  device: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 /** Un interrupteur de notification ; l'absence de ligne veut dire « activé ». */
 export type NotificationPrefRow = {
   owner_id: string;
@@ -440,6 +454,7 @@ export type Database = {
       engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
       engine_pairings: TableDef<EnginePairing, Record<never, never>>;
       push_subscriptions: TableDef<PushSubscriptionRow, Record<never, never>>;
+      fcm_tokens: TableDef<FcmTokenRow, Record<never, never>>;
       notification_prefs: TableDef<
         NotificationPrefRow,
         Pick<NotificationPrefRow, 'type' | 'enabled'> & Partial<Pick<NotificationPrefRow, 'owner_id'>>
@@ -497,6 +512,10 @@ export type Database = {
       /** Abonne cet appareil aux notifications ; renvoie l'id de l'abonnement. */
       register_push_subscription: {
         Args: { p_endpoint: string; p_p256dh: string; p_auth: string; p_user_agent?: string | null };
+        Returns: string;
+      };
+      register_fcm_token: {
+        Args: { p_token: string; p_device?: string | null };
         Returns: string;
       };
       /** Réservé au service_role (fonction push) : prend la main sur un changement d'état, sans doublon. */
