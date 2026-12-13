@@ -394,7 +394,7 @@ export function AgentsStage(props: AgentsStageProps) {
   const topR = top ?? NO_RECT;
   const masterR = master ?? NO_RECT;
   const railR = rail ?? NO_RECT;
-  const originX = wide ? 6 : 30;
+  const originX = wide ? 6 : 34;
   const headH = wide ? 44 : 26;
   const slotsOf = (id: AgentColumnId) => (id === 'running' ? Math.max(groups.running.length, capacity.maxParallel) : groups[id].length);
   const slotW = (id: AgentColumnId) => (id === 'running' ? DESK_W : SLOT_W);
@@ -644,9 +644,9 @@ export function AgentsStage(props: AgentsStageProps) {
             {tip ?? (bricks.length === 0 ? 'Aucune fusion récente' : wide ? 'Survole une brique pour la lire' : 'Touche une brique pour ouvrir sa fiche')}
           </ThemedText>
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.wall}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={wide ? styles.wall : styles.wallTwoRows}>
           {bricks.map((b) => (
-            <Brick key={b.id} brick={b} onOpen={onOpen} onTip={setTip} />
+            <Brick key={b.id} brick={b} compact={!wide} onOpen={onOpen} onTip={setTip} />
           ))}
           {bricks.length === 0 && Array.from({ length: 4 }, (_, i) => <View key={i} style={[styles.brick, styles.brickEmpty]} aria-hidden />)}
         </ScrollView>
@@ -690,12 +690,17 @@ function CorrectionLoop({ wide, rail, cells, headH }: { wide: boolean; rail: Rec
       </>
     );
   }
-  const edge = rail.x + rail.w - 24;
+  // Téléphone : deux équerres collées au rail vertical, dans la marge à gauche des personnages.
+  // À relire → En correction (équerre intérieure), En correction → En cours (équerre extérieure, qui enjambe À relire).
+  // La marge entre les pastilles des stations (jusqu'à +17) et leurs titres (dès +30) reste libre : les traits y passent.
+  const x0 = rail.x + 18;
+  const inner = rail.x + 22;
+  const outer = rail.x + 27;
   const y = (cell: Rect) => rail.y + cell.y + headH / 2 - 2;
   return (
     <>
-      <Poly pts={[{ x: edge - 14, y: y(r) }, { x: edge, y: y(r) }, { x: edge, y: y(c) }, { x: edge - 14, y: y(c) }]} color={color} arrow />
-      <Poly pts={[{ x: edge - 14, y: y(c) + 8 }, { x: edge + 10, y: y(c) + 8 }, { x: edge + 10, y: y(u) }, { x: edge - 14, y: y(u) }]} color={color} arrow />
+      <Poly pts={[{ x: x0, y: y(r) }, { x: inner, y: y(r) }, { x: inner, y: y(c) }, { x: x0, y: y(c) }]} color={color} arrow />
+      <Poly pts={[{ x: x0, y: y(c) + 6 }, { x: outer, y: y(c) + 6 }, { x: outer, y: y(u) + 7 }, { x: x0, y: y(u) + 7 }]} color={color} arrow />
     </>
   );
 }
@@ -742,7 +747,7 @@ function CharacterButton({
   );
 }
 
-function Brick({ brick, onOpen, onTip }: { brick: StageBrick; onOpen: (id: string) => void; onTip: (t: string | null) => void }) {
+function Brick({ brick, compact, onOpen, onTip }: { brick: StageBrick; compact: boolean; onOpen: (id: string) => void; onTip: (t: string | null) => void }) {
   const merged = brick.kind === 'fusion';
   const c = brick.card;
   const tipText = `${c.title} · ${detailOf(c)}`;
@@ -757,8 +762,8 @@ function Brick({ brick, onOpen, onTip }: { brick: StageBrick; onOpen: (id: strin
       onHoverOut={() => onTip(null)}
       onFocus={() => onTip(tipText)}
       onBlur={() => onTip(null)}
-      style={styles.brickTouch}>
-      <View aria-hidden style={[styles.brick, { backgroundColor: merged ? Accent.primary : GRAY }]}>
+      style={compact ? styles.brickTouchCompact : styles.brickTouch}>
+      <View aria-hidden style={[styles.brick, compact && styles.brickCompact, { backgroundColor: merged ? Accent.primary : GRAY }]}>
         <View style={[styles.brickTop, { backgroundColor: merged ? '#FF8A5C' : '#8A8172' }]} />
         <View style={[styles.brickBottom, { backgroundColor: merged ? '#B53D10' : '#4A443A' }]} />
         {!merged && <View style={styles.strike} />}
@@ -819,6 +824,10 @@ const styles = StyleSheet.create({
   wallHead: { marginTop: Spacing.two, gap: 2, minHeight: 38 },
   wall: { gap: 4, paddingBottom: Spacing.one, flexDirection: 'row', alignItems: 'center' },
   brickTouch: { width: 52, height: Touch, justifyContent: 'center', alignItems: 'center' },
+  // Téléphone : deux rangées de zones de 44 × 44 px, défilement horizontal pour le reste.
+  wallTwoRows: { flexDirection: 'column', flexWrap: 'wrap', height: Touch * 2, alignContent: 'flex-start' },
+  brickTouchCompact: { width: 44, height: Touch, justifyContent: 'center', alignItems: 'center' },
+  brickCompact: { width: 36 },
   brick: { width: 44, height: 24 },
   brickEmpty: { borderWidth: 1, borderColor: LINE, borderStyle: 'dashed', marginHorizontal: 4 },
   brickTop: { position: 'absolute', left: 0, right: 0, top: 0, height: 3 },

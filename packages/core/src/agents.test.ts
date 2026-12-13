@@ -318,6 +318,23 @@ test('buildStage : le mur garde 12 briques par type, les plus récentes d’abor
   assert.equal(stage.hidden.ferme, 0);
 });
 
+test('buildStage : un échec ancien reste visible sous beaucoup de fermés', () => {
+  const tasks = [
+    fixtureTask({ id: 'vieil-echec', run_state: 'failed', created_at: at(0), updated_at: at(1) }),
+    ...Array.from({ length: 14 }, (_, i) => fixtureTask({ id: `f${i}`, run_state: 'closed', created_at: at(0), updated_at: at(50 + i) })),
+  ];
+  const stage = stageOf(tasks);
+  const bad = stage.characters.find((c) => c.id === 'vieil-echec');
+  assert.ok(bad, 'l’échec ancien est un personnage');
+  assert.equal(bad.station, 'closed');
+  assert.equal(bad.pose, 'failed');
+  // Les fermés, eux, restent des briques : 12 au plus, les plus récentes d'abord.
+  assert.equal(stage.characters.length, 1);
+  assert.equal(stage.bricks.ferme.length, 12);
+  assert.equal(stage.hidden.ferme, 2);
+  assert.equal(stage.bricks.ferme[0].id, 'f13');
+});
+
 test('buildStage : le compte qui travaille', () => {
   assert.equal(stageOf([fixtureTask({ id: 'a', run_state: 'queued' })]).workingProfileId, null);
   const input: AgentInput = {
