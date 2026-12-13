@@ -1,6 +1,7 @@
 // Éléments de l'écran « Agents » : bandeau de capacité, schéma Master → chantiers, tableau en colonnes, fiche d'un
 // chantier avec sa frise. Tout est en lecture : les données viennent de @ia-master/core (agents.ts).
 import {
+  agentPose,
   buildTimeline,
   formatTokens,
   originalPrompt,
@@ -15,10 +16,11 @@ import {
   type Task,
 } from '@ia-master/core';
 import { useRouter } from 'expo-router';
-import { useEffect } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import { useEffect, useState } from 'react';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 
+import { AgentSprite } from '@/components/agent-sprite';
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
 import { QuotaGauge } from '@/components/quota-gauge';
 import { ThemedText } from '@/components/themed-text';
@@ -97,9 +99,108 @@ export function CapacityBanner({
 // Schéma d'orchestration
 // ---------------------------------------------------------------------------
 
-/** Le Master en haut, relié à ses chantiers actifs ; en liste verticale sur petit écran. */
+// Couleurs fixes du panneau : il reste sombre même en thème clair.
+const PANEL = { bg: '#14110F', grid: 'rgba(242,235,221,0.07)', text: '#F2EBDD', soft: '#B9B0A2' } as const;
+const CELL = 24;
+const LINK = 18;
+
+/** Quadrillage fin : un dégradé CSS sur le web, des traits en View sur mobile. */
+function GridBackdrop() {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  if (Platform.OS === 'web') {
+    const css = `linear-gradient(${PANEL.grid} 1px, transparent 1px), linear-gradient(90deg, ${PANEL.grid} 1px, transparent 1px)`;
+    return <View aria-hidden pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundImage: css, backgroundSize: `${CELL}px ${CELL}px` } as object]} />;
+  }
+  const cols = Math.ceil(size.w / CELL);
+  const rows = Math.ceil(size.h / CELL);
+  return (
+    <View
+      aria-hidden
+      pointerEvents="none"
+      style={StyleSheet.absoluteFill}
+      onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
+      {Array.from({ length: cols }, (_, i) => (
+        <View key={`v${i}`} style={{ position: 'absolute', top: 0, bottom: 0, left: i * CELL, width: 1, backgroundColor: PANEL.grid }} />
+      ))}
+      {Array.from({ length: rows }, (_, i) => (
+        <View key={`h${i}`} style={{ position: 'absolute', left: 0, right: 0, top: i * CELL, height: 1, backgroundColor: PANEL.grid }} />
+      ))}
+    </View>
+  );
+}
+
+const DASH_CSS = '@keyframes iam-dash-v{to{background-position:0 8px}}@keyframes iam-dash-h{to{background-position:8px 0}}';
+function ensureDashCss() {
+  if (Platform.OS !== 'web' || typeof document === 'undefined' || document.getElementById('iam-dash-css')) return;
+  const el = document.createElement('style');
+  el.id = 'iam-dash-css';
+  el.textContent = DASH_CSS;
+  document.head.appendChild(el);
+}
+
+/** Trait en pointillés. Sur le web, les pointillés défilent si `flow` ; sinon c'est une simple bordure « dashed ». */
+function DashLine({ vertical, color, flow, style }: { vertical: boolean; color: string; flow: boolean; style: StyleProp<ViewStyle> }) {
+  if (flow) {
+    const css = {
+      backgroundImage: `repeating-linear-gradient(${vertical ? 'to bottom' : 'to right'}, ${color} 0 4px, transparent 4px 8px)`,
+      animation: `${vertical ? 'iam-dash-v' : 'iam-dash-h'} 0.7s linear infinite`,
+    } as object;
+    return <View aria-hidden style={[style, css]} />;
+  }
+  return <View aria-hidden style={[style, { borderWidth: 1, borderStyle: 'dashed', borderColor: color }]} />;
+}
+
+/** Lien Master → chantier : une équerre (barre horizontale qui rejoint ses voisines + descente vers le personnage). */
+function Link({ color, flow, first, last }: { color: string; flow: boolean; first: boolean; last: boolean }) {
+  return (
+    <View aria-hidden style={styles.linkBox}>
+      {!(first && last) && <DashLine vertical={false} color={color} flow={flow} style={[styles.linkBar, { left: first ? '50%' : 0, right: last ? '50%' : 0 }]} />}
+      <DashLine vertical color={color} flow={flow} style={styles.linkDrop} />
+    </View>
+  );
+}
+
+/** Un chantier : son personnage (pose selon l'état), son titre, son compte, son badge d'état. */
+function AgentNode({ n, onOpen }: { n: AgentCard; onOpen: (id: string) => void }) {
+  const color = toneLook(n.tone).color;
+  const pose = agentPose(n);
+  return (
+    <Pressable
+      role="button"
+      aria-label={`${n.title} : ${n.stateLabel}, ${who(n)}. Ouvrir la fiche.`}
+      onPress={() => onOpen(n.id)}
+      style={({ pressed }) => [styles.agent, Tap, pressed && styles.pressed]}>
+      {/* Le sablier clignote aussi pour un chantier en file ; le personnage de ceux qui travaillent rebondit. */}
+      <AgentSprite pose={pose} animate={n.working || pose === 'queued'} px={4} />
+      <ThemedText type="smallBold" numberOfLines={2} style={[styles.agentText, { color: PANEL.text }]}>
+        {n.title}
+      </ThemedText>
+      <ThemedText type="code" numberOfLines={2} style={[styles.agentText, { color: PANEL.soft }]}>
+        {who(n)}
+      </ThemedText>
+      <ThemedText type="code" numberOfLines={1} style={[styles.agentText, { color: PANEL.soft }]}>
+        {n.elapsedText}
+      </ThemedText>
+      <View style={[styles.badge, { borderColor: color, backgroundColor: `${color}33` }]}>
+        <ThemedText type="label" numberOfLines={1} style={{ color: PANEL.text }}>
+          {n.stateLabel}
+        </ThemedText>
+      </View>
+      {n.attention !== '' && (
+        <ThemedText type="code" numberOfLines={2} style={[styles.agentText, { color: Accent.warning }]}>
+          {n.attention}
+        </ThemedText>
+      )}
+    </Pressable>
+  );
+}
+
+const chunk = <T,>(list: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
+/** Le Master (chef) au centre, ses chantiers en personnages dessous, reliés par des pointillés, sur un fond sombre quadrillé. */
 export function OrchestrationMap({ groups, wide, onOpen }: { groups: OrchestrationGroup[]; wide: boolean; onOpen: (id: string) => void }) {
-  const theme = useTheme();
+  const reduced = useReducedMotion();
+  useEffect(ensureDashCss, []);
   if (groups.length === 0) {
     return (
       <ThemedText themeColor="textSecondary">
@@ -107,46 +208,42 @@ export function OrchestrationMap({ groups, wide, onOpen }: { groups: Orchestrati
       </ThemedText>
     );
   }
+  // 4 personnages par rangée en grand écran, 2 sur téléphone : des cellules en pourcentage, donc jamais de débordement.
+  const perRow = wide ? 4 : 2;
   return (
     <View style={styles.groups}>
-      {groups.map((g) => (
-        <View key={g.projectId} style={styles.group}>
-          <View style={[styles.master, { borderColor: projectColor(g.color), backgroundColor: theme.backgroundElement }]}>
-            <ThemedText type="label" themeColor="textSecondary">
-              Master
-            </ThemedText>
-            <ThemedText type="smallBold" numberOfLines={1}>
-              {g.name}
-            </ThemedText>
-          </View>
-          <View style={[styles.stem, { backgroundColor: theme.border }]} />
-          <View style={wide ? [styles.branchesWide, { borderTopColor: theme.border }] : [styles.branchesNarrow, { borderLeftColor: theme.border }]}>
-            {g.nodes.map((n) => (
-              <Pressable
-                key={n.id}
-                role="button"
-                aria-label={`${n.title} : ${n.stateLabel}, ${who(n)}`}
-                onPress={() => onOpen(n.id)}
-                style={({ pressed }) => [
-                  styles.node,
-                  wide ? styles.nodeWide : styles.nodeNarrow,
-                  { borderColor: toneLook(n.tone).color, backgroundColor: theme.backgroundElement },
-                  pressed && styles.pressed,
-                ]}>
-                <View style={styles.row}>
-                  <CardDot card={n} />
-                  <ThemedText type="smallBold" numberOfLines={1} style={styles.flex}>
-                    {n.title}
-                  </ThemedText>
+      {groups.map((g) => {
+        const accent = projectColor(g.color);
+        return (
+          <View key={g.projectId} style={[styles.group, { backgroundColor: PANEL.bg, borderColor: accent }]}>
+            <GridBackdrop />
+            <View style={styles.master}>
+              <View style={[styles.halo, { borderColor: accent, backgroundColor: `${accent}26` }]}>
+                <AgentSprite chef animate={g.nodes.some((n) => n.working)} px={5} />
+              </View>
+              <ThemedText type="label" style={{ color: accent }}>
+                Master
+              </ThemedText>
+              <ThemedText type="smallBold" numberOfLines={1} style={[styles.agentText, { color: PANEL.text }]}>
+                {g.name}
+              </ThemedText>
+            </View>
+            {chunk(g.nodes, perRow).map((row, r) => (
+              <View key={r}>
+                <DashLine vertical color={PANEL.soft} flow={false} style={styles.trunk} />
+                <View style={styles.agentRow}>
+                  {row.map((n, i) => (
+                    <View key={n.id} style={{ width: `${100 / perRow}%` }}>
+                      <Link color={toneLook(n.tone).color} flow={n.working && !reduced && Platform.OS === 'web'} first={i === 0} last={i === row.length - 1} />
+                      <AgentNode n={n} onOpen={onOpen} />
+                    </View>
+                  ))}
                 </View>
-                <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
-                  {n.stateLabel} · {who(n)}
-                </ThemedText>
-              </Pressable>
+              </View>
             ))}
           </View>
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -377,14 +474,18 @@ const styles = StyleSheet.create({
   gauges: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.three },
   gauge: { minWidth: 140, flexGrow: 1, flexBasis: 140, gap: Spacing.one },
   groups: { gap: Spacing.four },
-  group: { alignItems: 'stretch' },
-  master: { alignSelf: 'center', minWidth: 180, maxWidth: '100%', borderWidth: 2, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.half, alignItems: 'center' },
-  stem: { width: 2, height: Spacing.three, alignSelf: 'center' },
-  branchesWide: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: Spacing.three, borderTopWidth: 2, paddingTop: Spacing.three },
-  branchesNarrow: { borderLeftWidth: 2, marginLeft: Spacing.three, paddingLeft: Spacing.three, gap: Spacing.two },
-  node: { borderWidth: 1.5, borderRadius: Radius.large, padding: Spacing.two + Spacing.one, gap: Spacing.one, minHeight: 44 },
-  nodeWide: { width: 220 },
-  nodeNarrow: { alignSelf: 'stretch' },
+  group: { alignItems: 'stretch', borderWidth: 1.5, borderRadius: Radius.large, overflow: 'hidden', padding: Spacing.three, paddingBottom: Spacing.two },
+  master: { alignSelf: 'center', maxWidth: '100%', gap: Spacing.half, alignItems: 'center' },
+  halo: { borderWidth: 2, borderRadius: Radius.large, padding: Spacing.two },
+  rowWrap: { alignItems: 'stretch' },
+  trunk: { width: 2, height: Spacing.three, alignSelf: 'center' },
+  agentRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' },
+  linkBox: { height: LINK, width: '100%' },
+  linkBar: { position: 'absolute', top: 0, height: 2 },
+  linkDrop: { position: 'absolute', top: 0, left: '50%', marginLeft: -1, width: 2, height: LINK },
+  agent: { alignItems: 'center', gap: Spacing.one, paddingHorizontal: Spacing.one, paddingBottom: Spacing.two, alignSelf: 'stretch' },
+  agentText: { textAlign: 'center', maxWidth: '100%' },
+  badge: { borderWidth: 1, borderRadius: Radius.small, paddingHorizontal: Spacing.two, paddingVertical: Spacing.half, maxWidth: '100%' },
   card: { borderWidth: 1, borderLeftWidth: 4, borderRadius: Radius.medium, padding: Spacing.two + Spacing.one, gap: Spacing.one },
   boardWide: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.two },
   boardNarrow: { gap: Spacing.three },

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   accountLabel,
+  agentPose,
   buildBoard,
   buildCards,
   buildTimeline,
@@ -280,4 +281,18 @@ test('un échec ancien reste visible sous beaucoup de chantiers fermés', () => 
   const closed = buildBoard(buildCards({ tasks, chats: [], messages: [] }, { now: T0 }), 2).find((c) => c.id === 'closed')!;
   assert.deepEqual(closed.cards.map((c) => c.id), ['c2', 'c1', 'f']);
   assert.equal(closed.hidden, 1);
+});
+
+test('agentPose : une pose par état, la correction passe avant la file et le travail', () => {
+  const pose = (state: Parameters<typeof agentPose>[0]['state'], column: Parameters<typeof agentPose>[0]['column']) =>
+    agentPose({ state, column });
+  assert.equal(pose('running', 'running'), 'working');
+  assert.equal(pose('queued', 'queued'), 'queued');
+  assert.equal(pose('reported', 'review'), 'review');
+  assert.equal(pose('running', 'correction'), 'fixing');
+  assert.equal(pose('queued', 'correction'), 'fixing');
+  assert.equal(pose('merging', 'merged'), 'merging');
+  assert.equal(pose('merged', 'merged'), 'merged');
+  assert.equal(pose('closed', 'closed'), 'merged');
+  assert.equal(pose('failed', 'closed'), 'failed');
 });
