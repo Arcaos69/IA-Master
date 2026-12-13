@@ -1,10 +1,10 @@
-import { buildBoard, buildCards, orchestrationGroups, shortProfileLabel, summarizeCapacity } from '@ia-master/core';
+import { batterySlots, buildCards, summarizeCapacity } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 
-import { Board, CapacityBanner, ChantierSheet, OrchestrationMap } from '@/components/agents-parts';
-import { HistoryLink } from '@/components/history-link';
+import { ChantierSheet } from '@/components/agents-parts';
+import { AgentsStage } from '@/components/agents-stage';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
@@ -37,10 +37,8 @@ export default function AgentsScreen() {
       cards,
       // La capacité est celle du serveur : elle compte tous les projets, quel que soit le filtre.
       capacity: summarizeCapacity(data.tasks),
-      board: buildBoard(cards),
-      groups: orchestrationGroups(cards, projects),
     };
-  }, [data, filter, now, projects]);
+  }, [data, filter, now]);
 
   // Recompté chaque minute, et dès qu'une carte quitte le tableau. En cas d'échec, le lien reste sans nombre.
   const [history, setHistory] = useState<{ filter: string | null; count: number } | null>(null);
@@ -59,8 +57,11 @@ export default function AgentsScreen() {
   const historyCount = history && history.filter === filter ? history.count : null;
 
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
-  const accountLabel = (id: string) =>
-    shortProfileLabel(targets.find((t) => t.profile.id === id)?.profile.label ?? (id === 'antigravity' ? 'Gemini' : id));
+  const slots = useMemo(
+    () => batterySlots(targets.map((t) => ({ id: t.profile.id, label: t.profile.label })), readings),
+    [targets, readings],
+  );
+  const emptyCapacity = useMemo(() => summarizeCapacity([]), []);
 
   const opened = view && openId ? view.cards.find((c) => c.id === openId) : undefined;
   const openedTask = opened ? data?.tasks.find((t) => t.id === opened.id) : undefined;
@@ -83,26 +84,22 @@ export default function AgentsScreen() {
       )}
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-      {loading && <ThemedText themeColor="textSecondary">Chargement…</ThemedText>}
-
-      {view && (
-        <>
-          <CapacityBanner capacity={view.capacity} readings={readings} accountLabel={accountLabel} now={quotaNow} />
-
-          <ThemedText type="heading">Le Master et ses chantiers</ThemedText>
-          <OrchestrationMap groups={view.groups} wide={wide} onOpen={setOpenId} />
-
-          <ThemedText type="heading">Où en est chaque chantier</ThemedText>
-          {view.cards.length === 0 ? (
-            <ThemedText themeColor="textSecondary">
-              {historyCount ? 'Aucun chantier récent.' : 'Aucun chantier lancé pour l’instant.'}
-            </ThemedText>
-          ) : (
-            <Board board={view.board} wide={wide} projectNames={projects.length > 1 ? projectNames : null} onOpen={setOpenId} />
-          )}
-          <HistoryLink count={historyCount} projectId={filter} />
-        </>
-      )}
+      <AgentsStage
+        cards={view?.cards ?? []}
+        capacity={view?.capacity ?? emptyCapacity}
+        readings={readings}
+        quotaNow={quotaNow}
+        now={now}
+        slots={slots}
+        projects={projects}
+        multi={filter === null && projects.length > 1}
+        filterKey={filter ?? 'tous'}
+        loading={loading && !view}
+        wide={wide}
+        historyCount={historyCount}
+        historyProjectId={filter}
+        onOpen={setOpenId}
+      />
 
       {data && view && opened && openedTask && (
         <ChantierSheet
