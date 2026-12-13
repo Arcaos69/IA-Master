@@ -15,14 +15,17 @@ on:
       - '.github/workflows/moteur-windows.yml'
   workflow_dispatch:
 
+# Droits minimaux par défaut ; l'écriture (créer la release) n'est donnée qu'au job qui publie.
 permissions:
-  contents: write
+  contents: read
 
 concurrency: moteur-windows-${{ github.ref }}
 
 jobs:
   windows:
     runs-on: windows-latest
+    permissions:
+      contents: write # gh release create (étape « Publier »)
     defaults:
       run:
         shell: bash

@@ -11,6 +11,10 @@ on:
       - '.github/workflows/moteur-serveur.yml'
   workflow_dispatch:
 
+# Droits minimaux : le dépôt du fichier se fait dans Supabase (secrets), pas dans GitHub.
+permissions:
+  contents: read
+
 concurrency: moteur-serveur
 
 jobs:

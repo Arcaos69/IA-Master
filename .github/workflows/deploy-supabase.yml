@@ -11,6 +11,10 @@ on:
       - 'packages/core/src/**'
   workflow_dispatch:
 
+# Droits minimaux : le déploiement passe par les secrets Supabase, il ne touche pas au dépôt GitHub.
+permissions:
+  contents: read
+
 concurrency: deploy-supabase
 
 jobs:
