@@ -23,6 +23,46 @@ body {
   background-size: 24px 24px;
 }
 
+/* Barres de défilement fines et discrètes (le thème suit prefers-color-scheme, comme les variables ci-dessus). */
+:root {
+  --scroll-thumb: rgba(0, 0, 0, 0.2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --scroll-thumb: rgba(255, 255, 255, 0.18);
+  }
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+  background: transparent;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #ff5a1f;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}
+
 ::selection {
   background: #ff5a1f;
   color: #16140f;

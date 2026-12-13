@@ -165,6 +165,11 @@ export function ChatView({
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   /** Antoine est en bas de la conversation : la réponse qui s'écrit reste visible. S'il remonte lire, on ne le dérange pas. */
   const atEnd = useRef(true);
+  /** Hauteur précédente du contenu : seul un contenu qui grandit fait suivre (replier un en-tête ne fait pas défiler). */
+  const lastHeight = useRef(0);
+  /** Antoine a remonté : bouton « ↓ » ; `fresh` : du nouveau est arrivé pendant qu'il lisait plus haut. */
+  const [away, setAway] = useState(false);
+  const [fresh, setFresh] = useState(false);
   const root = useRef<ComponentRef<typeof View>>(null);
   const insets = useSafeAreaInsets();
 
@@ -228,13 +233,34 @@ export function ChatView({
   /** Un seul envoi à la fois, même si deux appuis arrivent avant que l'écran se mette à jour. */
   const sendLock = useRef(false);
 
-  // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites) : on ira jusqu'en bas.
-  const wantEnd = useRef(true);
+  // Ouverture d'une conversation : on arrive en bas une fois (le suivi se fait ensuite seulement si Antoine reste en bas).
+  useEffect(() => {
+    atEnd.current = true;
+    lastHeight.current = 0;
+    const timer = setTimeout(() => {
+      setAway(false);
+      setFresh(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [chatId]);
+
+  // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites).
   const last = messages[messages.length - 1];
   const progress = `${messages.length}:${last?.status ?? ''}:${last?.content?.length ?? 0}:${last?.actions?.length ?? 0}`;
   useEffect(() => {
-    wantEnd.current = true;
+    // Antoine lit plus haut : sa position ne bouge pas, on lui signale seulement qu'il y a du nouveau.
+    if (!atEnd.current) {
+      const timer = setTimeout(() => setFresh(true), 0);
+      return () => clearTimeout(timer);
+    }
   }, [progress]);
+
+  function goToEnd(animated: boolean) {
+    atEnd.current = true;
+    setAway(false);
+    setFresh(false);
+    scroll.current?.scrollToEnd({ animated });
+  }
 
   // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit.
   useEffect(() => {
@@ -322,6 +348,10 @@ export function ChatView({
     if ((!content && attached.length === 0) || (!answer && pending.length > 0) || !chat || !target || !choice) return;
     if (sendLock.current) return;
     sendLock.current = true;
+    // Antoine envoie lui-même : on le ramène en bas pour voir son message et la réponse.
+    atEnd.current = true;
+    setAway(false);
+    setFresh(false);
     setSending(true);
     setError(null);
     try {
@@ -342,6 +372,7 @@ export function ChatView({
       }
       refreshQuestions();
       await reload();
+      if (stickToEnd) scroll.current?.scrollToEnd({ animated: false });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -393,20 +424,16 @@ export function ChatView({
           }}
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            atEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
+            const near = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
+            atEnd.current = near;
+            setAway(!near);
+            if (near) setFresh(false);
           }}
-          onContentSizeChange={() => {
-            if (!stickToEnd) return;
-            // Une réponse s'écrit : on suit le texte sans animation (pas d'à-coups), si Antoine est resté en bas.
-            if (active && atEnd.current) {
-              wantEnd.current = false;
-              scroll.current?.scrollToEnd({ animated: false });
-              return;
-            }
-            // Sinon, seulement quand la conversation a avancé : replier ou déplier un en-tête ne fait pas défiler.
-            if (!wantEnd.current) return;
-            wantEnd.current = false;
-            scroll.current?.scrollToEnd({ animated: true });
+          onContentSizeChange={(_w, h) => {
+            const grew = h > lastHeight.current;
+            lastHeight.current = h;
+            // Suivi du texte qui s'écrit (sans animation, pas d'à-coups) seulement si Antoine est en bas.
+            if (stickToEnd && grew && atEnd.current) scroll.current?.scrollToEnd({ animated: false });
           }}
           keyboardShouldPersistTaps="handled">
           {header ?? (
@@ -466,6 +493,21 @@ export function ChatView({
             ),
           )}
         </ScrollView>
+
+        {/* Hauteur nulle : le bouton flotte juste au-dessus de la zone de saisie sans la recouvrir. */}
+        {away && stickToEnd ? (
+          <View pointerEvents="box-none" style={styles.jumpHost}>
+            <Pressable
+              role="button"
+              aria-label={fresh ? 'Nouveau message, descendre en bas' : 'Descendre en bas'}
+              onPress={() => goToEnd(true)}
+              style={[styles.jump, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+              <ThemedText type="smallBold" style={{ color: Accent.primary }}>
+                {fresh ? '↓ Nouveau message' : '↓'}
+              </ThemedText>
+            </Pressable>
+          </View>
+        ) : null}
 
         {pinned && !readOnly ? (
           <QuestionPanel
@@ -710,6 +752,21 @@ const styles = StyleSheet.create({
     padding: Spacing.four,
     paddingTop: isWeb ? Spacing.six + Spacing.four : Spacing.four,
     gap: Spacing.three,
+  },
+  jumpHost: { height: 0, alignItems: 'center', zIndex: 2 },
+  jump: {
+    ...Tap,
+    position: 'absolute',
+    bottom: Spacing.two,
+    alignItems: 'center',
+    paddingHorizontal: Spacing.three,
+    borderRadius: Radius.large,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   },
   messagesCompact: { paddingTop: Spacing.three },
   composer: {
