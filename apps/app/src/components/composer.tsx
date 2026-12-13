@@ -56,7 +56,7 @@ type Props = {
   onChangeText: (text: string) => void;
   onSend: () => void;
   onStop: () => void;
-  /** Une réponse s'écrit : le bouton Envoyer devient Arrêter. */
+  /** Une réponse s'écrit : le bouton Arrêter s'ajoute, et Envoyer met le message en file d'attente. */
   active: boolean;
   sending: boolean;
   canSend: boolean;
@@ -138,6 +138,7 @@ export function Composer({ inputRef, ...p }: Props) {
     p.onSend();
   }
 
+  const queueing = p.active || p.sending;
   const noTarget = !p.enginesLoading && p.targets.length === 0;
 
   return (
@@ -233,7 +234,7 @@ export function Composer({ inputRef, ...p }: Props) {
                   <MicIcon color={theme.textSecondary} />
                 </Pressable>
               )}
-              {p.active ? (
+              {p.active && (
                 <Pressable
                   role="button"
                   aria-label="Arrêter la réponse"
@@ -243,22 +244,22 @@ export function Composer({ inputRef, ...p }: Props) {
                     <View style={styles.stopSquare} />
                   </View>
                 </Pressable>
-              ) : (
-                <Pressable
-                  role="button"
-                  aria-label="Envoyer le message"
-                  onPress={send}
-                  disabled={!p.canSend || p.sending}
-                  style={({ pressed }) => [styles.touch, (!p.canSend || p.sending) && styles.off, pressed && styles.pressed]}>
-                  <View style={styles.send}>
-                    {p.sending ? (
-                      <ActivityIndicator color={Accent.onPrimary} />
-                    ) : (
-                      <ThemedText style={styles.arrow}>↑</ThemedText>
-                    )}
-                  </View>
-                </Pressable>
               )}
+              {/* Pendant une réponse ou un envoi, le même bouton met le message en file d'attente. */}
+              <Pressable
+                role="button"
+                aria-label={queueing ? 'Mettre en file d’attente' : 'Envoyer le message'}
+                onPress={send}
+                disabled={!p.canSend || (p.sending && !queueing)}
+                style={({ pressed }) => [styles.touch, !p.canSend && styles.off, pressed && styles.pressed]}>
+                <View style={styles.send}>
+                  {p.sending && !p.canSend ? (
+                    <ActivityIndicator color={Accent.onPrimary} />
+                  ) : (
+                    <ThemedText style={styles.arrow}>↑</ThemedText>
+                  )}
+                </View>
+              </Pressable>
             </View>
           </View>
         )}
