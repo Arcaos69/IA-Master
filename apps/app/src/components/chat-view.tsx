@@ -8,7 +8,6 @@ import {
   splitCodeBlocks,
   shortModelLabel,
   shortProfileLabel,
-  formatSize,
   messageCopyText,
   MAX_ATTACHMENTS,
   bottomInset,
@@ -33,12 +32,9 @@ import {
   windowStartId,
 } from '@ia-master/core';
 import { Link, useRouter } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
-  Image,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -53,6 +49,8 @@ import { CodeBlock } from '@/components/code-block';
 import { ConversationBackdrop, textZoneProps } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
+import { MessageAttachments } from '@/components/message-attachments';
+import { MessageEntrance } from '@/components/message-entrance';
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, type QuestionAnswer, ReportCard } from '@/components/master-parts';
 import { QuestionPanel } from '@/components/question-parts';
@@ -61,12 +59,12 @@ import { ThemedView } from '@/components/themed-view';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, BottomTabInset, LinkTap, MaxContentWidth, Spacing, Radius, Tap } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
+import { makeLocal, useOptimisticMessages, type LocalEntry } from '@/hooks/use-optimistic-messages';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
 import { useTheme } from '@/hooks/use-theme';
 import { useAiChoice } from '@/lib/ai-choices';
 import {
-  attachmentUrl,
   deleteChat,
   getChat,
   listMessages,
@@ -173,6 +171,9 @@ export function ChatView({
   const messagesRef = useRef<ChatMessage[]>([]);
   const olderRef = useRef(0);
   const firstIdRef = useRef<string | null>(null);
+  /** Identifiants déjà affichés ou chargés à l'ouverture : seuls les autres (les nouveaux) s'animent à leur arrivée. */
+  const known = useRef<Set<string>>(new Set());
+  const loaded = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -222,6 +223,10 @@ export function ChatView({
   /** Relit les derniers messages (les plus anciens déjà affichés sont gardés). */
   const readLatest = useCallback(async () => {
     const page = await listMessages(chatId, MESSAGES_LOAD);
+    if (!loaded.current) {
+      loaded.current = true;
+      for (const m of page.messages) known.current.add(m.id);
+    }
     const oldest = page.messages[0];
     const kept = oldest ? messagesRef.current.filter((m) => compareMessages(m, oldest) < 0).length : 0;
     setMessages((list) => mergeMessages(list, page.messages, true));
@@ -244,6 +249,8 @@ export function ChatView({
       setFirstId(null);
       setOlderOnServer(0);
       anchor.current = null;
+      known.current = new Set();
+      loaded.current = false;
       reload();
     }, 0);
     const stop = watchChat(chatId, (m) => setMessages((list) => mergeMessage(list, m)));
@@ -268,6 +275,15 @@ export function ChatView({
     }
   }, [firstId, messages]);
   const hidden = hiddenCount(messages.length, visible.length, olderOnServer);
+  const optimistic = useOptimisticMessages(chatId, messages, visible);
+  const { items } = optimistic;
+  // Ce qui est déjà affiché ne s'anime plus jamais (seuls les nouveaux messages entrent en glissant).
+  useEffect(() => {
+    for (const it of items) {
+      known.current.add(it.key);
+      known.current.add(it.message.id);
+    }
+  }, [items]);
 
   /** Ajoute 30 messages plus anciens en haut ; lit d'abord le serveur s'il n'en reste pas assez en mémoire. */
   const showEarlier = useCallback(async () => {
@@ -284,7 +300,10 @@ export function ChatView({
       try {
         // +1 : le message le plus ancien déjà lu revient (même date incluse) et sert de recoupement.
         const page = await listMessages(chatId, need + 1, list[0].created_at);
-        for (const m of page.messages) all = mergeMessage(all, m);
+        for (const m of page.messages) {
+          all = mergeMessage(all, m);
+          known.current.add(m.id);
+        }
         setMessages((cur) => page.messages.reduce((acc, m) => mergeMessage(acc, m), cur));
         setOlderOnServer(page.older);
       } catch (e) {
@@ -429,7 +448,37 @@ export function ChatView({
   const dragging = useFileDrop(root, !readOnly && !!chat, onFiles);
 
   /** `answer` : réponse à une question d'un seul appui, sans toucher au brouillon ni aux fichiers joints. */
-  async function send(preset?: string, answer = false) {
+  /** Les envois partent en arrière-plan, l'un après l'autre (l'ordre des messages est gardé). */
+  const outbox = useRef<Promise<void>>(Promise.resolve());
+  const inFlight = useRef(0);
+  function deliver(entry: LocalEntry) {
+    inFlight.current += 1;
+    setSending(true);
+    optimistic.patch(entry.id, { state: 'sending', error: null });
+    outbox.current = outbox.current.then(async () => {
+      try {
+        await sendMessage({
+          chat: entry.route.chat,
+          content: entry.content,
+          engineId: entry.route.engineId,
+          profileId: entry.route.profileId,
+          model: entry.route.model,
+          isFirst: entry.isFirst,
+          attachments: entry.attachments,
+        });
+        optimistic.patch(entry.id, { state: 'sent' });
+        refreshQuestions();
+        await reload();
+      } catch (e) {
+        optimistic.patch(entry.id, { state: 'failed', error: errorMessage(e) });
+      } finally {
+        inFlight.current -= 1;
+        if (inFlight.current === 0) setSending(false);
+      }
+    });
+  }
+
+  function send(preset?: string, answer = false) {
     const content = (preset ?? text).trim();
     const attached = answer ? [] : files;
     if ((!content && attached.length === 0) || (!answer && pending.length > 0) || !chat || !target || !choice) return;
@@ -439,32 +488,43 @@ export function ChatView({
     atEnd.current = true;
     setAway(false);
     setFresh(false);
-    setSending(true);
     setError(null);
-    try {
-      await sendMessage({
-        chat,
-        content,
-        engineId: target.engineId,
-        profileId: target.profile.id,
-        model: choice.model,
-        isFirst: messages.length === 0,
-        attachments: attached,
-      });
-      if (preset === undefined) setText('');
-      if (!answer) {
-        Object.values(previews).forEach((u) => forgetPreview(u));
-        setPreviews({});
-        setFiles([]);
-      }
-      refreshQuestions();
-      await reload();
-      if (stickToEnd) scroll.current?.scrollToEnd({ animated: false });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
+    // Le message apparaît tout de suite ; la zone de texte et les pièces jointes sont vidées aussitôt.
+    // Les aperçus (blob:) restent vivants : le message local et le vrai message les réutilisent.
+    const lastMessage = messagesRef.current[messagesRef.current.length - 1];
+    const entry = makeLocal({
+      chatId: chat.id,
+      content,
+      attachments: attached,
+      after: lastMessage ? { id: lastMessage.id, created_at: lastMessage.created_at, role: lastMessage.role } : null,
+      previews,
+      isFirst: messagesRef.current.length === 0,
+      route: { chat, engineId: target.engineId, profileId: target.profile.id, model: choice.model },
+    });
+    optimistic.add(entry);
+    if (preset === undefined) setText('');
+    if (!answer) {
+      setPreviews({});
+      setFiles([]);
+    }
+    deliver(entry);
+    // Un second appui avant le prochain affichage ne doit pas renvoyer le même message.
+    setTimeout(() => {
       sendLock.current = false;
-      setSending(false);
+    }, 0);
+  }
+
+  function retry(entry: LocalEntry) {
+    atEnd.current = true;
+    deliver(entry);
+  }
+
+  function discard(entry: LocalEntry) {
+    optimistic.remove(entry.id);
+    // Le texte revient dans la zone de saisie (si elle est vide) pour être corrigé ou renvoyé.
+    if (!text.trim() && entry.content) {
+      setText(entry.content);
+      input.current?.focus();
     }
   }
 
@@ -590,25 +650,28 @@ export function ChatView({
               </ThemedText>
             </Pressable>
           ) : null}
-          {visible.map((m) =>
-            m.kind === 'report' ? (
-              <ReportCardMemo key={m.id} message={m} />
-            ) : m.kind === 'event' ? (
-              <AutoNoteMemo key={m.id} message={m} />
-            ) : (
-              <Bubble
-                key={m.id}
-                message={m}
-                label={profileLabel(m.profile_id, m.engine_id)}
-                engineOnline={engineOnlineById(m.engine_id)}
-                master={master}
-                userLabel={userLabel}
-                showActions={m.id === last?.id}
-                question={questionById.get(m.id)}
-                answer={readOnly || !questionById.has(m.id) ? undefined : answerProps}
-              />
-            ),
-          )}
+          {items.map(({ key, message: m, local }) => {
+            if (m.kind === 'report') return <ReportCardMemo key={key} message={m} />;
+            if (m.kind === 'event') return <AutoNoteMemo key={key} message={m} />;
+            return (
+              <MessageEntrance key={key} known={known} ids={[key, m.id]} mine={m.role === 'user'}>
+                <Bubble
+                  message={m}
+                  label={profileLabel(m.profile_id, m.engine_id)}
+                  engineOnline={engineOnlineById(m.engine_id)}
+                  master={master}
+                  userLabel={userLabel}
+                  showActions={m.id === last?.id}
+                  question={questionById.get(m.id)}
+                  answer={readOnly || !questionById.has(m.id) ? undefined : answerProps}
+                  previews={optimistic.previews}
+                  failed={local?.state === 'failed'}
+                  onRetry={local ? () => retry(local) : undefined}
+                  onDiscard={local ? () => discard(local) : undefined}
+                />
+              </MessageEntrance>
+            );
+          })}
         </ScrollView>
 
         {/* Hauteur nulle : le bouton flotte juste au-dessus de la zone de saisie sans la recouvrir. */}
@@ -652,7 +715,7 @@ export function ChatView({
               onSend={() => send()}
               onStop={stop}
               active={!!active}
-              sending={sending}
+              sending={false}
               canSend={(!!text.trim() || files.length > 0) && pending.length === 0 && !!target}
               disabled={!chat}
               files={files}
@@ -719,8 +782,18 @@ const Bubble = memo(function Bubble({
   showActions,
   question,
   answer,
+  previews,
+  failed,
+  onRetry,
+  onDiscard,
 }: {
   message: ChatMessage;
+  /** Aperçus locaux des photos qu'Antoine vient d'envoyer (affichées sans attendre le réseau). */
+  previews?: Record<string, string>;
+  /** Message local qui n'est pas parti : atténué, avec « Réessayer » et « Supprimer ». */
+  failed?: boolean;
+  onRetry?: () => void;
+  onDiscard?: () => void;
   label: string;
   engineOnline: boolean;
   master?: boolean;
@@ -754,9 +827,16 @@ const Bubble = memo(function Bubble({
       onHoverOut={() => setHover(false)}
       style={[styles.bubbleRow, mine && styles.mineRow]}>
       <View style={[styles.bubbleColumn, master && !mine && styles.bubbleWide, mine && styles.mineColumn]}>
+      {message.attachments?.length ? (
+        <View style={failed && styles.dim}>
+          <MessageAttachments attachments={message.attachments} mine={mine} previews={previews} />
+        </View>
+      ) : null}
+      {/* Antoine qui n'envoie que des fichiers : pas de bulle vide sous les pièces jointes. */}
+      {mine && !content && !userLabel ? null : (
       <ThemedView
         type={mine ? undefined : 'backgroundElement'}
-        style={[styles.bubble, mine && styles.mine]}
+        style={[styles.bubble, mine && styles.mine, failed && styles.dim]}
         {...textZoneProps()}>
         {!mine && (
           <ThemedText type="small" themeColor="textSecondary">
@@ -764,13 +844,6 @@ const Bubble = memo(function Bubble({
             {message.model ? ` · ${shortModelLabel(message.model.charAt(0).toUpperCase() + message.model.slice(1))}` : ''}
           </ThemedText>
         )}
-        {message.attachments?.length ? (
-          <View style={styles.row}>
-            {message.attachments.map((a) => (
-              <AttachmentView key={a.path} attachment={a} mine={mine} />
-            ))}
-          </View>
-        ) : null}
         {mine && userLabel ? (
           <ThemedText type="label" style={styles.mineText}>
             {userLabel}
@@ -799,7 +872,25 @@ const Bubble = memo(function Bubble({
         )}
         {status === 'error' && <ThemedText style={styles.error}>{message.error ?? 'La réponse a échoué.'}</ThemedText>}
       </ThemedView>
-      {copyText ? (
+      )}
+      {failed ? (
+        <View style={styles.failedRow}>
+          <ThemedText type="small" style={styles.error}>
+            Pas envoyé
+          </ThemedText>
+          <Pressable role="button" aria-label="Réessayer d’envoyer" onPress={onRetry} style={styles.failedButton}>
+            <ThemedText type="smallBold" style={{ color: Accent.primary }}>
+              Réessayer
+            </ThemedText>
+          </Pressable>
+          <Pressable role="button" aria-label="Supprimer ce message" onPress={onDiscard} style={styles.failedButton}>
+            <ThemedText type="smallBold" themeColor="textSecondary">
+              Supprimer
+            </ThemedText>
+          </Pressable>
+        </View>
+      ) : null}
+      {copyText && !failed ? (
         <View style={[styles.actions, mine && styles.actionsMine, !actionsVisible && styles.actionsHidden]}>
           <CopyButton text={copyText} label={mine ? 'Copier ton message' : 'Copier le message'} />
         </View>
@@ -822,43 +913,6 @@ function MessageContent({ text, writing }: { text: string; writing: boolean }) {
         ),
       )}
     </>
-  );
-}
-
-function openUrl(url: string) {
-  if (isWeb) Linking.openURL(url);
-  else WebBrowser.openBrowserAsync(url);
-}
-
-/** Pièce jointe dans la discussion : vignette pour une image, nom et taille sinon. Toucher l'ouvre. */
-function AttachmentView({ attachment, mine }: { attachment: Attachment; mine: boolean }) {
-  const isImage = attachmentKind(attachment.name, attachment.type) === 'image';
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!isImage) return;
-    let live = true;
-    attachmentUrl(attachment.path)
-      .then((u) => live && setUrl(u))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [attachment.path, isImage]);
-
-  const open = () =>
-    attachmentUrl(attachment.path)
-      .then(openUrl)
-      .catch(() => {});
-  return (
-    <Pressable onPress={open} aria-label={`Ouvrir ${attachment.name}`} accessibilityRole="link" style={styles.attachment}>
-      {isImage && url ? (
-        <Image source={{ uri: url }} style={styles.thumb} resizeMode="cover" accessibilityLabel={attachment.name} />
-      ) : (
-        <ThemedText type="small" style={mine ? styles.mineText : undefined}>
-          📄 {attachment.name} · {formatSize(attachment.size)}
-        </ThemedText>
-      )}
-    </Pressable>
   );
 }
 
@@ -902,7 +956,9 @@ const styles = StyleSheet.create({
     paddingBottom: isWeb ? Spacing.four : bottomInset(Platform.OS, BottomTabInset, Spacing.two),
     gap: Spacing.two,
   },
-  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
+  dim: { opacity: 0.55 },
+  failedRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', columnGap: Spacing.three },
+  failedButton: { ...Tap, paddingHorizontal: Spacing.one },
   dropOverlay: {
     position: 'absolute',
     top: 0,
@@ -926,17 +982,15 @@ const styles = StyleSheet.create({
   },
   bubbleRow: { flexDirection: 'row' },
   mineRow: { justifyContent: 'flex-end' },
-  bubbleColumn: { maxWidth: '88%' },
+  bubbleColumn: { maxWidth: '88%', gap: Spacing.one },
   mineColumn: { alignItems: 'flex-end' },
   // maxWidth : un long mot (adresse, chemin) dans ton message passe à la ligne au lieu de sortir de l'écran.
   bubble: { maxWidth: '100%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
-  attachment: { ...Tap, maxWidth: '100%' },
   bubbleWide: { maxWidth: '100%', flex: 1 },
   actions: { flexDirection: 'row', paddingTop: Spacing.one },
   actionsMine: { justifyContent: 'flex-end' },
   actionsHidden: { opacity: 0 },
   mine: { backgroundColor: Accent.primary },
   mineText: { color: Accent.onPrimary },
-  thumb: { width: 160, height: 160, borderRadius: Radius.medium },
   error: { color: Accent.danger },
 });

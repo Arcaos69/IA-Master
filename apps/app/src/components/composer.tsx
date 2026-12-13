@@ -2,8 +2,6 @@
 // « + », choix de l'IA, micro, Envoyer/Arrêter). Pendant la dictée, la rangée devient ✕, onde + chrono, ✓.
 import {
   ACCEPTED_FILE_TYPES,
-  attachmentKind,
-  formatSize,
   MAX_ATTACHMENTS,
   type Attachment,
   type ChatTarget,
@@ -13,7 +11,6 @@ import { Link } from 'expo-router';
 import { useEffect, type RefObject, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -25,10 +22,11 @@ import {
 } from 'react-native';
 
 import { AiPicker } from '@/components/ai-picker';
+import { ComposerAttachments } from '@/components/composer-attachments';
 import { DictationWave, MicIcon } from '@/components/dictation-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
-import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
+import { Accent, Fonts, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { PickedFile } from '@/lib/chat';
 import { useDictation } from '@/lib/dictation';
@@ -154,21 +152,7 @@ export function Composer({ inputRef, ...p }: Props) {
       )}
       <View style={[styles.frame, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         {(p.files.length > 0 || p.pending.length > 0) && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.cards}>
-            {p.files.map((f) => (
-              <FileCard
-                key={f.path}
-                name={f.name}
-                type={f.type}
-                size={f.size}
-                preview={p.previews[f.path]}
-                onRemove={() => p.onRemoveFile(f.path)}
-              />
-            ))}
-            {p.pending.map((f) => (
-              <FileCard key={f.id} name={f.name} type={f.type} size={f.size} preview={f.preview} uploading />
-            ))}
-          </ScrollView>
+          <ComposerAttachments files={p.files} pending={p.pending} previews={p.previews} onRemove={p.onRemoveFile} />
         )}
         <TextInput
           ref={inputRef}
@@ -283,58 +267,6 @@ export function Composer({ inputRef, ...p }: Props) {
   );
 }
 
-/** Petite carte d'une pièce jointe : miniature (image) ou icône, nom, taille, croix pour la retirer. */
-function FileCard({
-  name,
-  type,
-  size,
-  preview,
-  uploading,
-  onRemove,
-}: {
-  name: string;
-  type: string;
-  size: number;
-  preview?: string;
-  uploading?: boolean;
-  onRemove?: () => void;
-}) {
-  const theme = useTheme();
-  const isImage = attachmentKind(name, type) === 'image';
-  return (
-    <View style={[styles.card, { borderColor: theme.border, backgroundColor: theme.background }]}>
-      {isImage && preview ? (
-        <Image source={{ uri: preview }} style={styles.cardThumb} resizeMode="cover" accessibilityLabel={name} />
-      ) : (
-        <View style={[styles.cardThumb, styles.cardIcon, { backgroundColor: theme.backgroundSelected }]}>
-          <ThemedText>{isImage ? '🖼️' : '📄'}</ThemedText>
-        </View>
-      )}
-      <View style={styles.cardText}>
-        <ThemedText type="smallBold" numberOfLines={1}>
-          {name}
-        </ThemedText>
-        <ThemedText type="label" themeColor="textSecondary">
-          {uploading ? 'envoi…' : formatSize(size)}
-        </ThemedText>
-      </View>
-      {onRemove ? (
-        <Pressable
-          role="button"
-          aria-label={`Retirer ${name}`}
-          onPress={onRemove}
-          style={({ pressed }) => [styles.remove, pressed && styles.pressed]}>
-          <ThemedText type="small" themeColor="textSecondary">
-            ✕
-          </ThemedText>
-        </Pressable>
-      ) : (
-        <ActivityIndicator size="small" color={theme.textSecondary} />
-      )}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   wrap: { gap: Spacing.two },
   // La marge verticale laisse aux étiquettes leur zone touchable de 44 px (la liste rogne ce qui dépasse).
@@ -347,22 +279,6 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.two,
     gap: Spacing.two,
   },
-  cards: { gap: Spacing.two },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.two,
-    width: 220,
-    padding: Spacing.one + Spacing.half,
-    paddingRight: Spacing.two,
-    borderWidth: 1,
-    borderRadius: Radius.large,
-  },
-  cardThumb: { width: 40, height: 40, borderRadius: Radius.medium },
-  cardIcon: { alignItems: 'center', justifyContent: 'center' },
-  cardText: { flex: 1, minWidth: 0 },
-  // 44 px à toucher, 24 px dans la mise en page.
-  remove: { width: Touch, height: Touch, margin: -10, alignItems: 'center', justifyContent: 'center' },
   input: {
     fontSize: 16,
     fontFamily: Fonts.body,

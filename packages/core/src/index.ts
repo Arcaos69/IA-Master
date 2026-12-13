@@ -10,6 +10,7 @@ export * from './chat-window.ts';
 export * from './layout.ts';
 export * from './server-setup.ts';
 export * from './attachments.ts';
+export * from './message-media.ts';
 export * from './composer.ts';
 export * from './pilot.ts';
 export * from './kit.ts';
