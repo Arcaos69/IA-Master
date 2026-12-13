@@ -22,6 +22,7 @@ function setup(extra: Record<string, Row[]> = {}, behaviour: (endpoint: string) 
       { id: 's2', owner_id: OWNER, endpoint: 'https://push.example/laptop', p256dh: 'p2', auth_secret: 'a2' },
       { id: 's3', owner_id: OTHER, endpoint: 'https://push.example/other', p256dh: 'p3', auth_secret: 'a3' },
     ],
+    fcm_tokens: [],
     notification_prefs: [],
     notification_state: [],
     chats: [],
@@ -561,6 +562,101 @@ Deno.test('test avec un abonnement expiré : retiré, l’app est prévenue qu�
   const r = await t.call(t.user({ action: 'test', endpoint: 'https://push.example/phone' }));
   assertEquals(r.body, { sent: 0, failed: 0, removed: 1, total: 1 });
   assertEquals(t.tables.push_subscriptions.some((s) => s.id === 's1'), false);
+});
+
+// --- Téléphones Android (FCM) -------------------------------------------------------------------------------------------
+
+const phones = (): Row[] => [
+  { id: 'f1', owner_id: OWNER, token: 'jeton-pixel', device: 'Pixel' },
+  { id: 'f2', owner_id: OWNER, token: 'jeton-vieux', device: 'Vieux' },
+  { id: 'f3', owner_id: OTHER, token: 'jeton-autre', device: 'Autre' },
+];
+
+/** Un faux envoi FCM : note chaque appel, réponse choisie par jeton. */
+function withFcm(t: ReturnType<typeof setup>, behaviour: (token: string) => SendResult = () => 'sent') {
+  const fcmSent: Array<{ token: string; type: string; url: string }> = [];
+  t.deps.fcm = (token, message) => {
+    fcmSent.push({ token, type: message.type, url: message.url });
+    return Promise.resolve(behaviour(token));
+  };
+  return fcmSent;
+}
+
+Deno.test('Android : une réponse part sur les navigateurs ET sur les téléphones du compte', async () => {
+  const t = setup({ ...chatSeed(), fcm_tokens: phones() });
+  const fcmSent = withFcm(t);
+  const r = await t.call(t.internal({ type: 'reply', id: 'm1' }));
+  assertEquals(r.body, { sent: 4, failed: 0, removed: 0, total: 4 });
+  assertEquals(fcmSent.map((s) => s.token).sort(), ['jeton-pixel', 'jeton-vieux']);
+  assertEquals(fcmSent[0].type, 'reply');
+  assertEquals(fcmSent[0].url, '/chat/c1');
+});
+
+Deno.test('Android : les interrupteurs de notification s’appliquent aussi au téléphone', async () => {
+  const t = setup({
+    ...chatSeed(),
+    fcm_tokens: phones(),
+    notification_prefs: [{ owner_id: OWNER, type: 'reply', enabled: false }],
+  });
+  const fcmSent = withFcm(t);
+  assertEquals((await t.call(t.internal({ type: 'reply', id: 'm1' }))).body.skipped, 'reglage');
+  assertEquals(fcmSent.length, 0);
+  assertEquals(t.sent.length, 0);
+});
+
+Deno.test('Android : jetons déclarés disparus retirés, les autres échecs gardent le jeton', async () => {
+  const t = setup({ ...chatSeed(), fcm_tokens: phones() });
+  withFcm(t, (token) => (token === 'jeton-vieux' ? 'gone' : 'failed'));
+  const r = await t.call(t.internal({ type: 'reply', id: 'm1' }));
+  assertEquals(r.body, { sent: 2, failed: 1, removed: 1, total: 4 });
+  assertEquals(t.tables.fcm_tokens.map((f) => f.id).sort(), ['f1', 'f3']);
+  assertEquals(t.tables.push_subscriptions.length, 3, 'aucun abonnement web retiré');
+});
+
+Deno.test('Android : sans FCM_SERVICE_ACCOUNT, le mobile est ignoré sans erreur', async () => {
+  const t = setup({ ...chatSeed(), fcm_tokens: phones() });
+  assertEquals(t.deps.fcm, undefined);
+  const r = await t.call(t.internal({ type: 'reply', id: 'm1' }));
+  assertEquals(r, { status: 200, body: { sent: 2, failed: 0, removed: 0, total: 2 } });
+  assertEquals(t.tables.fcm_tokens.length, 3, 'jetons intacts');
+});
+
+Deno.test('Android : un compte qui n’a qu’un téléphone reçoit les alertes de la minute', async () => {
+  const t = setup({ push_subscriptions: [], fcm_tokens: phones() });
+  withFcm(t);
+  const r = await t.call(t.internal({ type: 'tick' }));
+  assertEquals(r.body.owners, 2, 'les deux comptes ayant un jeton sont vérifiés');
+  // Sans FCM configuré, personne n'est vérifié : rien à envoyer.
+  const sans = setup({ push_subscriptions: [], fcm_tokens: phones() });
+  assertEquals((await sans.call(sans.internal({ type: 'tick' }))).body.owners, 0);
+});
+
+Deno.test('Android : notification de test sur un téléphone précis, jamais celui d’un autre compte', async () => {
+  const t = setup({ fcm_tokens: phones() });
+  const fcmSent = withFcm(t);
+  const one = await t.call(t.user({ action: 'test', token: 'jeton-pixel' }));
+  assertEquals(one, { status: 200, body: { sent: 1, failed: 0, removed: 0, total: 1 } });
+  assertEquals(fcmSent, [{ token: 'jeton-pixel', type: 'test', url: '/reglages' }]);
+  assertEquals(t.sent.length, 0, 'aucun navigateur touché par un test de téléphone');
+
+  const stolen = await t.call(t.user({ action: 'test', token: 'jeton-autre' }));
+  assertEquals(stolen.status, 404);
+  assertEquals(fcmSent.length, 1);
+
+  // Un test de navigateur ne touche pas les téléphones.
+  await t.call(t.user({ action: 'test', endpoint: 'https://push.example/phone' }));
+  assertEquals(fcmSent.length, 1);
+
+  // Test sans désigner d'appareil : navigateurs et téléphones.
+  const all = await t.call(t.user({ action: 'test' }));
+  assertEquals(all.body.total, 4);
+});
+
+Deno.test('Android : test demandé alors que le serveur n’a pas FCM_SERVICE_ACCOUNT : message clair', async () => {
+  const t = setup({ fcm_tokens: phones() });
+  const r = await t.call(t.user({ action: 'test', token: 'jeton-pixel' }));
+  assertEquals(r.status, 503);
+  assert(String(r.body.error).includes('Android'));
 });
 
 // --- Questions du Master : pas de doublon, puis rappels ---------------------------------------------------------------

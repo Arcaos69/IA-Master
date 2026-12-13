@@ -1,13 +1,18 @@
 // POST /functions/v1/push
 //   - Appelé par la base (pg_net) avec l'en-tête x-push-secret :
 //       { type: 'reply', id } · { type: 'review', id } · { type: 'tick', owner_id? }
-//   - Appelé par l'app (jeton de l'utilisateur) : { action: 'key' } → { publicKey } ; { action: 'test', endpoint? }
-// Aucun secret à configurer : voir push.ts.
+//   - Appelé par l'app (jeton de l'utilisateur) : { action: 'key' } → { publicKey } ; { action: 'test', endpoint? | token? }
+// Secret facultatif : FCM_SERVICE_ACCOUNT (notifications Android, voir fcm.ts). Le reste : voir push.ts.
 import type { Database } from '@ia-master/core';
 import { withSupabase } from '@supabase/server';
 
+import { createFcmSender } from './fcm.ts';
 import { handlePush, type PushRequest } from './push.ts';
 import { webPush } from './webpush.ts';
+
+// Téléphones Android : compte de service Firebase (JSON complet) dans le secret FCM_SERVICE_ACCOUNT.
+// Absent : le mobile est ignoré sans erreur. Le jeton d'accès reste en mémoire tant que la fonction reste chaude.
+const fcm = createFcmSender(Deno.env.get('FCM_SERVICE_ACCOUNT'));
 
 export default {
   // Jeton d'utilisateur ou, sans jeton, secret de la base (vérifié dans handlePush) : la base n'a pas de jeton.
@@ -19,7 +24,7 @@ export default {
         ? { mode: 'user', userId: ctx.userClaims.id, body }
         : { mode: 'internal', secret: req.headers.get('x-push-secret'), body };
     const result = await handlePush(
-      { db: ctx.supabaseAdmin, projectUrl: Deno.env.get('SUPABASE_URL') ?? '', webPush },
+      { db: ctx.supabaseAdmin, projectUrl: Deno.env.get('SUPABASE_URL') ?? '', webPush, fcm },
       request,
     ).catch((e) => {
       console.error('push', e);

@@ -43,11 +43,16 @@ export type WebPush = {
   sender(keys: VapidKeys, contact: string): Sender;
 };
 
+/** Envoi d'une notification à un téléphone Android (jeton FCM) : fcm.ts en vrai, un faux dans les tests. */
+export type FcmSend = (token: string, message: PushMessage) => Promise<SendResult>;
+
 export type PushDeps = {
   db: Db;
   /** Adresse du projet Supabase (SUPABASE_URL). */
   projectUrl: string;
   webPush: WebPush;
+  /** Absent quand FCM_SERVICE_ACCOUNT n'est pas configuré : les appareils Android sont alors ignorés. */
+  fcm?: FcmSend;
   now?: () => number;
 };
 
@@ -136,39 +141,73 @@ async function readPrefs(db: Db, ownerId: string) {
   return resolvePrefs(data);
 }
 
-/** Envoie une notification à tous les appareils d'Antoine (ou à un seul) et retire ceux dont l'abonnement a expiré. */
+/** Un seul appareil visé (notification de test) : un navigateur par son adresse, un téléphone Android par son jeton. */
+type Only = { endpoint?: string; token?: string };
+
+/**
+ * Envoie une notification à tous les appareils d'Antoine (navigateurs et téléphones Android, ou un seul)
+ * et retire ceux dont l'abonnement ou le jeton a expiré.
+ */
 async function deliver(
   deps: PushDeps,
   config: Config,
   ownerId: string,
   message: PushMessage,
-  only?: string,
+  only?: Only,
 ): Promise<Delivery> {
   const { db } = deps;
   const none: Delivery = { sent: 0, failed: 0, removed: 0, total: 0 };
 
   if (message.type !== 'test' && !(await readPrefs(db, ownerId))[message.type]) return { ...none, skipped: 'reglage' };
 
-  let query = db.from('push_subscriptions').select('id, endpoint, p256dh, auth_secret').eq('owner_id', ownerId);
-  if (only) query = query.eq('endpoint', only);
-  const { data: targets, error } = await query;
-  fail(error);
-  if (targets.length === 0) return none;
+  const results: SendResult[] = [];
+  let removed = 0;
 
-  const send = deps.webPush.sender(config.keys, contactFor(deps.projectUrl));
-  const payload = JSON.stringify(message);
-  const results = await Promise.all(targets.map((t) => send(t, payload).catch((): SendResult => 'failed')));
-
-  const goneIds = targets.filter((_, i) => results[i] === 'gone').map((t) => t.id);
-  if (goneIds.length > 0) {
-    const { error: deleteError } = await db.from('push_subscriptions').delete().in('id', goneIds);
-    fail(deleteError);
+  // Navigateurs (web push). Un test visant un téléphone Android n'en touche aucun.
+  if (!only?.token) {
+    let query = db.from('push_subscriptions').select('id, endpoint, p256dh, auth_secret').eq('owner_id', ownerId);
+    if (only?.endpoint) query = query.eq('endpoint', only.endpoint);
+    const { data: targets, error } = await query;
+    fail(error);
+    if (targets.length > 0) {
+      const send = deps.webPush.sender(config.keys, contactFor(deps.projectUrl));
+      const payload = JSON.stringify(message);
+      const sent = await Promise.all(targets.map((t) => send(t, payload).catch((): SendResult => 'failed')));
+      const goneIds = targets.filter((_, i) => sent[i] === 'gone').map((t) => t.id);
+      if (goneIds.length > 0) {
+        const { error: deleteError } = await db.from('push_subscriptions').delete().in('id', goneIds);
+        fail(deleteError);
+      }
+      results.push(...sent);
+      removed += goneIds.length;
+    }
   }
+
+  // Téléphones Android (FCM) : ignorés sans erreur tant que FCM_SERVICE_ACCOUNT n'est pas configuré.
+  const fcm = deps.fcm;
+  if (fcm && !only?.endpoint) {
+    let query = db.from('fcm_tokens').select('id, token').eq('owner_id', ownerId);
+    if (only?.token) query = query.eq('token', only.token);
+    const { data: devices, error } = await query;
+    fail(error);
+    if (devices.length > 0) {
+      const sent = await Promise.all(devices.map((d) => fcm(d.token, message).catch((): SendResult => 'failed')));
+      const goneIds = devices.filter((_, i) => sent[i] === 'gone').map((d) => d.id);
+      if (goneIds.length > 0) {
+        const { error: deleteError } = await db.from('fcm_tokens').delete().in('id', goneIds);
+        fail(deleteError);
+      }
+      results.push(...sent);
+      removed += goneIds.length;
+    }
+  }
+
+  if (results.length === 0) return none;
   return {
     sent: results.filter((r) => r === 'sent').length,
     failed: results.filter((r) => r === 'failed').length,
-    removed: goneIds.length,
-    total: targets.length,
+    removed,
+    total: results.length,
   };
 }
 
@@ -374,7 +413,13 @@ async function onTick(deps: PushDeps, config: Config, ownerId: string | null): P
   } else {
     const { data, error } = await deps.db.from('push_subscriptions').select('owner_id');
     fail(error);
-    owners = [...new Set(data.map((s) => s.owner_id))];
+    const ids = data.map((s) => s.owner_id);
+    if (deps.fcm) {
+      const { data: devices, error: devicesError } = await deps.db.from('fcm_tokens').select('owner_id');
+      fail(devicesError);
+      ids.push(...devices.map((d) => d.owner_id));
+    }
+    owners = [...new Set(ids)];
   }
   let changes = 0;
   let sent = 0;
@@ -397,7 +442,12 @@ async function handleUser(deps: PushDeps, userId: string, body: unknown): Promis
   if (action === 'key') return { status: 200, body: { publicKey: config.publicKey } };
   if (action === 'test') {
     const endpoint = text((body as { endpoint?: unknown }).endpoint, 2000) ?? undefined;
-    const result = await deliver(deps, config, userId, testMessage(), endpoint);
+    const token = text((body as { token?: unknown }).token, 4096) ?? undefined;
+    if (token && !deps.fcm) {
+      const error = 'Les notifications Android ne sont pas encore prêtes côté serveur.';
+      return { status: 503, body: { error, sent: 0, failed: 0, removed: 0, total: 0 } };
+    }
+    const result = await deliver(deps, config, userId, testMessage(), { endpoint, token });
     if (result.total === 0) {
       const error = 'Cet appareil n’est pas abonné. Active d’abord les notifications.';
       return { status: 404, body: { error, ...result } };
