@@ -342,8 +342,8 @@ export function isActiveCard(card: Pick<AgentCard, 'state'>): boolean {
   return card.state !== 'draft' && !isFinished(card.state);
 }
 
-/** Pose du personnage d'un chantier sur le schéma : travaille, attend, à relire, en correction, fusion, fini, échec. */
-export type AgentPoseId = 'working' | 'queued' | 'review' | 'fixing' | 'merging' | 'merged' | 'failed';
+/** Pose du personnage d'un chantier sur le schéma : travaille, attend, à relire, en correction, fusion, fini, échec. « idle » : le Master au repos (aucun chantier) ; agentPose() ne le renvoie jamais. */
+export type AgentPoseId = 'working' | 'queued' | 'review' | 'fixing' | 'merging' | 'merged' | 'failed' | 'idle';
 
 /** Pose du personnage selon l'état de la carte (cohérente avec les colonnes : la correction passe avant « en file » / « en cours »). */
 export function agentPose(card: Pick<AgentCard, 'state' | 'column'>): AgentPoseId {

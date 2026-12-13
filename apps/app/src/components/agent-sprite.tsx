@@ -61,7 +61,7 @@ type Pose = {
   /** Éléments qui bougent (étincelles, sablier) : ils clignotent quand l'animation tourne. */
   anim?: string[];
   /** Mouvement du personnage entier. */
-  motion?: 'bounce';
+  motion?: 'bounce' | 'none';
 };
 
 const blank = (rows: Record<number, string>): string[] => Array.from({ length: SIZE }, (_, i) => rows[i] ?? '.'.repeat(SIZE));
@@ -103,6 +103,12 @@ const POSES: Record<AgentPoseId, Pose> = {
       6: '._........_.',
       7: '._........_.',
     }),
+  },
+  // Au repos : une tasse fumante dans la main et un petit « z » qui clignote. Le chef ne rebondit pas dans cette pose.
+  idle: {
+    over: blank({ 6: '.........www', 7: '.........wKw', 8: '.........www' }),
+    anim: blank({ 0: '.........ww.', 1: '..........w.', 2: '.........ww.' }),
+    motion: 'none',
   },
   // Une croix rouge.
   failed: {
@@ -157,7 +163,7 @@ export function AgentSprite({ pose, chef = false, animate = false, px = 4 }: { p
   const def = pose ? POSES[pose] : null;
   const rows = useMemo(() => compose(chef ? compose(BASE, CROWN) : BASE, def?.over ?? []), [chef, def]);
   const run = animate && !reduced;
-  const bounces = chef || def?.motion === 'bounce';
+  const bounces = def?.motion === 'none' ? false : chef || def?.motion === 'bounce';
   const hasAnim = !!def?.anim;
 
   const lift = useSharedValue(0);
