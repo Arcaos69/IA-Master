@@ -432,7 +432,7 @@ export type StageArrival = { id: string; station: AgentColumnId; at: number };
 /** Un paquet sur un lien : vermillon Master → chantier (lancement, correction), crème chantier → Master (rapport reçu). */
 export type StagePacket = {
   id: string;
-  reason: 'launch' | 'fix' | 'report';
+  reason: 'launch' | 'fix' | 'report' | 'merge';
   color: 'vermillon' | 'creme';
   direction: 'to-chantier' | 'to-master';
 };
@@ -459,6 +459,7 @@ export function diffStations(prev: Pick<Stage, 'characters'>, next: Pick<Stage, 
     diff.moves.push({ id: c.id, from: old.station, to: c.station });
     if (c.station === 'correction') diff.packets.push({ id: c.id, reason: 'fix', color: 'vermillon', direction: 'to-chantier' });
     else if (c.station === 'review') diff.packets.push({ id: c.id, reason: 'report', color: 'creme', direction: 'to-master' });
+    else if (c.station === 'merging') diff.packets.push({ id: c.id, reason: 'merge', color: 'vermillon', direction: 'to-chantier' });
   }
   for (const c of prev.characters) if (!after.has(c.id)) diff.departures.push(c.id);
   return diff;

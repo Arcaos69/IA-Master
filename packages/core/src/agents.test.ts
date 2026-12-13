@@ -390,6 +390,13 @@ test('diffStations : déplacements, arrivées, départs et paquets', () => {
   assert.equal(by.a.direction, 'to-master');
 });
 
+test('diffStations : le passage en fusion est un ordre du Master (paquet vermillon)', () => {
+  const before = stageOf([fixtureTask({ id: 'a', run_state: 'reported' })]);
+  const after = stageOf([fixtureTask({ id: 'a', run_state: 'merging' })]);
+  const d = diffStations(before, after, 1);
+  assert.deepEqual(d.packets, [{ id: 'a', reason: 'merge', color: 'vermillon', direction: 'to-chantier' }]);
+});
+
 test('diffStations : rien ne change, rien dans les listes', () => {
   const s = stageOf([fixtureTask({ id: 'a', run_state: 'running' }), fixtureTask({ id: 'b', run_state: 'queued' })]);
   assert.deepEqual(diffStations(s, s), { moves: [], arrivals: [], departures: [], packets: [] });
