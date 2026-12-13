@@ -18,6 +18,7 @@ import { Link } from 'expo-router';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { CodeBlock } from '@/components/code-block';
+import { textZoneProps } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
 import { QuestionChoices } from '@/components/question-parts';
@@ -218,7 +219,7 @@ export function ReportCard({ message }: { message: Pick<ChatMessage, 'content' |
   const theme = useTheme();
   const info = parseAutoMessage(message.content ?? '');
   return (
-    <View role="group" aria-label="Rapport d’un chantier" style={[styles.card, styles.wide, { borderColor: theme.border, borderLeftColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
+    <View role="group" aria-label="Rapport d’un chantier" {...textZoneProps()} style={[styles.card, styles.wide, { borderColor: theme.border, borderLeftColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
       <View style={styles.cardHead}>
         <ThemedText type="label" style={{ color: theme.accentText }}>
           Rapport reçu
@@ -274,7 +275,7 @@ export function AutoNote({ message }: { message: Pick<ChatMessage, 'content' | '
   const theme = useTheme();
   const info = parseAutoMessage(message.content ?? '');
   return (
-    <View role="group" aria-label="Information automatique" style={[styles.note, { borderColor: theme.border }]}>
+    <View role="group" aria-label="Information automatique" {...textZoneProps()} style={[styles.note, { borderColor: theme.border }]}>
       <ThemedText type="label" themeColor="textSecondary">
         Information automatique
       </ThemedText>

@@ -12,6 +12,8 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { shouldBlockMultiClick } from '@ia-master/core';
+
 import { Accent } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
@@ -32,14 +34,9 @@ const RIPPLES = 4;
 const RIPPLE_SIZE = 260;
 const GLOW_SIZE = 320;
 
-/** Attribut posé sur chaque bulle de message (web) : le texte y reste sélectionnable. */
-export const BUBBLE_ATTR = 'data-bubble';
-const KEEP_SELECTOR = `[${BUBBLE_ATTR}],input,textarea,select,a,button,[contenteditable="true"],[role="button"],[role="link"]`;
-
-/** Faut-il retenir ce clic (detail = nombre de clics rapprochés) ? Oui seulement à partir du 2e, hors zone utile. */
-export function shouldBlockMultiClick(detail: number, target: Element | null): boolean {
-  if (detail < 2 || !target) return false;
-  return !target.closest(KEEP_SELECTOR);
+/** Props à étaler sur une zone de texte lisible (bulle, rapport, note) : pose data-bubble sur le web, rien ailleurs. */
+export function textZoneProps(): object {
+  return isWeb ? { dataSet: { bubble: '' } } : {};
 }
 
 function rgba(hex: string, alpha: number): string {
