@@ -18,7 +18,9 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 /**
  * Fond vivant d'une conversation : de grands halos doux qui dérivent lentement, une lueur qui suit la souris (web et PC)
  * et une onde qui part du point touché. Tout est posé DERRIÈRE le contenu, ne capte aucun événement (pointerEvents « none »,
- * écoute sans preventDefault ni stopPropagation) et n'utilise que transform et opacity, sur le fil de l'interface.
+ * écoute des pointeurs sans preventDefault ni stopPropagation) et n'utilise que transform et opacity, sur le fil de l'interface.
+ * Seule exception (web) : un double ou triple clic sur le vide (hors bulle de message, champ, lien, bouton) est retenu par
+ * preventDefault sur mousedown, pour que le navigateur ne sélectionne pas de texte à côté de l'onde (voir shouldBlockMultiClick).
  * « Réduire les animations », onglet ou app cachés : les halos s'arrêtent, ni lueur ni onde.
  */
 
@@ -29,6 +31,16 @@ const WARM = '#D99A2B';
 const RIPPLES = 4;
 const RIPPLE_SIZE = 260;
 const GLOW_SIZE = 320;
+
+/** Attribut posé sur chaque bulle de message (web) : le texte y reste sélectionnable. */
+export const BUBBLE_ATTR = 'data-bubble';
+const KEEP_SELECTOR = `[${BUBBLE_ATTR}],input,textarea,select,a,button,[contenteditable="true"],[role="button"],[role="link"]`;
+
+/** Faut-il retenir ce clic (detail = nombre de clics rapprochés) ? Oui seulement à partir du 2e, hors zone utile. */
+export function shouldBlockMultiClick(detail: number, target: Element | null): boolean {
+  if (detail < 2 || !target) return false;
+  return !target.closest(KEEP_SELECTOR);
+}
 
 function rgba(hex: string, alpha: number): string {
   const n = Number.parseInt(hex.slice(1), 16);
@@ -147,11 +159,18 @@ export function ConversationBackdrop({
       const { x, y } = local(e);
       fire(x, y);
     };
+    // Double ou triple clic sur le vide : le navigateur ne sélectionne plus le mot ou le paragraphe voisin.
+    // Le premier clic n'est jamais bloqué (la sélection d'une bulle, le focus et les boutons restent intacts).
+    const mousedown = (e: MouseEvent) => {
+      if (shouldBlockMultiClick(e.detail, e.target instanceof Element ? e.target : null)) e.preventDefault();
+    };
     const opts = { passive: true } as const;
+    node.addEventListener('mousedown', mousedown, { passive: false });
     node.addEventListener('pointermove', move, opts);
     node.addEventListener('pointerleave', leave, opts);
     node.addEventListener('pointerdown', down, opts);
     return () => {
+      node.removeEventListener('mousedown', mousedown);
       node.removeEventListener('pointermove', move);
       node.removeEventListener('pointerleave', leave);
       node.removeEventListener('pointerdown', down);

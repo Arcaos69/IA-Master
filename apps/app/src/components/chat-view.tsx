@@ -756,7 +756,8 @@ const Bubble = memo(function Bubble({
       <View style={[styles.bubbleColumn, master && !mine && styles.bubbleWide, mine && styles.mineColumn]}>
       <ThemedView
         type={mine ? undefined : 'backgroundElement'}
-        style={[styles.bubble, mine && styles.mine]}>
+        style={[styles.bubble, mine && styles.mine]}
+        {...(isWeb ? ({ dataSet: { bubble: '' } } as object) : null)}>
         {!mine && (
           <ThemedText type="small" themeColor="textSecondary">
             {shortProfileLabel(label)}
