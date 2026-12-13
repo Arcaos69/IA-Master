@@ -93,10 +93,11 @@ const dateOf = (c: AgentCard) => {
 type Fact = [label: string, value: string];
 type Fiche = { id: string; wall: boolean; title: string; facts: Fact[]; badges: string[]; label: string };
 
-function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }): Fiche {
+function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }, project?: string): Fiche {
   const attempt = `n° ${Math.max(1, c.attempt)}`;
   const facts: Fact[] = wall
     ? [
+        ...(project ? ([['Projet', project]] as Fact[]) : []),
         ['Fusionné le', dateOf(c)],
         ['Durée', c.elapsedText],
         ['Tokens', tokensOf(c)],
@@ -534,7 +535,7 @@ export function AgentsStage(props: AgentsStageProps) {
   const showSheet = !wide;
   const pick = showSheet ? pin : hov;
   const pickedCard = pick ? (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id) : undefined;
-  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }) : null;
+  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name) : null;
   const onHover = (id: string | null, isWall: boolean) => setHov(id ? { id, wall: isWall } : null);
   const onPick = (id: string, isWall: boolean) => (showSheet ? setPin({ id, wall: isWall }) : onOpen(id));
 
@@ -832,18 +833,22 @@ function Pipe({ animate }: { animate: boolean }) {
   useEffect(() => {
     cancelAnimation(t);
     t.value = 0;
-    if (animate) t.value = withRepeat(withTiming(1, { duration: 2000, easing: Easing.steps(5) }), -1);
+    if (animate) t.value = withRepeat(withTiming(1, { duration: 2000, easing: Easing.steps(4) }), -1);
   }, [animate, t]);
-  const smoke = useAnimatedStyle(() => ({ opacity: animate ? 1 - t.value * 0.9 : 0.9, transform: [{ translateY: animate ? -t.value * 20 : 0 }] }));
+  const smoke = useAnimatedStyle(() => ({ opacity: animate ? 1 - t.value * 0.85 : 0.9, transform: [{ translateY: animate ? -t.value * 16 : 0 }] }));
   return (
     <View aria-hidden style={styles.pipe}>
       <Animated.View style={[styles.smoke, smoke]}>
-        <View style={{ position: 'absolute', left: 0, top: 4, width: 4, height: 4, backgroundColor: SOFT }} />
-        <View style={{ position: 'absolute', left: 4, top: 0, width: 4, height: 4, backgroundColor: INK }} />
+        <View style={{ position: 'absolute', left: 0, top: 8, width: 4, height: 4, backgroundColor: SOFT }} />
+        <View style={{ position: 'absolute', left: 4, top: 4, width: 4, height: 4, backgroundColor: INK }} />
+        <View style={{ position: 'absolute', left: 0, top: 0, width: 4, height: 4, backgroundColor: SOFT }} />
       </Animated.View>
-      <View style={{ position: 'absolute', left: 0, top: 12, width: 8, height: 4, backgroundColor: PIPE }} />
-      <View style={{ position: 'absolute', left: 8, top: 8, width: 4, height: 8, backgroundColor: PIPE }} />
-      <View style={{ position: 'absolute', left: 8, top: 8, width: 4, height: 2, backgroundColor: '#2A1C10' }} />
+      {/* tuyau */}
+      <View style={{ position: 'absolute', left: 0, top: 12, width: 16, height: 4, backgroundColor: PIPE }} />
+      {/* fourneau, bord sombre et braise */}
+      <View style={{ position: 'absolute', left: 16, top: 4, width: 12, height: 12, backgroundColor: PIPE }} />
+      <View style={{ position: 'absolute', left: 16, top: 4, width: 12, height: 4, backgroundColor: '#2A1C10' }} />
+      <View style={{ position: 'absolute', left: 20, top: 4, width: 4, height: 4, backgroundColor: Accent.primary }} />
     </View>
   );
 }
@@ -938,7 +943,13 @@ function FicheView({ fiche, sheet, onOpen, onClose }: { fiche: Fiche; sheet: boo
 // Le mur des fusions : une rangée par projet, défilement horizontal commun
 // ---------------------------------------------------------------------------
 
-const projectShort = (name: string) => (name.length > 11 ? `${name.slice(0, 10)}…` : name);
+/** Nom de rangée : entier s'il tient en 10 caractères, sinon le premier mot, sinon 9 caractères et « … ». */
+const projectShort = (name: string) => {
+  const full = name.trim();
+  if (full.length <= 10) return full;
+  const first = full.split(/\s+/)[0] ?? full;
+  return first.length >= 3 && first.length <= 10 ? first : `${full.slice(0, 9)}…`;
+};
 
 function Wall({
   rows,
@@ -1073,8 +1084,8 @@ const styles = StyleSheet.create({
   gauge: { height: 12, marginTop: 2, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: Spacing.one },
   gaugeWide: { width: 108, maxWidth: 108, flexShrink: 0, justifyContent: 'center' },
   crans: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
-  pipe: { position: 'absolute', left: 38, top: 36, width: 12, height: 16 },
-  smoke: { position: 'absolute', left: 2, top: -8, width: 8, height: 8 },
+  pipe: { position: 'absolute', left: 36, top: 26, width: 28, height: 20 },
+  smoke: { position: 'absolute', left: 20, top: -12, width: 8, height: 12 },
   batRow: { flexDirection: 'row', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
   fiche: { backgroundColor: '#1B1812', borderWidth: 2, borderColor: Accent.primary, padding: Spacing.three, gap: Spacing.one },
   ficheFloat: { position: 'absolute', right: Spacing.three, bottom: Spacing.three, width: 340, maxWidth: '90%' },
