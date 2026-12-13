@@ -14,9 +14,10 @@ import {
   type ChantierTone,
   type RunState,
 } from './chantiers.ts';
-import type { Chat, ChatMessage, Task } from './database.ts';
+import type { Chat, ChatMessage, QuotaReading, Task } from './database.ts';
 import { FREE_AI_CATALOG } from './free-ai.ts';
 import { WORKER_CONTINUE_PROMPT } from './master.ts';
+import { claudeFiveHourPct, formatDuration, viewQuota } from './quotas.ts';
 
 // ---------------------------------------------------------------------------
 // Entrées
@@ -342,8 +343,8 @@ export function isActiveCard(card: Pick<AgentCard, 'state'>): boolean {
   return card.state !== 'draft' && !isFinished(card.state);
 }
 
-/** Pose du personnage d'un chantier sur le schéma : travaille, attend, à relire, en correction, fusion, fini, échec. « idle » : le Master au repos (aucun chantier) ; agentPose() ne le renvoie jamais. */
-export type AgentPoseId = 'working' | 'queued' | 'review' | 'fixing' | 'merging' | 'merged' | 'failed' | 'idle';
+/** Pose du personnage d'un chantier sur le schéma : travaille, attend, à relire, en correction, fusion, fini, échec. « idle » : le Master au repos (aucun chantier) ; agentPose() ne le renvoie jamais. « walk » : le personnage marche vers sa nouvelle station (le composant le choisit pendant un déplacement) ; agentPose() ne le renvoie pas non plus. */
+export type AgentPoseId = 'working' | 'queued' | 'review' | 'fixing' | 'merging' | 'merged' | 'failed' | 'idle' | 'walk';
 
 /** Pose du personnage selon l'état de la carte (cohérente avec les colonnes : la correction passe avant « en file » / « en cours »). */
 export function agentPose(card: Pick<AgentCard, 'state' | 'column'>): AgentPoseId {
@@ -383,6 +384,184 @@ export function orchestrationGroups(
     groups.push({ projectId: p.id, name: p.name, color: p.color ?? null, nodes });
   }
   return groups;
+}
+
+// ---------------------------------------------------------------------------
+// Le Plateau : la scène (stations, mur des fusions, déplacements, bulle du Master, batteries)
+// ---------------------------------------------------------------------------
+
+/** Un chantier actif posé sur une des 6 stations de la ligne de production. */
+export type StageCharacter = {
+  id: string;
+  card: AgentCard;
+  station: AgentColumnId;
+  /** Rang dans la file (1 = le plus ancien) pour la station « En file », sinon null. */
+  rank: number | null;
+  pose: AgentPoseId;
+};
+
+/** Une brique du mur : fusion (vermillon) ou fermeture / annulation (gris barré). */
+export type StageBrick = { id: string; kind: 'fusion' | 'ferme'; card: AgentCard };
+
+export type Stage = {
+  characters: StageCharacter[];
+  /** Les plus récentes d'abord. */
+  bricks: { fusion: StageBrick[]; ferme: StageBrick[] };
+  /** Briques non montrées (au-delà de la limite par type). */
+  hidden: { fusion: number; ferme: number };
+  /** Compte du chantier qui travaille à cet instant, ou null. */
+  workingProfileId: string | null;
+};
+
+export const STAGE_WALL_LIMIT = 12;
+
+const stageDate = (c: AgentCard) => c.finishedAt ?? c.updatedAt;
+
+/** Pose chaque carte active sur sa station et range les chantiers terminés en briques. `capacity` : réservé à la mise en page. */
+export function buildStage(cards: readonly AgentCard[], _capacity?: Capacity | null): Stage {
+  const active = cards.filter(isActiveCard);
+  const queue = active
+    .filter((c) => c.column === 'queued')
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id));
+  const characters: StageCharacter[] = active
+    .map((card) => ({
+      id: card.id,
+      card,
+      station: card.column,
+      rank: card.column === 'queued' ? queue.findIndex((q) => q.id === card.id) + 1 : null,
+      pose: agentPose(card),
+    }))
+    .sort((a, b) => a.card.updatedAt.localeCompare(b.card.updatedAt) || a.id.localeCompare(b.id));
+
+  const bricksOf = (kind: 'fusion' | 'ferme') => {
+    const own = cards
+      .filter((c) => (kind === 'fusion' ? c.state === 'merged' : c.state === 'closed' || c.state === 'cancelled'))
+      .sort((a, b) => stageDate(b).localeCompare(stageDate(a)) || a.id.localeCompare(b.id));
+    return {
+      shown: own.slice(0, STAGE_WALL_LIMIT).map((card): StageBrick => ({ id: card.id, kind, card })),
+      hidden: Math.max(0, own.length - STAGE_WALL_LIMIT),
+    };
+  };
+  const fusion = bricksOf('fusion');
+  const ferme = bricksOf('ferme');
+  const working = active.find((c) => c.state === 'running' && c.profileId);
+  return {
+    characters,
+    bricks: { fusion: fusion.shown, ferme: ferme.shown },
+    hidden: { fusion: fusion.hidden, ferme: ferme.hidden },
+    workingProfileId: working?.profileId ?? null,
+  };
+}
+
+export type StageMove = { id: string; from: AgentColumnId; to: AgentColumnId };
+export type StageArrival = { id: string; station: AgentColumnId; at: number };
+/** Un paquet sur un lien : vermillon Master → chantier (lancement, correction), crème chantier → Master (rapport reçu). */
+export type StagePacket = {
+  id: string;
+  reason: 'launch' | 'fix' | 'report';
+  color: 'vermillon' | 'creme';
+  direction: 'to-chantier' | 'to-master';
+};
+export type StageDiff = {
+  moves: StageMove[];
+  arrivals: StageArrival[];
+  departures: string[];
+  packets: StagePacket[];
+};
+
+/** Ce qui change entre deux états de la scène. Liste vide partout si rien ne change. */
+export function diffStations(prev: Pick<Stage, 'characters'>, next: Pick<Stage, 'characters'>, now: number = Date.now()): StageDiff {
+  const before = new Map(prev.characters.map((c) => [c.id, c]));
+  const after = new Map(next.characters.map((c) => [c.id, c]));
+  const diff: StageDiff = { moves: [], arrivals: [], departures: [], packets: [] };
+  for (const c of next.characters) {
+    const old = before.get(c.id);
+    if (!old) {
+      diff.arrivals.push({ id: c.id, station: c.station, at: now });
+      if (c.station === 'queued') diff.packets.push({ id: c.id, reason: 'launch', color: 'vermillon', direction: 'to-chantier' });
+      continue;
+    }
+    if (old.station === c.station) continue;
+    diff.moves.push({ id: c.id, from: old.station, to: c.station });
+    if (c.station === 'correction') diff.packets.push({ id: c.id, reason: 'fix', color: 'vermillon', direction: 'to-chantier' });
+    else if (c.station === 'review') diff.packets.push({ id: c.id, reason: 'report', color: 'creme', direction: 'to-master' });
+  }
+  for (const c of prev.characters) if (!after.has(c.id)) diff.departures.push(c.id);
+  return diff;
+}
+
+/** Badge du tablier : le n° du compte Claude (« 1 », « 2 ») et l'initiale du modèle (O, S, H). null si inconnu. */
+export function badgeOf(
+  card: Pick<AgentCard, 'account' | 'model'>,
+): { digit: '1' | '2' | null; letter: 'O' | 'S' | 'H' | null } {
+  const digit = /^Claude ([12])$/.exec(card.account ?? '')?.[1] as '1' | '2' | undefined;
+  const letter = ({ Opus: 'O', Sonnet: 'S', Haiku: 'H' } as const)[card.model as 'Opus'] ?? null;
+  return { digit: digit ?? null, letter };
+}
+
+export type MasterLine = { text: string; idle: boolean };
+export const MASTER_LAUNCH_MS = 8000;
+
+/** La phrase de la bulle du Master, par priorité (fusion, relecture, lancement récent, attente, échec, repos). */
+export function masterLine(
+  cards: readonly AgentCard[],
+  recent: readonly { id: string; at: number }[],
+  now: number = Date.now(),
+): MasterLine {
+  const active = cards.filter(isActiveCard);
+  const say = (text: string): MasterLine => ({ text, idle: false });
+  const merging = active.find((c) => c.state === 'merging');
+  if (merging) return say(merging.prNumber ? `Fusion de la PR n° ${merging.prNumber}` : 'Fusion en cours');
+  const reported = active.find((c) => c.state === 'reported');
+  if (reported) return say(`Je relis ${reported.shortId}`);
+  const launched = active.find(
+    (c) => c.state === 'queued' && recent.some((r) => r.id === c.id && now - r.at >= 0 && now - r.at < MASTER_LAUNCH_MS),
+  );
+  if (launched) return say(`Je lance ${launched.shortId}`);
+  const running = active.find((c) => c.state === 'running');
+  if (running) return say(`J'attends le rapport de ${running.shortId}`);
+  const failed = active.filter((c) => c.state === 'failed');
+  if (failed.length > 0 && failed.length === active.length) return say(`${failed[0].shortId} a échoué`);
+  return { text: 'Rien en cours', idle: true };
+}
+
+export type BatteryTone = 'normal' | 'warning' | 'danger';
+export type BatteryView = {
+  /** Segments allumés sur 10 (fenêtre de 5 h), ou null sans mesure. */
+  segments: number | null;
+  fivePct: number | null;
+  weekPct: number | null;
+  tone: BatteryTone;
+  /** « remise à zéro dans 2 h 14 » ou « inconnu ». */
+  resetText: string;
+};
+
+export const BATTERY_SEGMENTS = 10;
+
+/** Batterie d'un compte Claude : jauge 5 h, trait de la semaine, ton et remise à zéro. Rien n'est inventé. */
+export function batteryView(readings: QuotaReading[], profileId: string, now: number = Date.now()): BatteryView {
+  const find = (window: string) =>
+    readings.find((x) => x.profile_id === profileId && x.tool === 'claude' && x.window === window) ?? null;
+  const five = find('five_hour');
+  const week = find('seven_day');
+  const fiveView = five ? viewQuota(five, now) : null;
+  const fivePct = claudeFiveHourPct(readings, profileId, now);
+  const weekPct = week ? viewQuota(week, now).usedPct : null;
+  if (fivePct === null) {
+    return { segments: null, fivePct: null, weekPct, tone: 'normal', resetText: 'inconnu' };
+  }
+  const tone: BatteryTone = fivePct >= 100 || fiveView?.state === 'full' ? 'danger' : fivePct > 80 ? 'warning' : 'normal';
+  const resetText =
+    fiveView?.resetsInMs !== null && fiveView?.resetsInMs !== undefined
+      ? `remise à zéro dans ${formatDuration(fiveView.resetsInMs)}`
+      : 'inconnu';
+  return {
+    segments: Math.min(BATTERY_SEGMENTS, Math.ceil(fivePct / (100 / BATTERY_SEGMENTS))),
+    fivePct,
+    weekPct,
+    tone,
+    resetText,
+  };
 }
 
 // ---------------------------------------------------------------------------

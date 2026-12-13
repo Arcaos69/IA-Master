@@ -110,6 +110,11 @@ const POSES: Record<AgentPoseId, Pose> = {
     anim: blank({ 0: '.........ww.', 1: '..........w.', 2: '.........ww.' }),
     motion: 'none',
   },
+  // En marche (utilisé par la nouvelle scène ; l'ancien schéma ne s'en sert pas).
+  walk: {
+    over: blank({}),
+    motion: 'bounce',
+  },
   // Une croix rouge.
   failed: {
     over: blank({ 0: '.........r.r', 1: '..........r.', 2: '.........r.r' }),

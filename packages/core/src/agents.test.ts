@@ -5,9 +5,14 @@ import {
   accountLabel,
   agentPose,
   buildBoard,
+  badgeOf,
+  batteryView,
   buildCards,
+  buildStage,
   buildTimeline,
   columnOf,
+  diffStations,
+  masterLine,
   formatSpan,
   formatTokens,
   isCorrection,
@@ -22,7 +27,8 @@ import {
   type AgentInput,
   type AgentMessage,
 } from './agents.ts';
-import { MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS } from './chantiers.ts';
+import { MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, shortId } from './chantiers.ts';
+import type { QuotaReading } from './database.ts';
 import { fixtureTask } from './fixtures.ts';
 import { WORKER_CONTINUE_PROMPT } from './master.ts';
 
@@ -295,4 +301,141 @@ test('agentPose : une pose par état, la correction passe avant la file et le tr
   assert.equal(pose('merged', 'merged'), 'merged');
   assert.equal(pose('closed', 'closed'), 'merged');
   assert.equal(pose('failed', 'closed'), 'failed');
+});
+
+// ---------------------------------------------------------------------------
+// Le Plateau
+// ---------------------------------------------------------------------------
+
+type FixtureTask = ReturnType<typeof fixtureTask>;
+const NOW = T0 + 100 * 60_000;
+const cardsOf = (tasks: FixtureTask[]) => buildCards({ tasks, chats: [], messages: [] }, { now: NOW });
+const stageOf = (tasks: FixtureTask[]) => buildStage(cardsOf(tasks));
+
+test('buildStage : stations, rang dans la file, chantiers qui restent des personnages', () => {
+  const stage = stageOf([
+    fixtureTask({ id: 'q-new', run_state: 'queued', updated_at: at(30) }),
+    fixtureTask({ id: 'q-old', run_state: 'queued', updated_at: at(10) }),
+    fixtureTask({ id: 'run', run_state: 'running', updated_at: at(20) }),
+    fixtureTask({ id: 'rep', run_state: 'reported', updated_at: at(25) }),
+    fixtureTask({ id: 'mrg', run_state: 'merging', updated_at: at(26), pr_number: 64 }),
+    fixtureTask({ id: 'bad', run_state: 'failed', updated_at: at(27) }),
+    fixtureTask({ id: 'dra', run_state: 'draft' }),
+  ]);
+  const by = Object.fromEntries(stage.characters.map((c) => [c.id, c]));
+  assert.equal(stage.characters.length, 6);
+  assert.equal(by['q-old'].rank, 1);
+  assert.equal(by['q-new'].rank, 2);
+  assert.equal(by.run.station, 'running');
+  assert.equal(by.run.rank, null);
+  assert.equal(by.rep.station, 'review');
+  assert.equal(by.mrg.station, 'merged');
+  assert.equal(by.mrg.pose, 'merging');
+  assert.equal(by.bad.station, 'closed');
+  assert.equal(by.bad.pose, 'failed');
+});
+
+test('buildStage : un chantier en correction s’installe à En correction', () => {
+  const stage = stageOf([fixtureTask({ id: ID1, run_state: 'running', attempt: 2, updated_at: at(40) })]);
+  // Sans messages connus, `attempt` seul décide : 2e passage = correction.
+  assert.equal(stage.characters[0].station, 'correction');
+  assert.equal(stage.characters[0].pose, 'fixing');
+});
+
+test('buildStage : le mur garde 12 briques par type, les plus récentes d’abord, avec le nombre caché', () => {
+  const tasks = [
+    ...Array.from({ length: 15 }, (_, i) => fixtureTask({ id: `m${i}`, run_state: 'merged', created_at: at(0), updated_at: at(50 + i) })),
+    fixtureTask({ id: 'c1', run_state: 'closed', created_at: at(0), updated_at: at(60) }),
+    fixtureTask({ id: 'c2', run_state: 'cancelled', created_at: at(0), updated_at: at(70) }),
+  ];
+  const stage = stageOf(tasks);
+  assert.equal(stage.characters.length, 0);
+  assert.equal(stage.bricks.fusion.length, 12);
+  assert.equal(stage.hidden.fusion, 3);
+  assert.equal(stage.bricks.fusion[0].id, 'm14');
+  assert.ok(stage.bricks.fusion.every((b) => b.kind === 'fusion'));
+  assert.deepEqual(stage.bricks.ferme.map((b) => b.id), ['c2', 'c1']);
+  assert.equal(stage.hidden.ferme, 0);
+});
+
+test('buildStage : le compte qui travaille', () => {
+  assert.equal(stageOf([fixtureTask({ id: 'a', run_state: 'queued' })]).workingProfileId, null);
+  const input: AgentInput = {
+    tasks: [fixtureTask({ id: ID1, run_state: 'running', attempt: 1, updated_at: at(40) })],
+    chats,
+    messages: [msg({ id: 'a1', chat_id: 'cw1', role: 'assistant', profile_id: 'claude-2', model: 'claude-opus-5-5', created_at: at(2) })],
+  };
+  assert.equal(buildStage(buildCards(input, { now: NOW })).workingProfileId, 'claude-2');
+});
+
+test('diffStations : déplacements, arrivées, départs et paquets', () => {
+  const before = stageOf([
+    fixtureTask({ id: 'a', run_state: 'running' }),
+    fixtureTask({ id: 'b', run_state: 'queued' }),
+    fixtureTask({ id: 'gone', run_state: 'queued' }),
+  ]);
+  const after = stageOf([
+    fixtureTask({ id: 'a', run_state: 'reported' }),
+    fixtureTask({ id: 'b', run_state: 'running', attempt: 2 }),
+    fixtureTask({ id: 'new', run_state: 'queued' }),
+  ]);
+  const d = diffStations(before, after, 5000);
+  assert.deepEqual(d.moves.map((m) => [m.id, m.from, m.to]).sort(), [['a', 'running', 'review'], ['b', 'queued', 'correction']]);
+  assert.deepEqual(d.arrivals, [{ id: 'new', station: 'queued', at: 5000 }]);
+  assert.deepEqual(d.departures, ['gone']);
+  const by = Object.fromEntries(d.packets.map((p) => [p.id, p]));
+  assert.equal(by.new.reason, 'launch');
+  assert.equal(by.new.color, 'vermillon');
+  assert.equal(by.new.direction, 'to-chantier');
+  assert.equal(by.b.reason, 'fix');
+  assert.equal(by.a.reason, 'report');
+  assert.equal(by.a.color, 'creme');
+  assert.equal(by.a.direction, 'to-master');
+});
+
+test('diffStations : rien ne change, rien dans les listes', () => {
+  const s = stageOf([fixtureTask({ id: 'a', run_state: 'running' }), fixtureTask({ id: 'b', run_state: 'queued' })]);
+  assert.deepEqual(diffStations(s, s), { moves: [], arrivals: [], departures: [], packets: [] });
+});
+
+test('masterLine : priorités et repos', () => {
+  const line = (tasks: FixtureTask[], recent: { id: string; at: number }[] = []) => masterLine(cardsOf(tasks), recent, NOW);
+  const mrg = fixtureTask({ id: ID1, run_state: 'merging', pr_number: 64 });
+  const rep = fixtureTask({ id: ID2, run_state: 'reported' });
+  const run = fixtureTask({ id: 'run-0001-aaaa', run_state: 'running' });
+  const que = fixtureTask({ id: 'que-0001-bbbb', run_state: 'queued' });
+  assert.equal(line([run, rep, mrg]).text, 'Fusion de la PR n° 64');
+  assert.equal(line([fixtureTask({ id: ID1, run_state: 'merging', pr_number: null })]).text, 'Fusion en cours');
+  assert.equal(line([run, rep]).text, `Je relis ${shortId(ID2)}`);
+  assert.equal(line([run, que], [{ id: que.id, at: NOW - 3000 }]).text, `Je lance ${shortId(que.id)}`);
+  assert.equal(line([run, que], [{ id: que.id, at: NOW - 9000 }]).text, `J'attends le rapport de ${shortId(run.id)}`);
+  assert.equal(line([fixtureTask({ id: ID1, run_state: 'failed' })]).text, `${shortId(ID1)} a échoué`);
+  assert.equal(line([fixtureTask({ id: ID1, run_state: 'failed' }), que]).text, 'Rien en cours');
+  const idle = line([]);
+  assert.equal(idle.text, 'Rien en cours');
+  assert.equal(idle.idle, true);
+});
+
+test('badgeOf : compte et modèle, jamais inventés', () => {
+  assert.deepEqual(badgeOf({ account: 'Claude 2', model: 'Opus' }), { digit: '2', letter: 'O' });
+  assert.deepEqual(badgeOf({ account: 'Claude 1', model: 'Sonnet' }), { digit: '1', letter: 'S' });
+  assert.deepEqual(badgeOf({ account: null, model: 'Haiku' }), { digit: null, letter: 'H' });
+  assert.deepEqual(badgeOf({ account: 'Gemini', model: null }), { digit: null, letter: null });
+});
+
+test('batteryView : segments, ton, remise à zéro, rien d’inventé', () => {
+  const r = (over: Partial<QuotaReading>): QuotaReading => ({
+    id: 'q', owner_id: 'u', engine_id: 'e', profile_id: 'claude-1', tool: 'claude', window: 'five_hour', label: '5 heures',
+    status: 'allowed', used_pct: null, resets_at: new Date(NOW + 134 * 60_000).toISOString(), source: 'officiel',
+    measured_at: new Date(NOW - 60_000).toISOString(), ...over,
+  });
+  const ok = batteryView([r({ used_pct: 62 }), r({ window: 'seven_day', used_pct: 18 })], 'claude-1', NOW);
+  assert.deepEqual(ok, { segments: 7, fivePct: 62, weekPct: 18, tone: 'normal', resetText: 'remise à zéro dans 2 h 14' });
+  assert.equal(batteryView([r({ used_pct: 80 })], 'claude-1', NOW).tone, 'normal');
+  assert.equal(batteryView([r({ used_pct: 85 })], 'claude-1', NOW).tone, 'warning');
+  const full = batteryView([r({ used_pct: 100, status: 'rejected' })], 'claude-1', NOW);
+  assert.equal(full.tone, 'danger');
+  assert.equal(full.segments, 10);
+  const none = batteryView([r({ used_pct: 50 })], 'claude-2', NOW);
+  assert.deepEqual(none, { segments: null, fivePct: null, weekPct: null, tone: 'normal', resetText: 'inconnu' });
 });
