@@ -4,10 +4,11 @@ import { test } from 'node:test';
 import {
   accountLabel,
   agentPose,
-  buildBoard,
   badgeOf,
+  batterySlots,
   batteryView,
   buildCards,
+  stationGroups,
   buildStage,
   buildTimeline,
   columnOf,
@@ -17,7 +18,6 @@ import {
   formatTokens,
   isCorrection,
   modelLabel,
-  orchestrationGroups,
   originalPrompt,
   parseVerdict,
   reportSummary,
@@ -161,36 +161,6 @@ test('cartes : un chantier terminé affiche sa durée', () => {
   assert.equal(card.column, 'merged');
 });
 
-test('tableau : six colonnes, terminées limitées, fusion en cours toujours visible', () => {
-  const tasks = [
-    ...Array.from({ length: 4 }, (_, i) => fixtureTask({ id: `m${i}`, run_state: 'merged', attempt: 1, updated_at: at(i) })),
-    fixtureTask({ id: 'mg', run_state: 'merging', attempt: 1, updated_at: at(-100) }),
-    fixtureTask({ id: 'r', run_state: 'reported', attempt: 1 }),
-  ];
-  const board = buildBoard(buildCards({ tasks, chats: [], messages: [] }, { now: T0 }), 2);
-  assert.deepEqual(board.map((c) => c.label), ['En file', 'En cours', 'À relire', 'En correction', 'Fusionné', 'Fermé / échec']);
-  const merged = board.find((c) => c.id === 'merged')!;
-  assert.deepEqual(merged.cards.map((c) => c.id), ['m3', 'm2', 'mg']);
-  assert.equal(merged.hidden, 2);
-  assert.equal(board.find((c) => c.id === 'review')!.cards.length, 1);
-});
-
-test('schéma : chantiers actifs par projet, ceux qui travaillent d’abord', () => {
-  const tasks = [
-    fixtureTask({ id: 'q', run_state: 'queued', updated_at: at(1) }),
-    fixtureTask({ id: 'r', run_state: 'running', attempt: 1, updated_at: at(2) }),
-    fixtureTask({ id: 'm', run_state: 'merged', attempt: 1 }),
-    fixtureTask({ id: 'o', run_state: 'running', attempt: 1, project_id: 'p9' }),
-  ];
-  const cards = buildCards({ tasks, chats: [], messages: [] }, { now: T0 });
-  const groups = orchestrationGroups(cards, [
-    { id: 'p1', name: 'Recettes', color: 'ocre' },
-    { id: 'p2', name: 'Vide' },
-  ]);
-  assert.equal(groups.length, 1);
-  assert.deepEqual(groups[0].nodes.map((n) => n.id), ['r', 'q']);
-});
-
 test('résumé de rapport : sans le diff', () => {
   const report = 'Rapport du chantier\n\nRésumé de Claude Code :\nJ’ai fait X.\nEt Y.\n\nFichiers modifiés (git diff --stat) :\n a.ts | 2 +-';
   assert.equal(reportSummary(report), 'J’ai fait X.\nEt Y.');
@@ -277,16 +247,6 @@ test('rangement sur le tableau : « Fusionné », puis « Fermé », puis plus r
   assert.equal(merged(25)?.stateLabel, 'Fusionné');
   assert.equal(merged(24 * 8), undefined);
   assert.deepEqual(cards(24 * 90).map((c) => [c.id, c.column]), [['f', 'closed']]);
-});
-
-test('un échec ancien reste visible sous beaucoup de chantiers fermés', () => {
-  const tasks = [
-    ...Array.from({ length: 3 }, (_, i) => fixtureTask({ id: `c${i}`, run_state: 'closed', finished_at: at(i) })),
-    fixtureTask({ id: 'f', run_state: 'failed', updated_at: at(-10_000) }),
-  ];
-  const closed = buildBoard(buildCards({ tasks, chats: [], messages: [] }, { now: T0 }), 2).find((c) => c.id === 'closed')!;
-  assert.deepEqual(closed.cards.map((c) => c.id), ['c2', 'c1', 'f']);
-  assert.equal(closed.hidden, 1);
 });
 
 test('agentPose : une pose par état, la correction passe avant la file et le travail', () => {
@@ -438,4 +398,33 @@ test('batteryView : segments, ton, remise à zéro, rien d’inventé', () => {
   assert.equal(full.segments, 10);
   const none = batteryView([r({ used_pct: 50 })], 'claude-2', NOW);
   assert.deepEqual(none, { segments: null, fivePct: null, weekPct: null, tone: 'normal', resetText: 'inconnu' });
+});
+
+test('batterySlots : Claude 1 et Claude 2, un compte inconnu reste sans mesure', () => {
+  const both = batterySlots(
+    [{ id: 'p2', label: 'Claude (compte 2) · b@x.fr' }, { id: 'p1', label: 'Claude (compte 1)' }, { id: 'g', label: 'Gemini' }],
+    [],
+  );
+  assert.deepEqual(both, [{ profileId: 'p1', label: 'Claude 1' }, { profileId: 'p2', label: 'Claude 2' }]);
+  const one = batterySlots([{ id: 'p1', label: 'Claude (compte 1)' }], []);
+  assert.deepEqual(one[1], { profileId: null, label: 'Claude 2' });
+  const none = batterySlots([], []);
+  assert.deepEqual(none.map((s) => s.profileId), [null, null]);
+  // Sans réglages, les mesures donnent les comptes dans l'ordre où elles arrivent.
+  const fromReadings = batterySlots([], [{ profile_id: 'zz', tool: 'claude' }, { profile_id: 'yy', tool: 'codex' as never }]);
+  assert.equal(fromReadings[0].profileId, 'zz');
+  assert.equal(fromReadings[1].profileId, null);
+});
+
+test('stationGroups : six stations, la file par rang', () => {
+  const stage = stageOf([
+    fixtureTask({ id: 'q-new', run_state: 'queued', updated_at: at(30) }),
+    fixtureTask({ id: 'q-old', run_state: 'queued', updated_at: at(10) }),
+    fixtureTask({ id: 'run', run_state: 'running', updated_at: at(20) }),
+  ]);
+  const groups = stationGroups(stage.characters);
+  assert.deepEqual(Object.keys(groups), ['queued', 'running', 'review', 'correction', 'merged', 'closed']);
+  assert.deepEqual(groups.queued.map((c) => c.id), ['q-old', 'q-new']);
+  assert.equal(groups.running.length, 1);
+  assert.equal(groups.closed.length, 0);
 });

@@ -14,6 +14,7 @@ import {
   type ChantierTone,
   type RunState,
 } from './chantiers.ts';
+import { shortProfileLabel } from './chat.ts';
 import type { Chat, ChatMessage, QuotaReading, Task } from './database.ts';
 import { FREE_AI_CATALOG } from './free-ai.ts';
 import { WORKER_CONTINUE_PROMPT } from './master.ts';
@@ -320,24 +321,6 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
   return cards.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) * -1 || a.id.localeCompare(b.id));
 }
 
-export type AgentBoardColumn = { id: AgentColumnId; label: string; cards: AgentCard[]; hidden: number };
-
-/**
- * Tableau en colonnes. Les files et le travail en cours : du plus ancien au plus récent (l'ordre de la file) ; les
- * colonnes terminées : les plus récents d'abord, `finishedPerColumn` au plus (le reste est compté dans `hidden`).
- */
-export function buildBoard(cards: readonly AgentCard[], finishedPerColumn = 12): AgentBoardColumn[] {
-  return AGENT_COLUMNS.map(({ id, label }) => {
-    const own = cards.filter((c) => c.column === id);
-    const done = id === 'merged' || id === 'closed';
-    const date = (c: AgentCard) => c.finishedAt ?? c.updatedAt;
-    const sorted = [...own].sort((a, b) => (done ? date(b).localeCompare(date(a)) : a.updatedAt.localeCompare(b.updatedAt)));
-    // Une fusion en cours, ou un échec qui attend une décision, se voit toujours parmi les chantiers terminés.
-    const shown = done ? sorted.filter((c, i) => i < finishedPerColumn || c.state === 'merging' || c.state === 'failed') : sorted;
-    return { id, label, cards: shown, hidden: sorted.length - shown.length };
-  });
-}
-
 /** Chantiers que le Master a en main (affichés sur le schéma) : lancés et pas terminés. */
 export function isActiveCard(card: Pick<AgentCard, 'state'>): boolean {
   return card.state !== 'draft' && !isFinished(card.state);
@@ -365,25 +348,6 @@ export function agentPose(card: Pick<AgentCard, 'state' | 'column'>): AgentPoseI
       // En file (ou brouillon) : il attend, sauf s'il est repris pour une correction du Master.
       return card.column === 'correction' ? 'fixing' : 'queued';
   }
-}
-
-export type OrchestrationGroup = { projectId: string; name: string; color: string | null; nodes: AgentCard[] };
-
-/** Un Master par projet, relié à ses chantiers actifs (les projets sans chantier actif ne sont pas dessinés). */
-export function orchestrationGroups(
-  cards: readonly AgentCard[],
-  projects: readonly { id: string; name: string; color?: string | null }[],
-): OrchestrationGroup[] {
-  const groups: OrchestrationGroup[] = [];
-  for (const p of projects) {
-    const nodes = cards.filter((c) => c.projectId === p.id && isActiveCard(c));
-    if (nodes.length === 0) continue;
-    // Ceux qui travaillent d'abord, puis la file, puis ce qui attend une relecture.
-    const order: Record<string, number> = { running: 0, merging: 1, queued: 2, reported: 3, failed: 4 };
-    nodes.sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || a.id.localeCompare(b.id));
-    groups.push({ projectId: p.id, name: p.name, color: p.color ?? null, nodes });
-  }
-  return groups;
 }
 
 // ---------------------------------------------------------------------------
@@ -562,6 +526,42 @@ export function batteryView(readings: QuotaReading[], profileId: string, now: nu
     tone,
     resetText,
   };
+}
+
+/** Les deux batteries Claude de la scène : `profileId` null = compte pas encore connu (batterie « inconnu »). */
+export type BatterySlot = { profileId: string | null; label: string };
+
+/**
+ * Les comptes Claude connus (réglages d'abord, puis mesures), dans l'ordre de leur numéro, sur deux emplacements.
+ * Un emplacement sans compte garde son libellé « Claude 1 » / « Claude 2 » : on n'invente aucune mesure.
+ */
+export function batterySlots(
+  targets: readonly { id: string; label: string }[],
+  readings: readonly Pick<QuotaReading, 'profile_id' | 'tool'>[],
+): [BatterySlot, BatterySlot] {
+  const known = new Map<string, string>();
+  for (const t of targets) {
+    const label = shortProfileLabel(t.label);
+    if (/^Claude \d+$/.test(label)) known.set(t.id, label);
+  }
+  for (const r of readings) {
+    if (r.tool === 'claude' && !known.has(r.profile_id)) known.set(r.profile_id, `Claude ${known.size + 1}`);
+  }
+  const sorted = [...known.entries()].sort((a, b) => a[1].localeCompare(b[1], 'fr', { numeric: true }));
+  const slot = (n: number): BatterySlot => {
+    const wanted = `Claude ${n}`;
+    const own = sorted.find(([, label]) => label === wanted);
+    return { profileId: own?.[0] ?? null, label: wanted };
+  };
+  return [slot(1), slot(2)];
+}
+
+/** Les personnages rangés par station (ordre : rang de file, sinon plus ancien d'abord). Toutes les stations sont présentes. */
+export function stationGroups(characters: readonly StageCharacter[]): Record<AgentColumnId, StageCharacter[]> {
+  const groups = Object.fromEntries(AGENT_COLUMNS.map((c) => [c.id, [] as StageCharacter[]])) as Record<AgentColumnId, StageCharacter[]>;
+  for (const c of characters) groups[c.station].push(c);
+  groups.queued.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+  return groups;
 }
 
 // ---------------------------------------------------------------------------
