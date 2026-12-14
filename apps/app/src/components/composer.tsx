@@ -2,6 +2,7 @@
 // « + », choix de l'IA, micro, Envoyer/Arrêter). Pendant la dictée, la rangée devient ✕, onde + chrono, ✓.
 import {
   ACCEPTED_FILE_TYPES,
+  ACCEPTED_MIME_TYPES,
   MAX_ATTACHMENTS,
   type Attachment,
   type ChatTarget,
@@ -105,7 +106,7 @@ export function Composer({ inputRef, ...p }: Props) {
     p.onError(null);
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: isWeb ? ACCEPTED_FILE_TYPES : ['image/*', 'application/pdf', 'text/*'],
+        type: isWeb ? ACCEPTED_FILE_TYPES : ACCEPTED_MIME_TYPES,
         multiple: true,
         copyToCacheDirectory: true,
       });
