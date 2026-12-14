@@ -5,8 +5,8 @@
 -- Règles (déclencheur, car la création passe par un simple insert du moteur) :
 --   - pas de dépendance sur soi-même ;
 --   - le chantier dont on dépend est du même projet.
--- Pas de cycle possible : la dépendance doit exister avant le chantier, et on ne la change qu'à l'insertion (ou en la
--- vidant), jamais vers un chantier plus récent.
+--   - pas de cycle : on suit la chaîne des dépendances depuis le chantier visé (50 maillons au plus) ; si elle repasse
+--     par le chantier modifié, c'est refusé. Cela ne dépend d'aucune date de création.
 -- Les droits et la sécurité par ligne de « tasks » couvrent déjà la nouvelle colonne (20261208080000_droits_api.sql).
 
 alter table public.tasks add column depends_on uuid references public.tasks (id) on delete set null;
@@ -20,7 +20,8 @@ set search_path = ''
 as $$
 declare
   dep_project uuid;
-  dep_created timestamptz;
+  cur uuid;
+  hops int := 0;
 begin
   if new.depends_on is null then
     return new;
@@ -28,17 +29,25 @@ begin
   if new.depends_on = new.id then
     raise exception 'Un chantier ne peut pas dépendre de lui-même.' using errcode = '23514';
   end if;
-  select project_id, created_at into dep_project, dep_created from public.tasks where id = new.depends_on;
+  select project_id into dep_project from public.tasks where id = new.depends_on;
   if dep_project is null then
     raise exception 'Le chantier dont celui-ci dépend n’existe pas.' using errcode = '23514';
   end if;
   if dep_project <> new.project_id then
     raise exception 'Un chantier ne peut dépendre que d’un chantier du même projet.' using errcode = '23514';
   end if;
-  -- Sur une mise à jour : seulement vers un chantier plus ancien (aucun cycle possible).
-  if tg_op = 'UPDATE' and new.depends_on is distinct from old.depends_on and dep_created > new.created_at then
-    raise exception 'Un chantier ne peut dépendre que d’un chantier créé avant lui.' using errcode = '23514';
-  end if;
+  -- Pas de cycle : on remonte la chaîne depuis la dépendance visée ; la retrouver sur le chantier modifié = cycle.
+  cur := new.depends_on;
+  while cur is not null loop
+    if cur = new.id then
+      raise exception 'Cette dépendance créerait un cycle entre chantiers.' using errcode = '23514';
+    end if;
+    hops := hops + 1;
+    if hops > 50 then
+      raise exception 'Chaîne de dépendances trop longue (50 au plus).' using errcode = '23514';
+    end if;
+    select depends_on into cur from public.tasks where id = cur;
+  end loop;
   return new;
 end;
 $$;

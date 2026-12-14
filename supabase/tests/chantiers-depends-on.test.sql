@@ -1,4 +1,4 @@
--- Dépendance entre chantiers : tasks.depends_on (nullable), pas sur soi-même, même projet, existe avant, vidée si le
+-- Dépendance entre chantiers : tasks.depends_on (nullable), pas sur soi-même, même projet, existe, aucun cycle (quel que soit l'ordre de création), vidée si le
 -- chantier dont on dépend est supprimé.
 \set ON_ERROR_STOP on
 begin;
@@ -12,7 +12,10 @@ insert into public.projects (id, name, repo_url) values
   ('00000000-0000-0000-0000-00000000a002', 'Jardin', 'https://github.com/antoine/jardin');
 insert into public.tasks (id, project_id, title) values
   ('00000000-0000-0000-0000-00000000b001', '00000000-0000-0000-0000-00000000a001', 'Premier'),
-  ('00000000-0000-0000-0000-00000000b003', '00000000-0000-0000-0000-00000000a002', 'Autre projet');
+  ('00000000-0000-0000-0000-00000000b003', '00000000-0000-0000-0000-00000000a002', 'Autre projet'),
+  ('00000000-0000-0000-0000-00000000c001', '00000000-0000-0000-0000-00000000a001', 'A'),
+  ('00000000-0000-0000-0000-00000000c002', '00000000-0000-0000-0000-00000000a001', 'B'),
+  ('00000000-0000-0000-0000-00000000c003', '00000000-0000-0000-0000-00000000a001', 'C');
 
 do $$
 begin
@@ -49,11 +52,23 @@ begin
     raise exception 'dépendance inexistante acceptée';
   exception when check_violation or foreign_key_violation then null; end;
 
-  -- Pas de cycle : le premier ne peut pas dépendre du second (créé après lui).
+  -- Pas de cycle : le premier ne peut pas dépendre du second, qui dépend déjà de lui.
   begin
     update public.tasks set depends_on = '00000000-0000-0000-0000-00000000b002' where id = '00000000-0000-0000-0000-00000000b001';
     raise exception 'cycle accepté';
   exception when check_violation then null; end;
+
+  -- Pas de cycle à 3 : A -> B -> C, puis C -> A refusé. Les trois sont créés dans la même transaction (created_at
+  -- identiques) : la règle ne s'appuie pas sur les dates.
+  update public.tasks set depends_on = '00000000-0000-0000-0000-00000000c002' where id = '00000000-0000-0000-0000-00000000c001';
+  update public.tasks set depends_on = '00000000-0000-0000-0000-00000000c003' where id = '00000000-0000-0000-0000-00000000c002';
+  begin
+    update public.tasks set depends_on = '00000000-0000-0000-0000-00000000c001' where id = '00000000-0000-0000-0000-00000000c003';
+    raise exception 'cycle à 3 accepté';
+  exception when check_violation then null; end;
+  -- Une fois A libéré, C -> A devient permis (plus de boucle).
+  update public.tasks set depends_on = null where id = '00000000-0000-0000-0000-00000000c001';
+  update public.tasks set depends_on = '00000000-0000-0000-0000-00000000c001' where id = '00000000-0000-0000-0000-00000000c003';
 
   -- On peut vider la dépendance.
   update public.tasks set depends_on = null where id = '00000000-0000-0000-0000-00000000b002';
