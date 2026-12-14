@@ -19,6 +19,8 @@ import type { Db } from './supabase.ts';
 const HEARTBEAT_MS = 30_000;
 const POLL_MS = 10_000;
 const REDETECT_MS = 10 * 60_000;
+/** Messages relus à chaque réponse : buildPrompt et workerTranscript coupent déjà par taille (MAX_TRANSCRIPT). */
+export const HISTORY_LIMIT = 400;
 /** Réponses en parallèle (1 sur les petites machines : réglé par le lanceur du serveur). */
 const MAX_PARALLEL = Math.max(1, Number(Deno.env.get('IA_MASTER_PARALLELE') ?? '2') || 2);
 
@@ -35,15 +37,32 @@ export function supabaseStore(db: Db, engineId: string, mergeQuota: (q: QuotaWri
       return data as ChatInfo;
     },
     async loadHistory(chatId) {
+      // Les messages les PLUS RÉCENTS (tri décroissant puis limite), remis dans l'ordre croissant : trier dans l'autre sens
+      // donnait les 400 plus anciens, et une longue discussion ne voyait plus rien de ce qui s'y ajoutait.
+      const statuses = ['done', 'pending', 'running'] as const;
       const { data, error } = await db
         .from('chat_messages')
         .select('*')
         .eq('chat_id', chatId)
-        .in('status', ['done', 'pending', 'running'])
-        .order('created_at')
-        .limit(400);
+        .in('status', statuses)
+        .order('created_at', { ascending: false })
+        .limit(HISTORY_LIMIT);
       if (error) throw new Error(`Historique illisible : ${error.message}`);
-      return data ?? [];
+      const rows = (data ?? []).reverse();
+      if (rows.length < HISTORY_LIMIT) return rows;
+      // Historique tronqué : la mission d'un chantier (son premier message) doit rester visible (workerTranscript).
+      const { data: chat } = await db.from('chats').select('kind').eq('id', chatId).single();
+      if (chat?.kind !== 'worker') return rows;
+      const { data: first, error: firstError } = await db
+        .from('chat_messages')
+        .select('*')
+        .eq('chat_id', chatId)
+        .eq('role', 'user')
+        .in('status', statuses)
+        .order('created_at')
+        .limit(1);
+      if (firstError) throw new Error(`Historique illisible : ${firstError.message}`);
+      return first?.[0] && !rows.some((m) => m.id === first[0].id) ? [first[0], ...rows] : rows;
     },
     async updateMessage(id, patch) {
       const { error } = await db.from('chat_messages').update(patch).eq('id', id);

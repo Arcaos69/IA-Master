@@ -84,6 +84,7 @@ export function pickMasterProfile(
 
 const RETRY_MS = 60_000;
 const GIVE_UP_MS = 45 * 60_000;
+const MERGED_RECENT_MS = 3 * 24 * 3_600_000;
 const POLL_MS = 10_000;
 const MAX_ATTEMPTS = 50;
 
@@ -141,6 +142,15 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   async function requestReply(projectId: string, known?: MasterChat | null): Promise<string | null> {
     const master = known ?? (await store.masterChat(projectId));
     if (!master) return null;
+    // Garde : le dernier message reçu a déjà une réponse terminée du Master, rien de nouveau depuis. On compare la POSITION
+    // dans la conversation (du plus récent au plus ancien), pas les dates : un message daté dans le futur resterait sinon
+    // « le dernier » après chaque réponse et le Master relirait le même rapport en boucle.
+    const recent = await store.recentMessages(master.id, 30);
+    const lastUser = recent.findIndex((m) => m.role === 'user');
+    if (lastUser > 0 && recent.slice(0, lastUser).some((m) => m.role === 'assistant' && m.status === 'done')) {
+      log('↳ Le Master a déjà répondu au dernier message : pas de nouvelle réponse demandée.');
+      return null;
+    }
     let readings: QuotaReading[] | null = null;
     if (deps.quotas) {
       try {
@@ -304,6 +314,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     try {
       await stopCancelled();
       await mergeTick();
+      await announceMerged().catch((e) => log(`Fusions non annoncées : ${safeError(e)}`));
       if (running.size >= max) return;
       // Un serveur toujours allumé prend les chantiers ; un PC ne les prend que si aucun serveur n'est en ligne.
       if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
@@ -402,6 +413,28 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
           'event',
         );
       }
+    }
+  }
+
+  /** Chantiers dont la fusion a déjà été vue (annoncée ou déjà dans la conversation) : une seule vérification chacun. */
+  const mergeSeen = new Set<string>();
+
+  /**
+   * Un chantier passé à « fusionné » sans passer par la boucle de fusion (Antoine a fusionné depuis l'app ou GitHub) :
+   * l'événement « la PR est fusionnée » est écrit une seule fois, sans réveiller le Master.
+   */
+  async function announceMerged(): Promise<void> {
+    // Seulement les fusions récentes : les vieux chantiers fusionnés n'ont pas besoin d'un événement tardif.
+    const since = now() - MERGED_RECENT_MS;
+    for (const task of await store.myTasks(['merged'])) {
+      if (mergeSeen.has(task.id) || Date.parse(task.updated_at) < since) continue;
+      const master = await store.masterChat(task.project_id);
+      if (!master) continue;
+      const known = (await store.recentMessages(master.id, 100)).some(
+        (m) => m.chantier_id === task.id && m.kind === 'event' && m.content.includes('fusionnée'),
+      );
+      mergeSeen.add(task.id);
+      if (!known) await announce(task, 'la PR est fusionnée.', 'event', false);
     }
   }
 

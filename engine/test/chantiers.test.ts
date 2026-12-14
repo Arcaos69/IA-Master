@@ -705,6 +705,57 @@ Deno.test('fusion : refus, attente des tests puis fusion tardive annoncée au Ma
   }
 });
 
+Deno.test('Master : un rapport déjà suivi d’une réponse terminée n’est pas renvoyé, même si la base accepte la demande (garde du moteur)', async () => {
+  const h = await harness();
+  try {
+    // Base « naïve » : elle crée une réponse en attente à chaque demande (seule la réponse en cours la bloque).
+    const store = {
+      ...h.mem.store,
+      requestMasterReply: async (chatId: string) => {
+        if (h.mem.messagesOf(chatId).some((m) => m.status === 'pending')) return null;
+        return (await h.mem.store.addMessage(chatId, { role: 'assistant', status: 'pending' })).id;
+      },
+    };
+    const manager = createChantierManager({
+      store, jobStore: h.mem.store, engineId: 'engine-1', engineKind: 'server', profiles: () => [claude1],
+      runTool: fakeClaude([], () => {}), github: fakeGithub(h.github), git: createGit(h.root), remoteUrl: () => h.remote,
+      chantierDir: (id) => `${h.root}/chantiers/${id}`, log: () => {},
+    });
+    const pending = () => h.mem.messagesOf(h.masterId).filter((m) => m.status === 'pending').length;
+    await store.addMessage(h.masterId, { role: 'user', kind: 'report', chantier_id: ID1, content: 'Rapport du chantier « Apparence » [33311707], tentative 1.' });
+    await manager.requestReply('p1');
+    assertEquals(pending(), 1, 'le rapport reçoit une réponse');
+    h.mem.messages.find((m) => m.status === 'pending')!.status = 'done';
+    for (let i = 0; i < 3; i++) await manager.requestReply('p1');
+    assertEquals(pending(), 0, 'rien de neuf : pas de nouvelle réponse');
+
+    // Un nouveau message (événement, rapport…) rouvre la réponse, une seule fois.
+    await store.addMessage(h.masterId, { role: 'user', kind: 'event', chantier_id: ID1, content: 'fusion refusée' });
+    await manager.requestReply('p1');
+    await manager.requestReply('p1');
+    assertEquals(pending(), 1);
+    await manager.stop();
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('PR fusionnée hors du moteur : l’événement est écrit une seule fois, sans réveiller le Master', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'Apparence', { run_state: 'merged', engine_id: 'engine-1', pr_number: 72, updated_at: new Date().toISOString() });
+    for (let i = 0; i < 3; i++) await h.manager.tick();
+    const messages = h.mem.messagesOf(h.masterId);
+    assertEquals(messages.length, 1, 'un seul événement');
+    assertEquals(messages[0].kind, 'event');
+    assertEquals(messages[0].chantier_id, ID1);
+    assertStringIncludes(messages[0].content, 'la PR est fusionnée');
+    assertEquals(messages.filter((m) => m.status === 'pending').length, 0, 'le Master n’est pas réveillé');
+  } finally {
+    await h.clean();
+  }
+});
+
 Deno.test('compte du Master : celui de sa dernière réponse s’il est prêt, sinon un autre compte Claude, jamais Gemini', () => {
   assertEquals(pickMasterProfile([claude1, claude2], 'claude-2')?.id, 'claude-2');
   assertEquals(pickMasterProfile([claude1, claude2], 'inconnu')?.id, 'claude-1');
