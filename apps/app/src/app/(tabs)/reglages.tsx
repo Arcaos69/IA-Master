@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { AiRolesCard } from '@/components/ai-roles-card';
+import { AppearanceCard } from '@/components/appearance-card';
 import { ApplicationsCard } from '@/components/applications-card';
 import { EngineStatusCard } from '@/components/engine-status';
 import { GithubCard } from '@/components/github-card';
@@ -32,6 +33,7 @@ export default function ReglagesScreen() {
   const { session } = useAuth();
   return (
     <Screen title="Réglages">
+      <AppearanceCard />
       <ApplicationsCard />
       <ServerCard />
       <EngineStatusCard />

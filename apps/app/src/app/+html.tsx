@@ -1,3 +1,4 @@
+import { THEME_STORAGE_KEY } from '@ia-master/core';
 import { ScrollViewStyleReset, useServerDocumentContext } from 'expo-router/html';
 import type { PropsWithChildren } from 'react';
 
@@ -17,6 +18,13 @@ const OPENING_CSS = `
 @media (prefers-reduced-motion:reduce){#ia-ouverture .ia-point{animation:none}}
 `;
 
+// Thème : pose data-theme sur <html> AVANT le premier rendu (choix gardé dans le stockage local, sinon thème du navigateur),
+// pour qu'une page claire ne s'ouvre pas en sombre, ni l'inverse. Même clé que hooks/use-color-scheme.tsx.
+// Le CSP de l'application PC (script-src 'self' 'unsafe-inline') accepte ce script en ligne.
+const THEME_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});var d=p==='dark'||(p!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light')}catch(e){document.documentElement.setAttribute('data-theme','light')}})()`;
+// Fond de la page avant l'arrivée de global.css : celui du thème.
+const PAGE_CSS = "html,body{background-color:#F4EFE4}html[data-theme='dark'],html[data-theme='dark'] body{background-color:#16140F}";
+
 // Web uniquement : page HTML racine générée au rendu statique (Node, sans accès au DOM).
 // Le manifeste rend l'app installable sur ordinateur et mobile (PWA).
 export default function Root({ children }: PropsWithChildren) {
@@ -29,8 +37,9 @@ export default function Root({ children }: PropsWithChildren) {
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
         <meta name="theme-color" content="#16140F" />
-        {/* Fond sombre avant l'arrivée du reste (pas d'éclair blanc) ; global.css prend ensuite le relais sur body. */}
-        <style dangerouslySetInnerHTML={{ __html: 'html,body{background-color:#16140F}' }} />
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        {/* Fond du thème avant l'arrivée du reste (pas d'éclair de la mauvaise couleur) ; global.css prend ensuite le relais. */}
+        <style dangerouslySetInnerHTML={{ __html: PAGE_CSS }} />
         <style dangerouslySetInnerHTML={{ __html: OPENING_CSS }} />
         {/* ?v= : à augmenter quand le manifeste change, pour contourner la copie gardée par le navigateur. */}
         <link rel="manifest" href="/manifest.json?v=3" />

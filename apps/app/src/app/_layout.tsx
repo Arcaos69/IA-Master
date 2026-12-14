@@ -12,7 +12,7 @@ import {
 } from '@expo-google-fonts/space-grotesk';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, type Href, type Theme } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Platform, StyleSheet, useColorScheme } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 import { Accent, Colors } from '@/constants/theme';
 import { OpeningScreen } from '@/components/splash';
@@ -21,6 +21,7 @@ import { SignInScreen } from '@/components/sign-in-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { UpdateBanner } from '@/components/update-banner';
+import { ThemePreferenceProvider, useColorScheme } from '@/hooks/use-color-scheme';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { startDesktopNotifications } from '@/lib/desktop-notifications';
@@ -48,6 +49,15 @@ function navigationTheme(dark: boolean): Theme {
 }
 
 export default function RootLayout() {
+  // Le choix d'apparence (Automatique, Clair, Sombre) vaut pour toute l'application.
+  return (
+    <ThemePreferenceProvider>
+      <RootContent />
+    </ThemePreferenceProvider>
+  );
+}
+
+function RootContent() {
   useKeyboardViewport();
   const colorScheme = useColorScheme();
   const [displayLoaded, displayError] = useDisplayFonts({

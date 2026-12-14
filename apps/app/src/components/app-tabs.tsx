@@ -1,13 +1,13 @@
 import { NativeTabs } from 'expo-router/native-tabs';
-import { useColorScheme } from 'react-native';
 
 import { Accent, Colors } from '@/constants/theme';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useOpenQuestions } from '@/lib/open-questions';
 
 // Une icône système distincte par onglet : SF Symbols sur iOS, Material Symbols (`md`) sur Android.
 export default function AppTabs() {
   const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const colors = Colors[scheme];
   // Questions du Master en attente : le nombre sur « Projets » (annoncé par le système avec l'onglet).
   const waiting = useOpenQuestions().questions.length;
 
