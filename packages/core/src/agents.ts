@@ -310,6 +310,10 @@ export type AgentCard = {
   /** « travaille depuis 12 min », « attend depuis 3 h 02 », « a duré 1 h 20 ». */
   elapsedText: string;
   updatedAt: string;
+  /** Date de mise en file (celle que le moteur trie : `queued_at`, sinon la création). */
+  queuedAt: string;
+  /** Chantier « après » lequel celui-ci doit démarrer, ou null. */
+  dependsOn: string | null;
   /** Date de fin d'un chantier terminé, sinon null. */
   finishedAt: string | null;
 };
@@ -374,6 +378,8 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
       elapsedMs: elapsed.ms,
       elapsedText: elapsed.text,
       updatedAt: task.updated_at,
+      queuedAt: task.queued_at ?? task.created_at,
+      dependsOn: task.depends_on,
       finishedAt: isFinished(task.run_state) ? finishedDate(task) : null,
     });
   }
@@ -434,12 +440,51 @@ export type Stage = {
   workingProfileId: string | null;
 };
 
+/**
+ * Ordre réel de passage des chantiers en file : le plus ancien en file d'abord (comme le moteur), mais un chantier qui
+ * attend un autre (« après X ») passe toujours après lui quand X est lui aussi dans la liste. Fonction pure, sans mutation.
+ */
+export function queueOrder<T extends Pick<AgentCard, 'id' | 'dependsOn' | 'queuedAt'>>(items: readonly T[]): T[] {
+  const base = [...items].sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || a.id.localeCompare(b.id));
+  const byId = new Map(base.map((t) => [t.id, t]));
+  const out: T[] = [];
+  const placed = new Set<string>();
+  const place = (t: T, trail: Set<string>) => {
+    if (placed.has(t.id) || trail.has(t.id)) return; // `trail` : garde-fou contre un cycle
+    trail.add(t.id);
+    const dep = t.dependsOn ? byId.get(t.dependsOn) : undefined;
+    if (dep) place(dep, trail);
+    placed.add(t.id);
+    out.push(t);
+  };
+  for (const t of base) place(t, new Set());
+  return out;
+}
+
+/** Les cartes « en file » (état « queued »), dans l'ordre réel de passage. */
+export function waitingCards(cards: readonly AgentCard[]): AgentCard[] {
+  return queueOrder(cards.filter((c) => c.state === 'queued'));
+}
+
+/** « Après : titre (état) » pour la fiche d'un chantier qui en attend un autre ; null sans dépendance. Dépendance introuvable : son identifiant court. */
+export function afterLine(task: Pick<Task, 'depends_on'>, tasks: readonly Pick<Task, 'id' | 'title' | 'run_state'>[]): string | null {
+  if (!task.depends_on) return null;
+  const dep = tasks.find((t) => t.id === task.depends_on);
+  return dep ? `Après : ${dep.title} (${RUN_STATE_LABELS[dep.run_state]})` : `Après : chantier ${shortId(task.depends_on)}`;
+}
+
+/** Pourquoi ce chantier attend : le texte d'attention du moteur s'il y en a un, sinon la fusion de sa dépendance, sinon sa place. */
+export function waitReason(card: Pick<AgentCard, 'attention' | 'dependsOn'>, cards: readonly Pick<AgentCard, 'id' | 'title' | 'state'>[]): string {
+  if (card.attention) return card.attention;
+  const dep = card.dependsOn ? cards.find((c) => c.id === card.dependsOn) : undefined;
+  if (dep && dep.state !== 'merged' && dep.state !== 'closed') return `Attend la fusion de « ${dep.title} »`;
+  return 'Attend sa place';
+}
+
 /** Pose chaque carte active sur sa station. `capacity` : réservé à la mise en page. */
 export function buildStage(cards: readonly AgentCard[], _capacity?: Capacity | null): Stage {
   const active = cards.filter((c) => isActiveCard(c) && c.column !== null);
-  const queue = active
-    .filter((c) => c.column === 'queued')
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id));
+  const queue = waitingCards(active);
   const characters: StageCharacter[] = active
     .map((card) => ({
       id: card.id,

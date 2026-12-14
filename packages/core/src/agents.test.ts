@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  afterLine,
   accountLabel,
   agentPose,
   badgeOf,
@@ -26,6 +27,9 @@ import {
   modelLabel,
   originalPrompt,
   parseVerdict,
+  queueOrder,
+  waitingCards,
+  waitReason,
   reportSummary,
   sumTokens,
   summarizeCapacity,
@@ -283,8 +287,8 @@ const stageOf = (tasks: FixtureTask[]) => buildStage(cardsOf(tasks));
 
 test('buildStage : stations, rang dans la file, chantiers qui restent des personnages', () => {
   const stage = stageOf([
-    fixtureTask({ id: 'q-new', run_state: 'queued', updated_at: at(30) }),
-    fixtureTask({ id: 'q-old', run_state: 'queued', updated_at: at(10) }),
+    fixtureTask({ id: 'q-new', run_state: 'queued', queued_at: at(30), updated_at: at(30) }),
+    fixtureTask({ id: 'q-old', run_state: 'queued', queued_at: at(10), updated_at: at(10) }),
     fixtureTask({ id: 'run', run_state: 'running', updated_at: at(20) }),
     fixtureTask({ id: 'rep', run_state: 'reported', updated_at: at(25) }),
     fixtureTask({ id: 'mrg', run_state: 'merging', updated_at: at(26), pr_number: 64 }),
@@ -302,6 +306,63 @@ test('buildStage : stations, rang dans la file, chantiers qui restent des person
   assert.equal(by.mrg.pose, 'merging');
   assert.equal(by.bad.station, 'review');
   assert.equal(by.bad.pose, 'failed');
+});
+
+test('queueOrder : le plus ancien d’abord, un dépendant toujours après sa dépendance', () => {
+  const item = (id: string, queuedAt: number, dependsOn: string | null = null) => ({ id, queuedAt: at(queuedAt), dependsOn });
+  const ids = (l: { id: string }[]) => l.map((i) => i.id);
+  // « a » est le plus ancien mais attend « c », plus récent : c passe avant a ; b (indépendant) garde sa place.
+  assert.deepEqual(ids(queueOrder([item('a', 1, 'c'), item('b', 2), item('c', 3)])), ['c', 'a', 'b']);
+  // Chaîne : c après b après a, quel que soit l’ordre d’entrée.
+  assert.deepEqual(ids(queueOrder([item('c', 1, 'b'), item('b', 2, 'a'), item('a', 3)])), ['a', 'b', 'c']);
+  // Dépendance absente de la liste (déjà fusionnée, ou en cours) : l’ordre normal s’applique.
+  assert.deepEqual(ids(queueOrder([item('z', 5, 'ailleurs'), item('y', 4)])), ['y', 'z']);
+  // Un cycle ne boucle pas et ne perd personne.
+  assert.deepEqual(ids(queueOrder([item('a', 1, 'b'), item('b', 2, 'a')])).sort(), ['a', 'b']);
+  // Pas de mutation de l’entrée.
+  const input = [item('a', 2), item('b', 1)];
+  queueOrder(input);
+  assert.deepEqual(ids(input), ['a', 'b']);
+});
+
+test('buildStage : le rang suit l’ordre réel de passage, dépendants après leur dépendance', () => {
+  const stage = stageOf([
+    fixtureTask({ id: 'q-1', run_state: 'queued', queued_at: at(10), depends_on: 'q-3' }),
+    fixtureTask({ id: 'q-2', run_state: 'queued', queued_at: at(20) }),
+    fixtureTask({ id: 'q-3', run_state: 'queued', queued_at: at(30) }),
+  ]);
+  const rank = Object.fromEntries(stage.characters.map((c) => [c.id, c.rank]));
+  assert.deepEqual(rank, { 'q-3': 1, 'q-1': 2, 'q-2': 3 });
+});
+
+test('waitingCards et waitReason : file visible avec la raison de l’attente', () => {
+  const cards = cardsOf([
+    fixtureTask({ id: 'dep', title: 'Base', run_state: 'running', updated_at: at(5) }),
+    fixtureTask({ id: 'suite', title: 'Suite', run_state: 'queued', queued_at: at(10), depends_on: 'dep' }),
+    fixtureTask({ id: 'libre', title: 'Libre', run_state: 'queued', queued_at: at(20) }),
+    fixtureTask({ id: 'bloque', title: 'Bloqué', run_state: 'queued', queued_at: at(30), attention: 'Reprise prévue à 14 h 05' }),
+    fixtureTask({ id: 'fini', title: 'Fini', run_state: 'reported', updated_at: at(6) }),
+  ]);
+  const list = waitingCards(cards);
+  assert.deepEqual(list.map((c) => c.id), ['suite', 'libre', 'bloque']);
+  const reason = (id: string) => waitReason(list.find((c) => c.id === id)!, cards);
+  assert.equal(reason('suite'), 'Attend la fusion de « Base »');
+  assert.equal(reason('libre'), 'Attend sa place');
+  assert.equal(reason('bloque'), 'Reprise prévue à 14 h 05');
+  assert.deepEqual(waitingCards([]), []);
+  // Dépendance déjà fusionnée : elle n’est plus attendue.
+  const merged = cardsOf([
+    fixtureTask({ id: 'dep', title: 'Base', run_state: 'merged', finished_at: at(90), updated_at: at(90) }),
+    fixtureTask({ id: 'suite', title: 'Suite', run_state: 'queued', queued_at: at(10), depends_on: 'dep' }),
+  ]);
+  assert.equal(waitReason(merged.find((c) => c.id === 'suite')!, merged), 'Attend sa place');
+});
+
+test('afterLine : « Après : titre (état) » seulement avec une dépendance', () => {
+  const tasks = [fixtureTask({ id: 'dep', title: 'Base', run_state: 'running' })];
+  assert.equal(afterLine({ depends_on: null }, tasks), null);
+  assert.equal(afterLine({ depends_on: 'dep' }, tasks), 'Après : Base (En cours)');
+  assert.equal(afterLine({ depends_on: '3f9a1c2b-1111-4222-8333-444455556666' }, tasks), 'Après : chantier 3f9a1c2b');
 });
 
 test('buildStage : un chantier en correction s’installe à En correction', () => {
@@ -518,8 +579,8 @@ test('batterySlots : Claude 1 et Claude 2, un compte inconnu reste sans mesure',
 
 test('stationGroups : cinq stations, la file par rang', () => {
   const stage = stageOf([
-    fixtureTask({ id: 'q-new', run_state: 'queued', updated_at: at(30) }),
-    fixtureTask({ id: 'q-old', run_state: 'queued', updated_at: at(10) }),
+    fixtureTask({ id: 'q-new', run_state: 'queued', queued_at: at(30), updated_at: at(30) }),
+    fixtureTask({ id: 'q-old', run_state: 'queued', queued_at: at(10), updated_at: at(10) }),
     fixtureTask({ id: 'run', run_state: 'running', updated_at: at(20) }),
   ]);
   const groups = stationGroups(stage.characters);
