@@ -1,5 +1,6 @@
 // Produire une réponse : préparer le message, lancer l'outil officiel, écrire la réponse au fil de l'eau.
 import {
+  type AttachmentFile,
   attachmentsInstruction,
   CLAUDE_SWITCH_SETTINGS,
   type ClaudeSwitchSettings,
@@ -27,6 +28,7 @@ import {
 } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
+import { convertOffice, isOfficeFile } from './office.ts';
 import { type QuotaWrite, quotaFromLimit } from './quotas.ts';
 import { isClaudeLimitError } from './tools/claude.ts';
 
@@ -318,11 +320,13 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
         await Deno.writeFile(path, data);
       });
-    const files: { localPath: string; name: string; type: string }[] = [];
+    const files: AttachmentFile[] = [];
     for (const [i, a] of attachments.entries()) {
       const localPath = `${ATTACHMENTS_DIR}/${lastUser!.id.slice(0, 8)}-${i + 1}-${safeFileName(a.name)}`;
+      let bytes: Uint8Array;
       try {
-        await write(`${cwd}/${localPath}`, await store.downloadAttachment(a.path));
+        bytes = await store.downloadAttachment(a.path);
+        await write(`${cwd}/${localPath}`, bytes);
       } catch (e) {
         await store.updateMessage(job.id, {
           status: 'error',
@@ -330,7 +334,21 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         });
         return 'error';
       }
-      files.push({ localPath, name: a.name, type: a.type });
+      const file: AttachmentFile = { localPath, name: a.name, type: a.type };
+      // Word, Excel, PowerPoint : l'IA ne lit pas ces archives, on lui donne une version texte à côté de l'original.
+      // Si la conversion échoue (fichier abîmé, protégé), la réponse continue : l'IA reçoit l'original et le dit à Antoine.
+      if (isOfficeFile(a.name, a.type)) {
+        const converted = await convertOffice(bytes, a.name, a.type);
+        if (converted.ok) {
+          try {
+            await write(`${cwd}/${localPath}.md`, new TextEncoder().encode(converted.text || '(document vide)'));
+            file.textPath = `${localPath}.md`;
+          } catch {
+            // Écriture impossible : même consigne que pour une conversion échouée.
+          }
+        }
+      }
+      files.push(file);
     }
     instruction = attachmentsInstruction(files);
   }
