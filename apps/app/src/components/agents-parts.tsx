@@ -44,15 +44,13 @@ const who = (c: Pick<AgentCard, 'account' | 'model'>) => [c.account, c.model].fi
 // Schéma d'orchestration
 // ---------------------------------------------------------------------------
 
-// Couleurs fixes du panneau : il reste sombre même en thème clair.
-export const PANEL = { bg: '#14110F', grid: 'rgba(242,235,221,0.07)', text: '#F2EBDD', soft: '#B9B0A2' } as const;
 export const CELL = 24;
 
-/** Quadrillage fin : un dégradé CSS sur le web, des traits en View sur mobile. */
-export function GridBackdrop() {
+/** Quadrillage fin : un dégradé CSS sur le web, des traits en View sur mobile. La couleur suit le thème de la scène. */
+export function GridBackdrop({ color }: { color: string }) {
   const [size, setSize] = useState({ w: 0, h: 0 });
   if (Platform.OS === 'web') {
-    const css = `linear-gradient(${PANEL.grid} 1px, transparent 1px), linear-gradient(90deg, ${PANEL.grid} 1px, transparent 1px)`;
+    const css = `linear-gradient(${color} 1px, transparent 1px), linear-gradient(90deg, ${color} 1px, transparent 1px)`;
     return <View aria-hidden pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundImage: css, backgroundSize: `${CELL}px ${CELL}px` } as object]} />;
   }
   const cols = Math.ceil(size.w / CELL);
@@ -64,10 +62,10 @@ export function GridBackdrop() {
       style={StyleSheet.absoluteFill}
       onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
       {Array.from({ length: cols }, (_, i) => (
-        <View key={`v${i}`} style={{ position: 'absolute', top: 0, bottom: 0, left: i * CELL, width: 1, backgroundColor: PANEL.grid }} />
+        <View key={`v${i}`} style={{ position: 'absolute', top: 0, bottom: 0, left: i * CELL, width: 1, backgroundColor: color }} />
       ))}
       {Array.from({ length: rows }, (_, i) => (
-        <View key={`h${i}`} style={{ position: 'absolute', left: 0, right: 0, top: i * CELL, height: 1, backgroundColor: PANEL.grid }} />
+        <View key={`h${i}`} style={{ position: 'absolute', left: 0, right: 0, top: i * CELL, height: 1, backgroundColor: color }} />
       ))}
     </View>
   );
