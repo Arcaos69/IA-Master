@@ -15,6 +15,7 @@ import {
   noteText,
   parseMasterBlocks,
   parseRepoUrl,
+  PREVIOUS_CHANTIER,
   RUN_STATE_LABELS,
   type RunState,
   shortId,
@@ -65,12 +66,40 @@ async function resolve(
   return { task: found };
 }
 
-async function createChantier(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'chantier' }>): Promise<ActionResult> {
+/** Suite d'une réponse : le dernier chantier créé (pour « apres »: « precedent »). */
+type Run = { lastCreated: string | null };
+
+/** Le chantier visé par « apres » : refus clairs si introuvable, ambigu, d'un autre projet ou déjà abandonné. */
+function resolveAfter(apres: string, tasks: readonly Task[], run: Run): { task: Task } | { message: string } {
+  let found: Task | null | 'ambigu';
+  if (apres === PREVIOUS_CHANTIER) {
+    if (!run.lastCreated) return { message: '« apres »: « precedent » demande un chantier créé juste avant dans la même réponse, et il n’y en a pas : donne l’identifiant du chantier à attendre.' };
+    found = tasks.find((t) => t.id === run.lastCreated) ?? null;
+  } else {
+    found = findChantier(apres, tasks);
+  }
+  if (found === 'ambigu') return { message: `Plusieurs chantiers commencent par « ${apres} » : donne plus de caractères de l’identifiant dans « apres ».` };
+  if (!found) {
+    return { message: `« apres » : aucun chantier de ce projet ne correspond à « ${apres} » (introuvable, ou il appartient à un autre projet : un chantier ne peut attendre que dans son projet). Relis l’état des chantiers.` };
+  }
+  if (found.run_state === 'cancelled') {
+    return { message: `« apres » : le chantier ${label(found)} a été abandonné, il ne sera jamais fusionné : choisis un autre chantier à attendre, ou crée celui-ci sans « apres ».` };
+  }
+  return { task: found };
+}
+
+async function createChantier(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'chantier' }>, run: Run): Promise<ActionResult> {
   const project = await deps.store.project(projectId);
   if (!project || !parseRepoUrl(project.repo_url)) {
     return refused('chantier', 'Ce projet n’a pas de dépôt GitHub : Antoine doit d’abord le choisir dans le panneau GitHub du projet.');
   }
   const tasks = await deps.store.projectTasks(projectId);
+  let after: Task | null = null;
+  if (block.apres) {
+    const r = resolveAfter(block.apres, tasks, run);
+    if ('message' in r) return refused('chantier', r.message);
+    after = r.task;
+  }
   const active = tasks.filter((t) => ACTIVE.includes(t.run_state));
   if (active.length >= MAX_OPEN_CHANTIERS) {
     return refused('chantier', `Il y a déjà ${active.length} chantiers ouverts (${MAX_OPEN_CHANTIERS} au maximum) : termine ou ferme-en avant d’en lancer un autre.`);
@@ -87,9 +116,22 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
     prompt: block.prompt,
     branch: chantierBranch(id, block.titre),
     queued_at: (deps.now?.() ?? new Date()).toISOString(),
+    ...(after ? { depends_on: after.id } : {}),
   });
+  run.lastCreated = task.id;
   const busy = deps.manager.runningIds().length + tasks.filter((t) => t.run_state === 'queued').length;
   deps.manager.kick();
+  if (after) {
+    const done = after.run_state === 'merged' || after.run_state === 'closed';
+    if (!done) {
+      return {
+        kind: 'chantier',
+        status: 'queued',
+        chantier_id: task.id,
+        message: `Chantier ${label(task)} créé et mis en file : il attend la fin de ${label(after)} (fusionné ou fermé) avant de démarrer.`,
+      };
+    }
+  }
   const waits = busy >= 2;
   return {
     kind: 'chantier',
@@ -189,11 +231,11 @@ async function finishNote(deps: ActionDeps, projectId: string, block: Extract<Ma
 }
 
 /** Exécute un bloc ; une exception devient une erreur lisible, jamais un plantage. */
-async function execute(deps: ActionDeps, projectId: string, block: MasterBlock): Promise<ActionResult> {
+async function execute(deps: ActionDeps, projectId: string, block: MasterBlock, run: Run): Promise<ActionResult> {
   try {
     switch (block.kind) {
       case 'chantier':
-        return await createChantier(deps, projectId, block);
+        return await createChantier(deps, projectId, block, run);
       case 'corriger':
         return await correct(deps, projectId, block);
       case 'fusionner':
@@ -244,8 +286,9 @@ export async function runMasterActions(
 ): Promise<ActionResult[]> {
   const parsed = parseMasterBlocks(o.text);
   const results: ActionResult[] = [];
+  const run: Run = { lastCreated: null };
   for (const p of parsed) {
-    results.push(p.ok ? await execute(deps, o.projectId, p.block) : { kind: p.lang, status: 'invalid', message: `Bloc « ${p.lang} » refusé : ${p.error}` });
+    results.push(p.ok ? await execute(deps, o.projectId, p.block, run) : { kind: p.lang, status: 'invalid', message: `Bloc « ${p.lang} » refusé : ${p.error}` });
   }
   if (results.length > 0) {
     await deps.store.setActions(o.messageId, results);

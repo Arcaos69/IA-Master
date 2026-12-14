@@ -118,6 +118,54 @@ Deno.test('anciennes parties « en attente » : elles ne comptent pas dans le pl
   }
 });
 
+Deno.test('chantier « apres » : id court, « precedent », et refus clairs (introuvable, ambigu, autre projet, abandonné)', async () => {
+  const h = harness();
+  try {
+    const OPEN = '5b1c0000-0000-4000-8000-000000000001';
+    h.mem.addTask({ id: OPEN, project_id: 'p1', title: 'Base', run_state: 'reported' });
+    // Par identifiant court.
+    const a = (await h.run(block('chantier', { titre: 'Suite', prompt: PROMPT, apres: '5b1c0000' }))).results[0];
+    assertEquals(a.status, 'queued');
+    assertMatch(a.message, /attend la fin de « Base » \[5b1c0000\]/);
+    assertEquals(h.mem.tasks.get(a.chantier_id!)!.depends_on, OPEN);
+    // « precedent » : le chantier créé juste avant, dans la même réponse.
+    const { results } = await h.run(
+      `${block('chantier', { titre: 'Premier', prompt: PROMPT })}\n${block('chantier', { titre: 'Second', prompt: PROMPT, apres: 'precedent' })}`,
+    );
+    assertEquals(results.map((r) => r.status === 'refused'), [false, false]);
+    assertEquals(h.mem.tasks.get(results[1].chantier_id!)!.depends_on, results[0].chantier_id);
+    assertEquals(h.mem.tasks.get(results[0].chantier_id!)!.depends_on, null);
+    // « precedent » sans chantier créé avant.
+    const none = (await h.run(block('chantier', { titre: 'Orphelin', prompt: PROMPT, apres: 'precedent' }))).results[0];
+    assertEquals(none.status, 'refused');
+    assertMatch(none.message, /precedent/);
+    // Introuvable.
+    const lost = (await h.run(block('chantier', { titre: 'Perdu', prompt: PROMPT, apres: 'deadbeef' }))).results[0];
+    assertEquals(lost.status, 'refused');
+    assertMatch(lost.message, /aucun chantier de ce projet/);
+    // Autre projet.
+    h.mem.addProject({ id: 'p2' });
+    h.mem.addTask({ id: '77aa0000-0000-4000-8000-000000000009', project_id: 'p2', title: 'Ailleurs', run_state: 'reported' });
+    const other = (await h.run(block('chantier', { titre: 'Voisin', prompt: PROMPT, apres: '77aa0000' }))).results[0];
+    assertEquals(other.status, 'refused');
+    assertMatch(other.message, /autre projet/);
+    // Ambigu.
+    h.mem.addTask({ id: '5b1c0000-0000-4000-8000-000000000002', project_id: 'p1', title: 'Jumeau', run_state: 'reported' });
+    const amb = (await h.run(block('chantier', { titre: 'Confus', prompt: PROMPT, apres: '5b1c00' }))).results[0];
+    assertEquals(amb.status, 'refused');
+    assertMatch(amb.message, /Plusieurs chantiers/);
+    // Abandonné.
+    h.mem.addTask({ id: 'c0de0000-0000-4000-8000-000000000003', project_id: 'p1', title: 'Annulé', run_state: 'cancelled' });
+    const dead = (await h.run(block('chantier', { titre: 'Après le mort', prompt: PROMPT, apres: 'c0de0000' }))).results[0];
+    assertEquals(dead.status, 'refused');
+    assertMatch(dead.message, /abandonné/);
+    // Rien n'a été créé par les refus.
+    assertFalse([...h.mem.tasks.values()].some((t) => ['Orphelin', 'Perdu', 'Voisin', 'Confus', 'Après le mort'].includes(t.title)));
+  } finally {
+    await h.stop();
+  }
+});
+
 Deno.test('corriger : message dans la session, retour en file ; refusé si le chantier n’a pas rendu de rapport', async () => {
   const h = harness();
   try {
