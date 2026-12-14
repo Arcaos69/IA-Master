@@ -1,6 +1,7 @@
 // Actions du Master : des blocs de code balisés dans sa réponse, que le MOTEUR analyse une fois la réponse terminée.
 //
-//   ```chantier   {"titre": "…", "prompt": "…"}              créer et lancer un chantier
+//   ```chantier   {"titre": "…", "prompt": "…"}              créer un chantier (mis en file tout de suite)
+//                 + "apres": "3f9a1c2b" (ou "precedent")      optionnel : ne démarre qu'une fois ce chantier fusionné
 //   ```corriger   {"chantier": "3f9a1c2b", "prompt": "…"}     relancer le chantier avec un prompt de correction
 //   ```fusionner  {"chantier": "3f9a1c2b"}                   fusionner la PR (après vérification côté serveur)
 //   ```fermer     {"chantier": "3f9a1c2b", "raison": "…"}     abandonner un chantier
@@ -11,11 +12,14 @@
 // L'analyse est stricte : un seul objet JSON par bloc, types vérifiés, aucune clé inconnue. Un bloc invalide n'est pas
 // exécuté : l'erreur est renvoyée au Master (et affichée à Antoine), jamais ignorée en silence.
 
-export const BLOCK_KINDS = ['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'terminer', 'question'] as const;
+/** Valeur de « apres » qui désigne le chantier créé juste avant, dans la même réponse. */
+export const PREVIOUS_CHANTIER = 'precedent';
+
+export const BLOCK_KINDS =['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'terminer', 'question'] as const;
 export type BlockKind = (typeof BLOCK_KINDS)[number];
 
 export type MasterBlock =
-  | { kind: 'chantier'; titre: string; prompt: string }
+  | { kind: 'chantier'; titre: string; prompt: string; apres?: string }
   | { kind: 'corriger'; chantier: string; prompt: string }
   | { kind: 'fusionner'; chantier: string }
   | { kind: 'fermer'; chantier: string; raison: string }
@@ -120,15 +124,29 @@ function onlyKeys(fields: Fields, allowed: readonly string[]): void {
   if (extra.length) throw new Invalid(`clé inconnue : ${extra.map((k) => `« ${k} »`).join(', ')} (attendu : ${allowed.join(', ')}).`);
 }
 
+/** « apres » : l'identifiant (6 à 36 caractères) d'un chantier du projet, ou « precedent » (le chantier créé juste avant). */
+function afterRef(value: unknown): string {
+  if (typeof value !== 'string') throw new Invalid('« apres » doit être un texte.');
+  const ref = value.trim().toLowerCase();
+  if (ref === PREVIOUS_CHANTIER || ref === 'précédent') return PREVIOUS_CHANTIER;
+  if (!/^[0-9a-f-]{6,36}$/.test(ref)) {
+    throw new Invalid(`« apres » doit être l’identifiant d’un chantier (8 caractères entre crochets dans l’état des chantiers) ou « ${PREVIOUS_CHANTIER} ».`);
+  }
+  return ref;
+}
+
 function validate(kind: BlockKind, fields: Fields): MasterBlock {
   switch (kind) {
-    case 'chantier':
-      onlyKeys(fields, ['titre', 'prompt']);
+    case 'chantier': {
+      onlyKeys(fields, ['titre', 'prompt', 'apres']);
+      const apres = fields.apres === undefined ? null : afterRef(fields.apres);
       return {
         kind,
         titre: text(fields, 'titre', 3, TITLE_MAX).replace(/\s+/g, ' '),
         prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX),
+        ...(apres ? { apres } : {}),
       };
+    }
     case 'corriger':
       onlyKeys(fields, ['chantier', 'prompt']);
       return { kind, chantier: text(fields, 'chantier', 6, 36), prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX) };

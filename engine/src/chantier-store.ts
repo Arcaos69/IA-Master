@@ -33,7 +33,7 @@ export type TaskPatch = Partial<
   >
 >;
 
-export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string };
+export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string; depends_on?: string | null };
 
 export type NewMessage = {
   role: 'user' | 'assistant';

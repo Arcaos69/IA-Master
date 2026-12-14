@@ -42,6 +42,28 @@ test('les six actions sont reconnues, dans l’ordre, avec leurs champs', () => 
   assert.ok(sansRaison.ok && sansRaison.block.kind === 'fermer' && sansRaison.block.raison === '');
 });
 
+test('la clé « apres » est optionnelle : identifiant, « precedent », ou refus clair', () => {
+  const ok = (o: Record<string, unknown>) => {
+    const r = parseBlock('chantier', JSON.stringify({ titre: 'Écran de connexion', prompt: PROMPT, ...o }));
+    assert.ok(r.ok, JSON.stringify(o));
+    return r.block.kind === 'chantier' ? r.block : null;
+  };
+  assert.equal(ok({})?.apres, undefined);
+  assert.equal('apres' in (ok({}) ?? {}), false);
+  assert.equal(ok({ apres: '3F9A1C2B' })?.apres, '3f9a1c2b');
+  assert.equal(ok({ apres: ' precedent ' })?.apres, 'precedent');
+  assert.equal(ok({ apres: 'Précédent' })?.apres, 'precedent');
+  const bad = (apres: unknown) => {
+    const r = parseBlock('chantier', JSON.stringify({ titre: 'Écran de connexion', prompt: PROMPT, apres }));
+    assert.equal(r.ok, false);
+    return r.ok ? '' : r.error;
+  };
+  assert.match(bad(42), /« apres » doit être un texte/);
+  assert.match(bad('le premier'), /« apres » doit être l’identifiant/);
+  assert.match(bad('abc'), /« apres » doit être l’identifiant/);
+  assert.match(bad(''), /« apres » doit être l’identifiant/);
+});
+
 test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, champs trop courts ou trop longs', () => {
   const bad = (lang: 'chantier' | 'corriger' | 'fusionner' | 'fermer' | 'note' | 'terminer' | 'question', body: string) => {
     const r = parseBlock(lang, body);

@@ -7,6 +7,7 @@
 // exactement sur les nœuds et les personnages.
 import {
   AGENT_COLUMNS,
+  afterLine,
   badgeOf,
   batteryView,
   buildStage,
@@ -145,11 +146,15 @@ const dateOf = (c: AgentCard) => {
   return Number.isFinite(t) ? new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
 };
 
+/** « Après : titre (état) » d'une carte, d'après les cartes affichées (sinon l'identifiant court). */
+const afterOf = (dependsOn: string, cards: readonly AgentCard[]) =>
+  afterLine({ depends_on: dependsOn }, cards.map((k) => ({ id: k.id, title: k.title, run_state: k.state })));
+
 /** Une ligne de la fiche : une étiquette, une valeur. */
 type Fact = [label: string, value: string];
 type Fiche = { id: string; wall: boolean; title: string; facts: Fact[]; badges: string[]; label: string };
 
-function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }, project?: string): Fiche {
+function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }, project?: string, after?: string | null): Fiche {
   const attempt = `n° ${Math.max(1, c.attempt)}`;
   const facts: Fact[] = wall
     ? [
@@ -168,6 +173,7 @@ function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument
         ['Tentative', attempt],
       ];
   if (!wall && c.state === 'failed' && c.attention) facts.push(['Raison', c.attention]);
+  if (!wall && after) facts.push(['Après', after.replace(/^Après : /, '')]);
   const badges = [flags.smoker ? 'Le plus gourmand du moment' : '', flags.monument ? 'Le monument de la semaine' : ''].filter(Boolean);
   const label = `${c.title}. ${facts.map(([k, v]) => `${k} : ${v}`).join('. ')}${badges.length ? `. ${badges.join('. ')}` : ''}`;
   return { id: c.id, wall, title: c.title, facts, badges, label };
@@ -597,7 +603,7 @@ export function AgentsStage(props: AgentsStageProps) {
   const showSheet = !wide;
   const pick = showSheet ? pin : hov;
   const pickedCard = pick ? (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id) : undefined;
-  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name) : null;
+  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name, pickedCard.dependsOn ? afterOf(pickedCard.dependsOn, cards) : null) : null;
   const onHover = (id: string | null, isWall: boolean) => setHov(id ? { id, wall: isWall } : null);
   const onPick = (id: string, isWall: boolean) => (showSheet ? setPin({ id, wall: isWall }) : onOpen(id));
 

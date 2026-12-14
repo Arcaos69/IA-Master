@@ -290,6 +290,44 @@ export function pickToStart<T extends Pick<Task, 'id' | 'queued_at' | 'created_a
     .slice(0, free);
 }
 
+/** Le chantier attendu par un autre (« après X »), tel que le moteur et l'app le lisent. */
+export type Dependency = Pick<Task, 'title' | 'run_state'>;
+
+/** Où en est ce qu'un chantier attend : prêt (fusionné/fermé, ou plus de dépendance), à attendre, ou abandonné/échoué. */
+export type DependencyStatus = 'ready' | 'waiting' | 'abandoned';
+
+export function dependencyStatus(dep: Dependency | null | undefined): DependencyStatus {
+  if (!dep) return 'ready';
+  if (dep.run_state === 'merged' || dep.run_state === 'closed') return 'ready';
+  if (dep.run_state === 'cancelled' || dep.run_state === 'failed') return 'abandoned';
+  return 'waiting';
+}
+
+/** Texte d'attention d'un chantier dont la dépendance a été abandonnée ou a échoué. */
+export function abandonedDependencyMessage(title: string): string {
+  return `Attend « ${title} », qui a été abandonné ou a échoué : le Master doit décider.`;
+}
+
+/**
+ * Sépare la file selon les dépendances : `ready` peut démarrer, `waiting` attend (la dépendance est encore ouverte),
+ * `abandoned` attend une décision (dépendance abandonnée ou échouée). Un chantier en attente ne bloque pas les suivants.
+ * `deps` : dépendance de chaque chantier (clé = id du chantier attendu).
+ */
+export function splitByDependency<T extends Pick<Task, 'depends_on'>>(
+  queued: readonly T[],
+  deps: ReadonlyMap<string, Dependency | null>,
+): { ready: T[]; waiting: T[]; abandoned: { task: T; dep: Dependency }[] } {
+  const out = { ready: [] as T[], waiting: [] as T[], abandoned: [] as { task: T; dep: Dependency }[] };
+  for (const task of queued) {
+    const dep = task.depends_on ? (deps.get(task.depends_on) ?? null) : null;
+    const status = dependencyStatus(dep);
+    if (status === 'ready') out.ready.push(task);
+    else if (status === 'waiting') out.waiting.push(task);
+    else out.abandoned.push({ task, dep: dep! });
+  }
+  return out;
+}
+
 /**
  * Compte Claude pour un chantier : un compte prêt qui a déjà la session de ce chantier (pour la reprendre), sinon le
  * moins occupé. Jamais Gemini. `busy` = chantiers en cours par compte.

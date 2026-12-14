@@ -1,5 +1,6 @@
 // Éléments de l'écran « Agents » : fond quadrillé de la scène, fiche d'un chantier avec sa frise. Tout est en lecture : les données viennent de @ia-master/core (agents.ts).
 import {
+  afterLine,
   buildTimeline,
   formatTokens,
   originalPrompt,
@@ -122,6 +123,7 @@ export function ChantierSheet({
   const router = useRouter();
   const events = buildTimeline(task, input);
   const summary = reportSummary(task.last_report);
+  const afterText = afterLine(task, input.tasks);
   const hasChat = input.chats.some((c) => c.kind === 'worker' && c.task_id === task.id);
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -148,6 +150,7 @@ export function ChantierSheet({
             <ThemedText type="code" themeColor="textSecondary">
               {who(card)} · Tokens : {card.tokens === null ? '—' : formatTokens(card.tokens)}
             </ThemedText>
+            {afterText !== null && <ThemedText type="small">{afterText}</ThemedText>}
             {card.attention !== '' && (
               <ThemedText type="small" style={{ color: Accent.warning }}>
                 {card.attention}

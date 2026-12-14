@@ -17,7 +17,10 @@ import {
   isFinished,
   MAX_PARALLEL_CHANTIERS,
   parseAutoMessage,
+  abandonedDependencyMessage,
+  dependencyStatus,
   pickToStart,
+  splitByDependency,
   pickWorkerProfile,
   REPORT_DIFF_MAX,
   RUN_STATES,
@@ -397,4 +400,32 @@ test('historique : groupé par mois, dans l’ordre reçu', () => {
     { finished_at: null },
   ]);
   assert.deepEqual(mois.map((m) => [m.label, m.items.length]), [['Décembre 2026', 2], ['Décembre 2025', 1], ['Date inconnue', 1]]);
+});
+
+test('dependencyStatus : prêt si fusionné, fermé ou sans dépendance ; abandonné si annulé ou en échec ; sinon à attendre', () => {
+  assert.equal(dependencyStatus(null), 'ready');
+  assert.equal(dependencyStatus(undefined), 'ready');
+  assert.equal(dependencyStatus({ title: 'X', run_state: 'merged' }), 'ready');
+  assert.equal(dependencyStatus({ title: 'X', run_state: 'closed' }), 'ready');
+  assert.equal(dependencyStatus({ title: 'X', run_state: 'cancelled' }), 'abandoned');
+  assert.equal(dependencyStatus({ title: 'X', run_state: 'failed' }), 'abandoned');
+  for (const run_state of ['draft', 'queued', 'running', 'reported', 'merging'] as const) {
+    assert.equal(dependencyStatus({ title: 'X', run_state }), 'waiting', run_state);
+  }
+  assert.equal(abandonedDependencyMessage('Base'), 'Attend « Base », qui a été abandonné ou a échoué : le Master doit décider.');
+});
+
+test('splitByDependency : les chantiers qui attendent sont écartés sans bloquer les suivants', () => {
+  const t = (id: string, depends_on: string | null) => ({ ...fixtureTask({ id }), depends_on });
+  const deps = new Map([
+    ['open', { title: 'Ouvert', run_state: 'reported' as const }],
+    ['done', { title: 'Fini', run_state: 'merged' as const }],
+    ['dead', { title: 'Mort', run_state: 'cancelled' as const }],
+  ]);
+  const r = splitByDependency([t('a', 'open'), t('b', null), t('c', 'done'), t('d', 'dead'), t('e', 'inconnu')], deps);
+  assert.deepEqual(r.ready.map((x) => x.id), ['b', 'c', 'e']);
+  assert.deepEqual(r.waiting.map((x) => x.id), ['a']);
+  assert.deepEqual(r.abandoned.map((x) => [x.task.id, x.dep.title]), [['d', 'Mort']]);
+  // Passée à pickToStart, la file saute le chantier en attente.
+  assert.deepEqual(pickToStart(r.ready, 0).map((x) => x.id).length, 1);
 });

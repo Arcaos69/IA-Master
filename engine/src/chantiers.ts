@@ -5,7 +5,9 @@
 // se font par « compare-and-set » (store.moveTask) et la base refuse les passages interdits. Un redémarrage du serveur
 // remet les chantiers en cours dans la file (même session Claude Code, même dossier) et reprend les fusions en attente.
 import {
+  abandonedDependencyMessage,
   buildChantierEvent,
+  type Dependency,
   type EngineProfile,
   masterAutoModelFor,
   MAX_PARALLEL_CHANTIERS,
@@ -13,6 +15,7 @@ import {
   type QuotaReading,
   resolveAi,
   savedChoice,
+  splitByDependency,
   steerClaudeAccount,
   type ClaudeSwitchSettings,
   type Task,
@@ -297,6 +300,38 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     }
   }
 
+  /** Chantiers déjà signalés au Master parce que leur dépendance est abandonnée ou a échoué (une seule fois, tant que cela dure). */
+  const dependencyTold = new Set<string>();
+
+  /**
+   * Écarte de la file les chantiers qui attendent un autre chantier (« après X ») : ils ne démarrent qu'une fois X fusionné
+   * ou fermé, et ne bloquent pas les suivants. Si X est abandonné ou a échoué, le chantier reste en file avec l'explication
+   * et le Master est prévenu une seule fois. Renvoie les chantiers qui peuvent démarrer.
+   */
+  async function withoutWaiting(queued: readonly Task[]): Promise<Task[]> {
+    const ids = [...new Set(queued.map((t) => t.depends_on).filter((id): id is string => !!id))];
+    const deps = new Map<string, Dependency | null>();
+    for (const id of ids) deps.set(id, await store.task(id));
+    const { ready, waiting, abandoned } = splitByDependency(queued, deps);
+    const stuck = new Set(abandoned.map((a) => a.task.id));
+    for (const id of [...dependencyTold]) if (!stuck.has(id)) dependencyTold.delete(id);
+    // La situation est redevenue normale : l'explication ne doit pas rester.
+    for (const t of [...ready, ...waiting]) {
+      if (t.attention.startsWith('Attend « ') && t.attention.endsWith('le Master doit décider.')) {
+        await store.moveTask(t.id, ['queued'], { attention: '' });
+      }
+    }
+    for (const { task, dep } of abandoned) {
+      const message = abandonedDependencyMessage(dep.title);
+      if (task.attention !== message) await store.moveTask(task.id, ['queued'], { attention: message });
+      if (dependencyTold.has(task.id)) continue;
+      dependencyTold.add(task.id);
+      log(`⏸ Chantier « ${task.title} » en file : ${message}`);
+      await announce(task, message, 'event');
+    }
+    return ready;
+  }
+
   /** Vrai si une IA capable de faire des chantiers est prête ; sinon les chantiers en file sont expliqués et on s'arrête. */
   async function workerAvailable(queued: readonly Task[]): Promise<boolean> {
     const chosen = resolveAi('worker', deps.profiles(), await savedAi('worker'));
@@ -320,7 +355,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
       // Les chantiers dont la reprise est programmée attendent l'heure prévue (le moteur de reprises les libère).
       const held = await heldTaskIds();
-      const queued = (await store.queuedTasks()).filter((t) => !held.has(t.id));
+      const queued = await withoutWaiting((await store.queuedTasks()).filter((t) => !held.has(t.id)));
       // Aucune IA capable de modifier le code : les chantiers restent en file, avec l'explication (une seule fois pour le Master).
       if (queued.length > 0 && !(await workerAvailable(queued))) return;
       for (const next of pickToStart(queued, running.size, max)) {

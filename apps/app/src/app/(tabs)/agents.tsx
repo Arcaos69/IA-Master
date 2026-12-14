@@ -5,6 +5,7 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { ChantierSheet } from '@/components/agents-parts';
 import { AgentsStage } from '@/components/agents-stage';
+import { AgentsWaiting } from '@/components/agents-waiting';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
@@ -14,10 +15,14 @@ import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
 import { countHistory } from '@/lib/historique';
 
+/** Largeur de fenêtre à partir de laquelle « En attente » passe à côté du Plateau (le Plateau garde alors plus de 840 px). */
+const BESIDE_MIN = 1280;
+
 /** Comment le Master pilote ses chantiers : places de travail, schéma, tableau par étape, fiche avec frise. */
 export default function AgentsScreen() {
   const { width } = useWindowDimensions();
   const wide = width >= 900;
+  const beside = width >= BESIDE_MIN;
   const { data, projects, error, loading, now } = useAgents();
   const { readings, now: quotaNow } = useQuotas();
   const { targets } = useEngines();
@@ -63,6 +68,7 @@ export default function AgentsScreen() {
   );
   const emptyCapacity = useMemo(() => summarizeCapacity([]), []);
 
+  const multi = filter === null && projects.length > 1;
   const opened = view && openId ? view.cards.find((c) => c.id === openId) : undefined;
   const openedTask = opened ? data?.tasks.find((t) => t.id === opened.id) : undefined;
 
@@ -84,22 +90,30 @@ export default function AgentsScreen() {
       )}
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-      <AgentsStage
-        cards={view?.cards ?? []}
-        capacity={view?.capacity ?? emptyCapacity}
-        readings={readings}
-        quotaNow={quotaNow}
-        now={now}
-        slots={slots}
-        projects={projects}
-        multi={filter === null && projects.length > 1}
-        filterKey={filter ?? 'tous'}
-        loading={loading && !view}
-        wide={wide}
-        historyCount={historyCount}
-        historyProjectId={filter}
-        onOpen={setOpenId}
-      />
+      <View style={[styles.layout, beside && styles.layoutBeside]}>
+        <View style={beside ? styles.stageBeside : undefined}>
+          <AgentsStage
+            cards={view?.cards ?? []}
+            capacity={view?.capacity ?? emptyCapacity}
+            readings={readings}
+            quotaNow={quotaNow}
+            now={now}
+            slots={slots}
+            projects={projects}
+            multi={multi}
+            filterKey={filter ?? 'tous'}
+            loading={loading && !view}
+            wide={wide}
+            historyCount={historyCount}
+            historyProjectId={filter}
+            onOpen={setOpenId}
+          />
+        </View>
+        {/* Sous le Plateau sur écran étroit ou moyen, à côté dès qu'il reste assez de place pour les 5 stations. */}
+        <View style={beside ? styles.waitingBeside : undefined}>
+          <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} onOpen={setOpenId} />
+        </View>
+      </View>
 
       {data && view && opened && openedTask && (
         <ChantierSheet
@@ -115,6 +129,10 @@ export default function AgentsScreen() {
 }
 
 const styles = StyleSheet.create({
+  layout: { gap: Spacing.three },
+  layoutBeside: { flexDirection: 'row', alignItems: 'flex-start' },
+  stageBeside: { flex: 1, minWidth: 0 },
+  waitingBeside: { width: 300 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   error: { color: Accent.danger },
 });

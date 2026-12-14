@@ -35,7 +35,12 @@ test('le contexte du Master donne le rôle, le format exact des six blocs et les
   assert.match(text, /Un seul chantier travaille en même temps/);
   assert.match(text, /consomme les crédits d’Antoine/);
   assert.match(text, /SEULEMENT après avoir relu le rapport/);
-  assert.match(text, /chantiers INDÉPENDANTS/);
+  assert.match(text, /crée tout de suite le ou les chantiers, en file/);
+  assert.match(text, /mets "apres": l’identifiant de cet autre/);
+  assert.match(text, /Ne garde jamais un chantier à lancer plus tard dans la conversation/);
+  assert.doesNotMatch(text, /lance le second après la fusion du premier/);
+  assert.match(text, /Clé facultative « apres »/);
+  assert.match(text, /« precedent »/);
   assert.match(text, /complet et autonome/);
   assert.match(text, /commandes de vérification RÉELLES/);
   assert.match(text, /en français/);
@@ -55,8 +60,11 @@ test('le contexte du Master donne le rôle, le format exact des six blocs et les
 test('les exemples du contexte sont de vrais blocs : ils passent l’analyse stricte', () => {
   const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
   const blocks = parseMasterBlocks(text);
-  assert.deepEqual(blocks.map((b) => b.lang), [...BLOCK_KINDS]);
+  // Un second exemple de chantier montre la clé « apres ».
+  assert.deepEqual(blocks.map((b) => b.lang), ['chantier', 'chantier', ...BLOCK_KINDS.filter((k) => k !== 'chantier')]);
   for (const b of blocks) assert.ok(b.ok, `${b.lang} : ${b.ok ? '' : b.error}`);
+  const withAfter = blocks.find((b) => b.ok && b.block.kind === 'chantier' && b.block.apres);
+  assert.ok(withAfter?.ok && withAfter.block.kind === 'chantier' && withAfter.block.apres === '3f9a1c2b');
 });
 
 test('les consignes du Master pour poser une question, et son exemple dans la forme attendue', () => {
@@ -98,6 +106,12 @@ test('l’état des chantiers dit exactement où en est chacun', () => {
   assert.match(note, /- \[4a0b2d3c\] « Accueil » : Rapport reçu · tentative 2 · PR #12 · attend Antoine : Fusion refusée : tests en échec/);
   assert.match(note, /Derniers chantiers terminés :\n- \[5b1c3e4d\] « Ancien » : Fusionné · PR #3/);
   assert.match(note, /Prochaines étapes notées :\n- \[n1\] Brancher les notifications/);
+  // Un chantier en file qui en attend un autre le dit ; un chantier qui n'est pas en file ne le dit pas.
+  const queued = fixtureTask({ id: '6c2d4f5e-1111-4222-8333-444455556666', title: 'Suite', run_state: 'queued', depends_on: '3f9a1c2b-1111-4222-8333-444455556666', created_at: '2026-12-09T10:10:00Z' });
+  const after = buildMasterStateNote({ project: fixtureProject(), chantiers: [...chantiers, queued, fixtureTask({ id: '7d3e5a6f-1111-4222-8333-444455556666', title: 'Libre', run_state: 'queued', created_at: '2026-12-09T10:11:00Z' })] });
+  assert.match(after, /- \[6c2d4f5e\] « Suite » : En file · après \[3f9a1c2b\]/);
+  assert.match(after, /- \[7d3e5a6f\] « Libre » : En file\n|- \[7d3e5a6f\] « Libre » : En file$/);
+  assert.doesNotMatch(after, /« Libre » : En file · après/);
   assert.match(buildMasterStateNote({ project: fixtureProject({ auto_merge: false }), chantiers: [] }), /COUPÉE pour ce projet/);
   assert.match(buildMasterStateNote({ project: fixtureProject(), chantiers: [] }), /- aucun/);
   assert.match(buildMasterStateNote({ project: fixtureProject({ repo_url: '' }), chantiers: [] }), /Pas de dépôt GitHub/);
