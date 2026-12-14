@@ -230,6 +230,72 @@ Deno.test('file à 2 (réglage maxParallel) : jamais plus de 2 chantiers en mêm
   }
 });
 
+Deno.test('« après » : un chantier dont la dépendance n’est pas fusionnée ne démarre pas, sans bloquer les suivants ; il part une fois la dépendance fusionnée', async () => {
+  const h = await harness();
+  try {
+    h.mem.addTask({ id: ID1, project_id: 'p1', title: 'Base', run_state: 'reported' });
+    h.queue(ID2, 'Suite', { depends_on: ID1, queued_at: '2026-01-01T00:00:00.000Z' });
+    h.queue(ID3, 'Indépendant', { queued_at: '2026-01-02T00:00:00.000Z' });
+    await h.run();
+    // Le plus ancien attend, le suivant (sans dépendance) est passé.
+    assertEquals([h.mem.stateOf(ID2), h.mem.stateOf(ID3)], ['queued', 'reported']);
+    assertEquals(h.mem.tasks.get(ID2)!.attempt, 0);
+    assertEquals(h.mem.tasks.get(ID2)!.attention, '');
+    await h.run();
+    assertEquals(h.mem.stateOf(ID2), 'queued', 'dépendance encore « rapportée » : toujours en attente');
+    // Dépendance fusionnée : le chantier démarre.
+    h.mem.tasks.get(ID1)!.run_state = 'merged';
+    await h.run();
+    assertEquals(h.mem.stateOf(ID2), 'reported');
+    assertEquals(h.mem.tasks.get(ID2)!.attempt, 1);
+    // Aucun bruit pour le Master tant que la dépendance était simplement ouverte.
+    assertFalse(h.mem.messagesOf(h.masterId).some((m) => m.kind === 'event'));
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('« après » : dépendance fermée = prête ; abandonnée ou en échec = reste en file avec l’explication, Master prévenu une seule fois', async () => {
+  const closed = await harness();
+  try {
+    closed.mem.addTask({ id: ID1, project_id: 'p1', title: 'Base', run_state: 'closed' });
+    closed.queue(ID2, 'Suite', { depends_on: ID1 });
+    await closed.run();
+    assertEquals(closed.mem.stateOf(ID2), 'reported');
+  } finally {
+    await closed.clean();
+  }
+
+  const h = await harness();
+  try {
+    h.mem.addTask({ id: ID1, project_id: 'p1', title: 'Base', run_state: 'cancelled' });
+    h.queue(ID2, 'Suite', { depends_on: ID1 });
+    await h.run();
+    await h.run();
+    const expected = 'Attend « Base », qui a été abandonné ou a échoué : le Master doit décider.';
+    assertEquals(h.mem.stateOf(ID2), 'queued');
+    assertEquals(h.mem.tasks.get(ID2)!.attention, expected);
+    assertEquals(h.requests.length, 0, 'rien n’est lancé');
+    const events = h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event');
+    assertEquals(events.length, 1, 'une seule annonce malgré deux passages de la file');
+    assertStringIncludes(events[0].content, expected);
+
+    // La dépendance échoue au lieu d'être annulée : même comportement, sans nouvelle annonce.
+    h.mem.tasks.get(ID1)!.run_state = 'failed';
+    await h.run();
+    assertEquals(h.mem.stateOf(ID2), 'queued');
+    assertEquals(h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event').length, 1);
+
+    // Le Master relance la dépendance : le chantier attend de nouveau sans bruit, l'explication disparaît.
+    h.mem.tasks.get(ID1)!.run_state = 'reported';
+    await h.run();
+    assertEquals(h.mem.tasks.get(ID2)!.attention, '');
+    assertEquals(h.mem.stateOf(ID2), 'queued');
+  } finally {
+    await h.clean();
+  }
+});
+
 Deno.test('file : sur un petit serveur (1 en même temps), un PC laisse les chantiers au serveur, ancienneté respectée', async () => {
   const gates: (() => void)[] = [];
   const h = await harness({
