@@ -5,7 +5,7 @@
 // d'état (à chaque message, car les chantiers avancent sans lui).
 import { BRANCH_PREFIX, MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, RUN_STATE_LABELS, isFinished, shortId } from './chantiers.ts';
 import type { Note, Project, Task } from './database.ts';
-import { MAX_BLOCKS_PER_REPLY, PROMPT_MIN } from './master-blocks.ts';
+import { MAX_BLOCKS_PER_REPLY, PREVIOUS_CHANTIER, PROMPT_MIN } from './master-blocks.ts';
 import { PILOT_CODE_DIR } from './github.ts';
 
 /** Modèle et effort du Master (comme l'ancienne conversation de pilotage). */
@@ -63,6 +63,10 @@ const EXAMPLES = [
   '{"titre": "Écran de connexion", "prompt": "Objectif : …\\nContexte : …\\nFichiers : …\\nCritères de fin : …\\nVérifications : npm test, npm run lint, npm run typecheck"}',
   '```',
   '',
+  '```chantier',
+  '{"titre": "Page de profil", "prompt": "Objectif : … Contexte : … Critères de fin : …", "apres": "3f9a1c2b"}',
+  '```',
+  '',
   '```corriger',
   '{"chantier": "3f9a1c2b", "prompt": "Dans le rapport, le test X échoue. Corrige … puis relance npm test."}',
   '```',
@@ -116,7 +120,9 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
       `Au plus ${MAX_BLOCKS_PER_REPLY} blocs par réponse. Si un prompt contient lui-même des blocs de code, ` +
       'entoure le bloc d’action de QUATRE accents graves. Pour montrer un bloc en exemple sans l’exécuter, ' +
       'n’utilise pas la balise (écris-le en texte simple).',
-    '- chantier : crée et lance un chantier. Il reçoit un identifiant court (8 caractères) que tu retrouveras dans l’état des chantiers.',
+    '- chantier : crée un chantier, tout de suite, en file. Il reçoit un identifiant court (8 caractères) que tu retrouveras dans l’état des chantiers. ' +
+      `Clé facultative « apres » : l’identifiant d’un autre chantier du même projet, ou « ${PREVIOUS_CHANTIER} » (le chantier créé juste avant dans la même réponse). ` +
+      'Le chantier ne démarre alors qu’une fois cet autre chantier fusionné ou fermé ; s’il est abandonné ou échoue, le chantier reste en file et tu dois décider.',
     '- corriger : relance le MÊME chantier (même session Claude Code, même dossier) avec un prompt de correction.',
     '- fusionner : fusionne la PR du chantier (squash). Le serveur vérifie tout lui-même, voir plus bas.',
     '- fermer : abandonne un chantier non fusionné (la PR est fermée). Donne la raison.',
@@ -139,8 +145,9 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     `- ${MAX_PARALLEL_CHANTIERS === 1 ? 'Un seul chantier travaille' : `${MAX_PARALLEL_CHANTIERS} chantiers travaillent`} en même temps ` +
       'sur le serveur : les suivants attendent en file. Chaque chantier consomme les crédits d’Antoine : lance seulement ce qui est utile. ' +
       `Ne garde pas plus de ${MAX_OPEN_CHANTIERS} chantiers ouverts.`,
-    '- Découpe en chantiers INDÉPENDANTS (des fichiers différents) pour éviter les conflits de fusion. Si deux chantiers ' +
-      'touchent les mêmes fichiers, lance le second après la fusion du premier.',
+    '- Dès qu’Antoine demande quelque chose, crée tout de suite le ou les chantiers, en file. Si un chantier touche les mêmes ' +
+      'fichiers qu’un autre encore ouvert, mets "apres": l’identifiant de cet autre. Ne garde jamais un chantier à lancer ' +
+      'plus tard dans la conversation.',
     `- Un prompt de chantier est complet et autonome : Claude Code ne voit ni cette conversation ni le projet. ` +
       `Donne l’objectif, le contexte, les fichiers à lire et à modifier, les contraintes, ce qu’il ne faut pas toucher, ` +
       `les critères de fin, les commandes de vérification RÉELLES du projet (tests, lint, vérification des types, build) ` +
@@ -220,6 +227,7 @@ export function buildMasterStateNote(input: { project: Pick<Project, 'auto_merge
   const finished = list.filter((c) => isFinished(c.run_state)).slice(-STATE_FINISHED_SHOWN);
   const line = (c: Task) => {
     const bits = [`[${shortId(c.id)}] « ${oneLine(c.title, 90)} » : ${RUN_STATE_LABELS[c.run_state]}`];
+    if (c.run_state === 'queued' && c.depends_on) bits.push(`après [${shortId(c.depends_on)}]`);
     if (c.attempt > 0) bits.push(`tentative ${c.attempt}`);
     if (c.pr_number) bits.push(`PR #${c.pr_number}`);
     if (c.attention) bits.push(`attend Antoine : ${oneLine(c.attention, 140)}`);
