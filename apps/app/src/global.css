@@ -5,13 +5,15 @@
   --font-serif: Georgia, 'Times New Roman', serif;
   --paper: #f4efe4;
   --grid: rgba(28, 26, 22, 0.05);
+  color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #16140f;
-    --grid: rgba(242, 236, 224, 0.035);
-  }
+/* Le thème vient de l'attribut data-theme de <html> : posé avant le premier rendu par +html.tsx, puis tenu à jour par
+   hooks/use-color-scheme.tsx (choix Automatique, Clair ou Sombre de Réglages). */
+html[data-theme='dark'] {
+  --paper: #16140f;
+  --grid: rgba(242, 236, 224, 0.035);
+  color-scheme: dark;
 }
 
 /* Papier quadrillé discret derrière tous les écrans (web). */
@@ -23,15 +25,13 @@ body {
   background-size: 24px 24px;
 }
 
-/* Barres de défilement fines et discrètes (le thème suit prefers-color-scheme, comme les variables ci-dessus). */
+/* Barres de défilement fines et discrètes (le thème suit data-theme, comme les variables ci-dessus). */
 :root {
   --scroll-thumb: rgba(0, 0, 0, 0.2);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --scroll-thumb: rgba(255, 255, 255, 0.18);
-  }
+html[data-theme='dark'] {
+  --scroll-thumb: rgba(255, 255, 255, 0.18);
 }
 
 * {

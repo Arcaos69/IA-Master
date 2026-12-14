@@ -49,17 +49,73 @@ import { GridBackdrop } from '@/components/agents-parts';
 import { HistoryLink } from '@/components/history-link';
 import { PixelAgent } from '@/components/pixel-agent';
 import { ThemedText } from '@/components/themed-text';
+import { useColorScheme } from '@/hooks/use-color-scheme';
 import { Accent, Fonts, projectColor, Spacing, Touch } from '@/constants/theme';
 
 // ---------------------------------------------------------------------------
-// Couleurs et mesures : la scène reste sombre, même en thème clair.
+// Couleurs et mesures : la scène suit le thème (sombre = valeurs d'origine, clair = papier).
+// Vermillon, personnages, or et tuyau sont identiques dans les deux.
 // ---------------------------------------------------------------------------
 
-const BG = '#16140F';
-const EL = '#211E18';
-const LINE = '#3A342A';
-const INK = '#F2ECE0';
-const SOFT = '#A39A8A';
+export type StagePalette = {
+  bg: string;
+  el: string;
+  line: string;
+  ink: string;
+  soft: string;
+  bubble: string;
+  bubbleText: string;
+  bubbleEdge: string;
+  fiche: string;
+  glass: string;
+  danger: string;
+  goldText: string;
+  brickBorderWidth: number;
+  brickBorder: string;
+  grid: string;
+};
+
+const STAGE_PALETTES: Record<'light' | 'dark', StagePalette> = {
+  dark: {
+    bg: '#16140F',
+    el: '#211E18',
+    line: '#3A342A',
+    ink: '#F2ECE0',
+    soft: '#A39A8A',
+    bubble: '#F2ECE0',
+    bubbleText: '#16140F',
+    bubbleEdge: '#B9B0A2',
+    fiche: '#1B1812',
+    glass: '#0E0C09',
+    danger: '#F08A74',
+    goldText: '#E6B422',
+    brickBorderWidth: 0,
+    brickBorder: 'transparent',
+    grid: 'rgba(242,235,221,0.07)',
+  },
+  light: {
+    bg: '#F4EFE4',
+    el: '#FBF8F1',
+    line: '#9C8F76',
+    ink: '#1C1A16',
+    soft: '#5F5849',
+    bubble: '#1C1A16',
+    bubbleText: '#F2ECE0',
+    bubbleEdge: '#5F5849',
+    fiche: '#FBF8F1',
+    glass: '#E8E0CF',
+    danger: '#B02E18',
+    goldText: '#8A6508',
+    brickBorderWidth: 1,
+    brickBorder: '#5F5849',
+    grid: 'rgba(28,26,22,0.07)',
+  },
+};
+
+/** Palette de la scène pour un thème résolu. */
+export function stagePalette(scheme: 'light' | 'dark'): StagePalette {
+  return STAGE_PALETTES[scheme];
+}
 
 const SPR = 64; // personnage 16 × 16 à 4 px
 const SLOT_H = SPR + 52; // personnage + nom (2 lignes) + jauge
@@ -195,6 +251,7 @@ function Walker({
   reduced: boolean;
   children: ReactNode;
 }) {
+  const { styles } = useStage();
   const tx = useSharedValue(start.x);
   const ty = useSharedValue(start.y);
   useEffect(() => {
@@ -215,6 +272,7 @@ function Walker({
 
 /** Un paquet de 4 px qui suit exactement un lien Master ↔ personnage, une seule fois. */
 function Packet({ pts, color, reduced }: { pts: Pt[]; color: string; reduced: boolean }) {
+  const { styles } = useStage();
   const tx = useSharedValue(pts[0].x);
   const ty = useSharedValue(pts[0].y);
   const fade = useSharedValue(1);
@@ -268,6 +326,7 @@ function Poly({ pts, color, arrow = false }: { pts: Pt[]; color: string; arrow?:
 // ---------------------------------------------------------------------------
 
 function Bubble({ text, idle }: { text: string; idle: boolean }) {
+  const { styles } = useStage();
   return (
     <View style={styles.bubbleWrap}>
       <View style={styles.bubble}>
@@ -284,6 +343,7 @@ function Bubble({ text, idle }: { text: string; idle: boolean }) {
 const TONE_COLOR = { normal: Accent.success, warning: Accent.warning, danger: Accent.danger } as const;
 
 function Battery({ label, view, working, animate }: { label: string; view: BatteryView; working: boolean; animate: boolean }) {
+  const { pal, styles } = useStage();
   const reduced = useReducedMotion();
   const blink = useSharedValue(1);
   const danger = view.tone === 'danger';
@@ -307,20 +367,20 @@ function Battery({ label, view, working, animate }: { label: string; view: Batte
       : `${label} : ${view.fivePct} % utilisés sur 5 heures${view.weekPct === null ? '' : `, ${view.weekPct} % sur la semaine`}, ${view.resetText}${working ? ', travaille en ce moment' : ''}`;
   return (
     <View accessible aria-label={text} style={styles.batteryWrap}>
-      <View style={[styles.nub, { backgroundColor: working ? Accent.primary : LINE }]} />
-      <Animated.View style={[styles.battery, { borderColor: working ? Accent.primary : LINE, opacity: working ? 1 : 0.9 }, blinkStyle]}>
+      <View style={[styles.nub, { backgroundColor: working ? Accent.primary : pal.line }]} />
+      <Animated.View style={[styles.battery, { borderColor: working ? Accent.primary : pal.line, opacity: working ? 1 : 0.9 }, blinkStyle]}>
         <View style={styles.row}>
-          <ThemedText type="label" style={{ color: INK }}>
+          <ThemedText type="label" style={{ color: pal.ink }}>
             {label}
           </ThemedText>
-          <View style={[styles.led, { backgroundColor: working ? Accent.primary : LINE }]} />
+          <View style={[styles.led, { backgroundColor: working ? Accent.primary : pal.line }]} />
         </View>
         <View style={styles.segments}>
           {Array.from({ length: 10 }, (_, i) => (
-            <View key={i} style={[styles.segment, { backgroundColor: view.segments !== null && i < view.segments ? lit : LINE }]} />
+            <View key={i} style={[styles.segment, { backgroundColor: view.segments !== null && i < view.segments ? lit : pal.line }]} />
           ))}
         </View>
-        <ThemedText style={[styles.pct, { color: view.fivePct === null ? SOFT : danger ? '#F08A74' : INK }]}>
+        <ThemedText style={[styles.pct, { color: view.fivePct === null ? pal.soft : danger ? pal.danger : pal.ink }]}>
           {view.fivePct === null ? '—' : `${view.fivePct} %`}
           <ThemedText style={styles.small}>{'  5 h'}</ThemedText>
         </ThemedText>
@@ -341,6 +401,7 @@ function Battery({ label, view, working, animate }: { label: string; view: Batte
 const CODE_LINES = [22, 14, 26, 10, 18, 24, 12, 20];
 
 function Screen({ working, tokens }: { working: boolean; tokens: string | null }) {
+  const { pal, styles } = useStage();
   const y = useSharedValue(0);
   useEffect(() => {
     cancelAnimation(y);
@@ -353,11 +414,11 @@ function Screen({ working, tokens }: { working: boolean; tokens: string | null }
       <View style={styles.screenGlass}>
         <Animated.View style={style}>
           {[...CODE_LINES, ...CODE_LINES].map((w, i) => (
-            <View key={i} style={{ height: 4, width: w, marginBottom: 4, backgroundColor: i % 3 === 0 ? Accent.primary : SOFT, opacity: working ? 0.9 : 0.35 }} />
+            <View key={i} style={{ height: 4, width: w, marginBottom: 4, backgroundColor: i % 3 === 0 ? Accent.primary : pal.soft, opacity: working ? 0.9 : 0.35 }} />
           ))}
         </Animated.View>
       </View>
-      <ThemedText style={[styles.small, { color: SOFT }]}>{tokens ?? ''}</ThemedText>
+      <ThemedText style={[styles.small, { color: pal.soft }]}>{tokens ?? ''}</ThemedText>
     </View>
   );
 }
@@ -476,6 +537,7 @@ export type AgentsStageProps = {
 const LEGEND = 'Un trait vermillon : le Master agit. La boucle : les corrections.';
 
 export function AgentsStage(props: AgentsStageProps) {
+  const { pal, styles } = useStage();
   const { cards, capacity, readings, quotaNow, now, slots, projects, multi, filterKey, loading, wide: windowWide, historyCount, historyProjectId, onOpen } = props;
   const reduced = useReducedMotion() ?? false;
   const focused = useIsFocused();
@@ -542,9 +604,9 @@ export function AgentsStage(props: AgentsStageProps) {
   return (
     <View>
       <View style={styles.scene}>
-        <GridBackdrop />
+        <GridBackdrop color={pal.grid} />
 
-        <ThemedText type="label" style={[styles.status, { color: SOFT }]} aria-label={`Places ${capacity.running} sur ${capacity.maxParallel}, file ${capacity.queued}, ouverts ${capacity.open} sur ${capacity.maxOpen}`}>
+        <ThemedText type="label" style={[styles.status, { color: pal.soft }]} aria-label={`Places ${capacity.running} sur ${capacity.maxParallel}, file ${capacity.queued}, ouverts ${capacity.open} sur ${capacity.maxOpen}`}>
           {`Place ${capacity.running}/${capacity.maxParallel} · File ${capacity.queued} · Ouverts ${capacity.open}/${capacity.maxOpen}`}
         </ThemedText>
 
@@ -615,7 +677,7 @@ export function AgentsStage(props: AgentsStageProps) {
                 const rest = g.railY - g.railY; // (repère local : le haut de la ligne de production)
                 return (
                   <View key={col.id} style={StyleSheet.absoluteFill} pointerEvents="box-none">
-                    <ThemedText style={[styles.stationTitle, { left: s.ox + g.titleX, top: s.oy + rest, width: titleW, color: n > 0 ? INK : SOFT }]} numberOfLines={1}>
+                    <ThemedText style={[styles.stationTitle, { left: s.ox + g.titleX, top: s.oy + rest, width: titleW, color: n > 0 ? pal.ink : pal.soft }]} numberOfLines={1}>
                       {col.label}
                     </ThemedText>
                     <ThemedText style={[styles.small, styles.stationCount, { left: s.ox + g.titleX, top: s.oy + 16, width: titleW }]} numberOfLines={1}>
@@ -662,16 +724,16 @@ export function AgentsStage(props: AgentsStageProps) {
           {/* Calque des liens, du câble et des paquets, dans le même repère que la zone */}
           {g && (
             <View style={StyleSheet.absoluteFill} pointerEvents="none" aria-hidden>
-              <Poly pts={[{ x: g.mx, y: narrow ? batTop : g.T }, { x: g.mx, y: g.busY }]} color={LINE} />
+              <Poly pts={[{ x: g.mx, y: narrow ? batTop : g.T }, { x: g.mx, y: g.busY }]} color={pal.line} />
               <Poly
                 pts={g.wide ? [{ x: g.st.queued.nx, y: g.busY }, { x: g.st.merging.nx, y: g.busY }] : [{ x: g.mx, y: g.busY }, { x: g.st.queued.nx, y: g.busY }]}
-                color={LINE}
+                color={pal.line}
               />
               {g.wide ? (
                 AGENT_COLUMNS.map((c) => {
                   const s = g.st[c.id];
                   const last = groups[c.id].length > 0 ? g.railY + s.oy + HEAD + (groups[c.id].length - 1) * SLOT_H + TICK_Y : s.ny;
-                  return <Poly key={c.id} pts={[{ x: s.nx, y: g.busY }, { x: s.nx, y: s.ny }, { x: s.nx, y: last }]} color={LINE} />;
+                  return <Poly key={c.id} pts={[{ x: s.nx, y: g.busY }, { x: s.nx, y: s.ny }, { x: s.nx, y: last }]} color={pal.line} />;
                 })
               ) : (
                 <Poly
@@ -679,19 +741,19 @@ export function AgentsStage(props: AgentsStageProps) {
                     { x: g.st.queued.nx, y: g.busY },
                     { x: g.st.queued.nx, y: Math.max(g.st.merging.ny, ...AGENT_COLUMNS.map((c) => (groups[c.id].length > 0 ? g.railY + g.st[c.id].oy + HEAD + (groups[c.id].length - 1) * SLOT_H + TICK_Y : 0))) },
                   ]}
-                  color={LINE}
+                  color={pal.line}
                 />
               )}
               {AGENT_COLUMNS.flatMap((c) =>
                 groups[c.id].map((ch, i) => {
                   const p = linkTo(g, c.id, i);
-                  return <Poly key={`tick${ch.id}`} pts={p.slice(-2)} color={LINE} />;
+                  return <Poly key={`tick${ch.id}`} pts={p.slice(-2)} color={pal.line} />;
                 }),
               )}
 
               {/* Boucle de correction : discrète au repos, allumée seulement s'il y a un chantier à relire ou à corriger */}
               {loopPaths(g).map((p, i) => (
-                <Poly key={`loop${i}`} pts={p} color={hasLoop ? Accent.primary : LINE} arrow />
+                <Poly key={`loop${i}`} pts={p} color={hasLoop ? Accent.primary : pal.line} arrow />
               ))}
 
               {/* Liens allumés : seulement pendant un vrai événement (lancement, rapport, correction, fusion) */}
@@ -707,7 +769,7 @@ export function AgentsStage(props: AgentsStageProps) {
                 const s = g.st[c.id];
                 const hot = groups[c.id].some((x) => x.card.working);
                 const n = groups[c.id].length;
-                return <View key={`node${c.id}`} style={[styles.node, { left: s.nx - 6, top: s.ny - 6, backgroundColor: hot ? Accent.primary : n > 0 ? INK : LINE }]} />;
+                return <View key={`node${c.id}`} style={[styles.node, { left: s.nx - 6, top: s.ny - 6, backgroundColor: hot ? Accent.primary : n > 0 ? pal.ink : pal.line }]} />;
               })}
 
               {/* Câble : du compte qui travaille (passage en cours) jusqu'au bureau de la station réelle */}
@@ -747,7 +809,7 @@ export function AgentsStage(props: AgentsStageProps) {
                   <Packet
                     key={run.key}
                     pts={run.packet.direction === 'to-master' ? [...p].reverse() : p}
-                    color={run.packet.color === 'vermillon' ? Accent.primary : INK}
+                    color={run.packet.color === 'vermillon' ? Accent.primary : pal.ink}
                     reduced={reduced}
                   />
                 );
@@ -757,21 +819,21 @@ export function AgentsStage(props: AgentsStageProps) {
         </View>
 
         {!loading && stage.characters.length === 0 && (
-          <ThemedText type="small" style={[styles.note, { color: SOFT }]}>
+          <ThemedText type="small" style={[styles.note, { color: pal.soft }]}>
             Aucun chantier en cours : le Master se repose.
           </ThemedText>
         )}
 
-        <ThemedText type="code" style={[styles.infoLine, { color: SOFT }]} numberOfLines={3}>
+        <ThemedText type="code" style={[styles.infoLine, { color: pal.soft }]} numberOfLines={3}>
           {LEGEND}
         </ThemedText>
 
         {/* Bas : le mur des fusions (7 derniers jours, une rangée par projet) */}
         <View style={styles.wallHead}>
-          <ThemedText type="label" style={{ color: INK }}>
+          <ThemedText type="label" style={{ color: pal.ink }}>
             Mur des fusions · 7 jours
           </ThemedText>
-          <ThemedText type="code" style={{ color: SOFT }} numberOfLines={3}>
+          <ThemedText type="code" style={{ color: pal.soft }} numberOfLines={3}>
             {wall.length === 0 ? 'Aucune fusion sur les 7 derniers jours' : wide ? 'Survole une brique pour la lire, clique pour ouvrir' : 'Touche une brique pour lire sa fiche'}
           </ThemedText>
         </View>
@@ -806,21 +868,22 @@ export function AgentsStage(props: AgentsStageProps) {
 // ---------------------------------------------------------------------------
 
 function Gauge({ tokens, max, small = false, color = Accent.primary }: { tokens: number | null; max: number; small?: boolean; color?: string }) {
+  const { pal, styles } = useStage();
   const tier = tokenTier(tokens, max);
   const w = small ? 4 : 6;
   const h = small ? 3 : 8;
   return (
     <View aria-hidden style={[styles.gauge, !small && styles.gaugeWide]}>
       {tier === 0 ? (
-        <ThemedText style={[styles.small, { color: SOFT }]}>—</ThemedText>
+        <ThemedText style={[styles.small, { color: pal.soft }]}>—</ThemedText>
       ) : (
         <>
           <View style={styles.crans}>
             {Array.from({ length: 5 }, (_, i) => (
-              <View key={i} style={{ width: w, height: i < tier ? h : Math.max(2, h - 4), backgroundColor: i < tier ? color : LINE }} />
+              <View key={i} style={{ width: w, height: i < tier ? h : Math.max(2, h - 4), backgroundColor: i < tier ? color : pal.line }} />
             ))}
           </View>
-          {!small && <ThemedText style={[styles.small, { color: SOFT }]}>{formatTokens(tokens ?? 0)}</ThemedText>}
+          {!small && <ThemedText style={[styles.small, { color: pal.soft }]}>{formatTokens(tokens ?? 0)}</ThemedText>}
         </>
       )}
     </View>
@@ -829,6 +892,7 @@ function Gauge({ tokens, max, small = false, color = Accent.primary }: { tokens:
 
 /** Un petit pilon en pixels et sa fumée : une seule animation, figée en réduction des animations. */
 function Pipe({ animate }: { animate: boolean }) {
+  const { pal, styles } = useStage();
   const t = useSharedValue(0);
   useEffect(() => {
     cancelAnimation(t);
@@ -839,9 +903,9 @@ function Pipe({ animate }: { animate: boolean }) {
   return (
     <View aria-hidden style={styles.pipe}>
       <Animated.View style={[styles.smoke, smoke]}>
-        <View style={{ position: 'absolute', left: 0, top: 8, width: 4, height: 4, backgroundColor: SOFT }} />
-        <View style={{ position: 'absolute', left: 4, top: 4, width: 4, height: 4, backgroundColor: INK }} />
-        <View style={{ position: 'absolute', left: 0, top: 0, width: 4, height: 4, backgroundColor: SOFT }} />
+        <View style={{ position: 'absolute', left: 0, top: 8, width: 4, height: 4, backgroundColor: pal.soft }} />
+        <View style={{ position: 'absolute', left: 4, top: 4, width: 4, height: 4, backgroundColor: pal.ink }} />
+        <View style={{ position: 'absolute', left: 0, top: 0, width: 4, height: 4, backgroundColor: pal.soft }} />
       </Animated.View>
       {/* tuyau */}
       <View style={{ position: 'absolute', left: 0, top: 12, width: 16, height: 4, backgroundColor: PIPE }} />
@@ -876,6 +940,7 @@ function CharacterButton({
   maxTokens: number;
   smoker: boolean;
 }) {
+  const { styles } = useStage();
   const badge = badgeOf(ch.card);
   const failed = ch.card.state === 'failed';
   const label = `${ch.card.name}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
@@ -907,6 +972,7 @@ function CharacterButton({
 // ---------------------------------------------------------------------------
 
 function FicheView({ fiche, sheet, onOpen, onClose }: { fiche: Fiche; sheet: boolean; onOpen: () => void; onClose: () => void }) {
+  const { pal, styles } = useStage();
   return (
     <View
       accessible
@@ -930,8 +996,8 @@ function FicheView({ fiche, sheet, onOpen, onClose }: { fiche: Fiche; sheet: boo
           <Pressable role="button" aria-label="Ouvrir le chantier" onPress={onOpen} style={[styles.btn, { backgroundColor: Accent.primary }]}>
             <ThemedText style={[styles.btnText, { color: '#16140F' }]}>Ouvrir</ThemedText>
           </Pressable>
-          <Pressable role="button" aria-label="Fermer la fiche" onPress={onClose} style={[styles.btn, { borderWidth: 2, borderColor: SOFT }]}>
-            <ThemedText style={[styles.btnText, { color: INK }]}>Fermer</ThemedText>
+          <Pressable role="button" aria-label="Fermer la fiche" onPress={onClose} style={[styles.btn, { borderWidth: 2, borderColor: pal.soft }]}>
+            <ThemedText style={[styles.btnText, { color: pal.ink }]}>Fermer</ThemedText>
           </Pressable>
         </View>
       )}
@@ -966,6 +1032,7 @@ function Wall({
   maxTokens: number;
   monumentId: string | null;
 }) {
+  const { pal, styles } = useStage();
   if (rows.length === 0) {
     return (
       <View style={styles.wallEmpty} aria-hidden>
@@ -982,8 +1049,8 @@ function Wall({
           const p = info.get(row.projectId);
           return (
             <View key={row.projectId} style={styles.wallLabel}>
-              <View style={[styles.chip, { backgroundColor: p?.color ?? SOFT }]} />
-              <ThemedText style={[styles.small, { color: INK, flex: 1 }]} numberOfLines={1}>
+              <View style={[styles.chip, { backgroundColor: p?.color ?? pal.soft }]} />
+              <ThemedText style={[styles.small, { color: pal.ink, flex: 1 }]} numberOfLines={1}>
                 {projectShort(p?.name ?? 'Projet')}
               </ThemedText>
             </View>
@@ -995,7 +1062,7 @@ function Wall({
           {rows.map((row) => (
             <View key={row.projectId} style={styles.wallRow}>
               {row.bricks.map((c) => (
-                <Brick key={c.id} card={c} color={info.get(row.projectId)?.color ?? SOFT} gold={c.id === monumentId} maxTokens={maxTokens} onPick={onPick} onHover={onHover} />
+                <Brick key={c.id} card={c} color={info.get(row.projectId)?.color ?? pal.soft} gold={c.id === monumentId} maxTokens={maxTokens} onPick={onPick} onHover={onHover} />
               ))}
             </View>
           ))}
@@ -1020,6 +1087,7 @@ function Brick({
   onPick: (id: string, wall: boolean) => void;
   onHover: (id: string | null, wall: boolean) => void;
 }) {
+  const { pal, styles } = useStage();
   const label = `${card.name}, fusionné le ${dateOf(card)}, ${who(card)}, ${card.elapsedText}${gold ? ', le monument de la semaine' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
@@ -1044,14 +1112,15 @@ function Brick({
         )}
       </View>
       <View style={styles.brickGauge}>
-        <Gauge tokens={card.tokens} max={maxTokens} small color={gold ? GOLD : SOFT} />
+        <Gauge tokens={card.tokens} max={maxTokens} small color={gold ? GOLD : pal.soft} />
       </View>
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({
-  scene: { backgroundColor: BG, borderWidth: 2, borderColor: LINE, padding: Spacing.three, gap: Spacing.two, overflow: 'hidden' },
+function makeStyles(p: StagePalette) {
+  return StyleSheet.create({
+  scene: { backgroundColor: p.bg, borderWidth: 2, borderColor: p.line, padding: Spacing.three, gap: Spacing.two, overflow: 'hidden' },
   area: { position: 'relative' },
   status: { letterSpacing: 1 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.one },
@@ -1060,41 +1129,41 @@ const styles = StyleSheet.create({
   side: { flex: 1, alignItems: 'center', minWidth: 0 },
   masterBox: { alignItems: 'center', paddingHorizontal: 6, paddingBottom: 2 },
   bubbleWrap: { alignItems: 'center', marginBottom: 4, maxWidth: '100%' },
-  bubble: { backgroundColor: INK, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, maxWidth: 300, borderBottomWidth: 4, borderBottomColor: '#B9B0A2' },
-  bubbleText: { color: '#16140F', textAlign: 'center' },
-  tailA: { width: 12, height: 4, backgroundColor: INK },
-  tailB: { width: 4, height: 4, backgroundColor: INK },
+  bubble: { backgroundColor: p.bubble, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, maxWidth: 300, borderBottomWidth: 4, borderBottomColor: p.bubbleEdge },
+  bubbleText: { color: p.bubbleText, textAlign: 'center' },
+  tailA: { width: 12, height: 4, backgroundColor: p.bubble },
+  tailB: { width: 4, height: 4, backgroundColor: p.bubble },
   batteryWrap: { alignItems: 'center', width: '100%', maxWidth: 190 },
   nub: { width: 24, height: 4 },
-  battery: { width: '100%', backgroundColor: EL, borderWidth: 2, padding: Spacing.two, gap: 4 },
+  battery: { width: '100%', backgroundColor: p.el, borderWidth: 2, padding: Spacing.two, gap: 4 },
   led: { width: 6, height: 6 },
   segments: { flexDirection: 'row', gap: 2, height: 14 },
   segment: { flex: 1 },
   pct: { fontFamily: Fonts.monoBold, fontSize: 18, lineHeight: 22 },
-  small: { fontFamily: Fonts.mono, fontSize: 11, lineHeight: 14, color: SOFT },
+  small: { fontFamily: Fonts.mono, fontSize: 11, lineHeight: 14, color: p.soft },
   centerText: { textAlign: 'center' },
-  week: { height: 2, backgroundColor: LINE },
-  weekFill: { height: 2, backgroundColor: SOFT },
+  week: { height: 2, backgroundColor: p.line },
+  weekFill: { height: 2, backgroundColor: p.soft },
   stationTitle: { position: 'absolute', fontFamily: Fonts.monoBold, fontSize: 11, lineHeight: 16, letterSpacing: 0 },
   stationCount: { position: 'absolute' },
   node: { position: 'absolute', width: 12, height: 12 },
   walker: { position: 'absolute', left: 0, top: 0 },
   character: { width: SLOT_W, height: SLOT_H, alignItems: 'center', minHeight: Touch },
-  nameText: { width: 108, maxWidth: 108, flexShrink: 0, textAlign: 'center', color: INK, marginTop: 2 },
+  nameText: { width: 108, maxWidth: 108, flexShrink: 0, textAlign: 'center', color: p.ink, marginTop: 2 },
   gauge: { height: 12, marginTop: 2, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: Spacing.one },
   gaugeWide: { width: 108, maxWidth: 108, flexShrink: 0, justifyContent: 'center' },
   crans: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
   pipe: { position: 'absolute', left: 36, top: 26, width: 28, height: 20 },
   smoke: { position: 'absolute', left: 20, top: -12, width: 8, height: 12 },
   batRow: { flexDirection: 'row', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
-  fiche: { backgroundColor: '#1B1812', borderWidth: 2, borderColor: Accent.primary, padding: Spacing.three, gap: Spacing.one },
+  fiche: { backgroundColor: p.fiche, borderWidth: 2, borderColor: Accent.primary, padding: Spacing.three, gap: Spacing.one },
   ficheFloat: { position: 'absolute', right: Spacing.three, bottom: Spacing.three, width: 340, maxWidth: '90%' },
   ficheSheet: { position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as 'absolute', left: 0, right: 0, bottom: 0, borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0, paddingBottom: Spacing.four },
-  ficheTitle: { fontFamily: Fonts.monoBold, fontSize: 14, lineHeight: 20, color: INK, marginBottom: Spacing.one },
-  ficheBadge: { fontFamily: Fonts.monoBold, fontSize: 12, lineHeight: 16, color: GOLD },
+  ficheTitle: { fontFamily: Fonts.monoBold, fontSize: 14, lineHeight: 20, color: p.ink, marginBottom: Spacing.one },
+  ficheBadge: { fontFamily: Fonts.monoBold, fontSize: 12, lineHeight: 16, color: p.goldText },
   factRow: { flexDirection: 'row', gap: Spacing.two, alignItems: 'flex-start' },
-  factLabel: { fontFamily: Fonts.mono, fontSize: 12, lineHeight: 18, color: SOFT, width: 112 },
-  factValue: { fontFamily: Fonts.mono, fontSize: 12, lineHeight: 18, color: INK, flex: 1 },
+  factLabel: { fontFamily: Fonts.mono, fontSize: 12, lineHeight: 18, color: p.soft, width: 112 },
+  factValue: { fontFamily: Fonts.mono, fontSize: 12, lineHeight: 18, color: p.ink, flex: 1 },
   ficheButtons: { flexDirection: 'row', gap: Spacing.two, marginTop: Spacing.two },
   btn: { flex: 1, minHeight: Touch, alignItems: 'center', justifyContent: 'center' },
   btnText: { fontFamily: Fonts.monoBold, fontSize: 14 },
@@ -1102,22 +1171,34 @@ const styles = StyleSheet.create({
   brickGauge: { position: 'absolute', bottom: 3, left: 0, right: 0, alignItems: 'center' },
   packet: { position: 'absolute', left: 0, top: 0, width: 4, height: 4 },
   screenBox: { width: SCREEN_W, gap: 2 },
-  screenGlass: { width: SCREEN_W, height: 32, backgroundColor: '#0E0C09', borderWidth: 2, borderColor: LINE, padding: 3, overflow: 'hidden' },
-  emptyDot: { position: 'absolute', width: 8, height: 8, backgroundColor: LINE },
+  screenGlass: { width: SCREEN_W, height: 32, backgroundColor: p.glass, borderWidth: 2, borderColor: p.line, padding: 3, overflow: 'hidden' },
+  emptyDot: { position: 'absolute', width: 8, height: 8, backgroundColor: p.line },
   note: { textAlign: 'center' },
   infoLine: { minHeight: 32 },
   wallHead: { gap: 2, minHeight: 38 },
   wall: { flexDirection: 'row' },
   wallLabels: { width: 96 },
   wallLabel: { height: Touch, flexDirection: 'row', alignItems: 'center', gap: Spacing.one, paddingRight: Spacing.one },
-  chip: { width: 8, height: 8 },
+  chip: { width: 8, height: 8, borderWidth: p.brickBorderWidth, borderColor: p.brickBorder },
   wallScroll: { flex: 1 },
   wallRow: { flexDirection: 'row', height: Touch },
   brickTouch: { width: Touch, height: Touch, justifyContent: 'center', alignItems: 'center', paddingBottom: 4 },
-  brick: { width: 36, height: 20 },
+  brick: { width: 36, height: 20, borderWidth: p.brickBorderWidth, borderColor: p.brickBorder },
   brickTop: { position: 'absolute', left: 0, right: 0, top: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.28)' },
   brickBottom: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 4, backgroundColor: 'rgba(0,0,0,0.3)' },
   wallEmpty: { flexDirection: 'row', height: Touch, alignItems: 'center', gap: Spacing.two },
-  brickEmpty: { width: 36, height: 20, borderWidth: 1, borderColor: LINE, borderStyle: 'dashed' },
+  brickEmpty: { width: 36, height: 20, borderWidth: 1, borderColor: p.line, borderStyle: 'dashed' },
   live: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0, pointerEvents: 'none' },
-});
+  });
+}
+
+const STAGE_STYLES = {
+  light: makeStyles(STAGE_PALETTES.light),
+  dark: makeStyles(STAGE_PALETTES.dark),
+};
+
+/** Palette et styles de la scène, selon le thème résolu (Automatique, Clair ou Sombre). */
+function useStage() {
+  const scheme = useColorScheme();
+  return { pal: STAGE_PALETTES[scheme], styles: STAGE_STYLES[scheme] };
+}

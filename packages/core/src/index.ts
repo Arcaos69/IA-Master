@@ -31,3 +31,4 @@ export * from './agents.ts';
 export * from './markdown.ts';
 export * from './android-update.ts';
 export * from './dictation.ts';
+export * from './theme.ts';
