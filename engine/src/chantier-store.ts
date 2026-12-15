@@ -30,6 +30,7 @@ export type TaskPatch = Partial<
     | 'attention'
     | 'engine_id'
     | 'queued_at'
+    | 'depends_on'
   >
 >;
 

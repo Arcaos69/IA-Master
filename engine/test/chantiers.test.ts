@@ -69,6 +69,9 @@ async function harness(
     summary?: string;
     /** Choix des IA enregistré par l'utilisateur (absent = réglage par défaut). */
     choice?: Partial<AiChoice>;
+    /** Horloge et délai de file bloquée injectés (tests de la file arrêtée). */
+    now?: () => number;
+    stallMs?: number;
   } = {},
 ) {
   const root = Deno.makeTempDirSync({ prefix: 'ia-chantiers-' });
@@ -93,6 +96,8 @@ async function harness(
     chantierDir: (id) => `${root}/chantiers/${id}`,
     log: (m) => logs.push(m),
     maxParallel: o.maxParallel,
+    now: o.now,
+    stallMs: o.stallMs,
     mergeRetryMs: 0,
     flushEveryMs: 0,
   });
@@ -231,7 +236,8 @@ Deno.test('file à 2 (réglage maxParallel) : jamais plus de 2 chantiers en mêm
 });
 
 Deno.test('« après » : un chantier dont la dépendance n’est pas fusionnée ne démarre pas, sans bloquer les suivants ; il part une fois la dépendance fusionnée', async () => {
-  const h = await harness();
+  // Horloge fixée 5 min après le rapport : la file n'est pas « bloquée », donc aucun événement.
+  const h = await harness({ now: () => Date.parse('2026-12-09T10:05:00Z') });
   try {
     h.mem.addTask({ id: ID1, project_id: 'p1', title: 'Base', run_state: 'reported' });
     h.queue(ID2, 'Suite', { depends_on: ID1, queued_at: '2026-01-01T00:00:00.000Z' });
@@ -817,6 +823,95 @@ Deno.test('PR fusionnée hors du moteur : l’événement est écrit une seule f
     assertEquals(messages[0].chantier_id, ID1);
     assertStringIncludes(messages[0].content, 'la PR est fusionnée');
     assertEquals(messages.filter((m) => m.status === 'pending').length, 0, 'le Master n’est pas réveillé');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('PR fusionnée hors du moteur : le Master est réveillé seulement s’il reste une décision à prendre dans le projet', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'Apparence', { run_state: 'merged', engine_id: 'engine-1', pr_number: 72, updated_at: new Date().toISOString() });
+    h.queue(ID2, 'Cassé', { run_state: 'failed', engine_id: 'engine-2' });
+    await h.manager.tick();
+    const messages = h.mem.messagesOf(h.masterId);
+    assertEquals(messages.filter((m) => m.kind === 'event').length, 1);
+    assertEquals(messages.filter((m) => m.status === 'pending').length, 1, 'le Master est réveillé : un chantier échoué attend une décision');
+  } finally {
+    await h.clean();
+  }
+});
+
+/** 22 minutes après le rapport (l'horloge de la fausse base démarre à 10:00:00). */
+const LATER = () => Date.parse('2026-12-09T10:22:00Z');
+
+function stalledQueue(h: Awaited<ReturnType<typeof harness>>) {
+  h.queue(ID1, 'Page A', { run_state: 'reported', engine_id: 'engine-2', pr_number: 7 });
+  h.queue(ID2, 'Page B', { depends_on: ID1 });
+}
+
+Deno.test('file bloquée : alerte unique, Antoine prévenu par « attention », Master réveillé une seule fois', async () => {
+  const h = await harness({ now: LATER });
+  try {
+    stalledQueue(h);
+    for (let i = 0; i < 3; i++) await h.manager.tick();
+    const a = h.mem.tasks.get(ID1)!;
+    assertMatch(a.attention, /^La file est arrêtée : « Page B » attend « Page A »/);
+    assertEquals(a.run_state, 'reported');
+    assertEquals(h.mem.tasks.get(ID2)!.run_state, 'queued');
+    const events = h.mem.messagesOf(h.masterId).filter((m) => m.kind === 'event');
+    assertEquals(events.length, 1, 'une seule alerte malgré plusieurs ticks');
+    assertEquals(events[0].chantier_id, ID1);
+    assertStringIncludes(events[0].content, 'fusionner, corriger ou fermer');
+    assertEquals(h.mem.messagesOf(h.masterId).filter((m) => m.status === 'pending').length, 1, 'le Master est réveillé une fois');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('file bloquée : rien si le rapport est récent, si le Master est actif, ou si un chantier tourne', async () => {
+  // Rapport rendu il y a 5 minutes.
+  const recent = await harness({ now: () => Date.parse('2026-12-09T10:05:00Z') });
+  try {
+    stalledQueue(recent);
+    await recent.manager.tick();
+    assertEquals(recent.mem.tasks.get(ID1)!.attention, '');
+    assertEquals(recent.mem.messagesOf(recent.masterId).length, 0);
+  } finally {
+    await recent.clean();
+  }
+  // Le Master a écrit il y a 1 minute.
+  const active = await harness({ now: LATER });
+  try {
+    stalledQueue(active);
+    await active.mem.store.addMessage(active.masterId, { role: 'user', content: 'Alors ?' });
+    active.mem.messagesOf(active.masterId)[0].created_at = '2026-12-09T10:21:00.000Z';
+    await active.manager.tick();
+    assertEquals(active.mem.tasks.get(ID1)!.attention, '');
+    assertEquals(active.mem.messagesOf(active.masterId).length, 1);
+  } finally {
+    await active.clean();
+  }
+  // Un autre chantier du projet tourne.
+  const busy = await harness({ now: LATER });
+  try {
+    stalledQueue(busy);
+    busy.queue(ID3, 'Autre', { run_state: 'running', engine_id: 'engine-2' });
+    await busy.manager.tick();
+    assertEquals(busy.mem.tasks.get(ID1)!.attention, '');
+    assertEquals(busy.mem.messagesOf(busy.masterId).length, 0);
+  } finally {
+    await busy.clean();
+  }
+});
+
+Deno.test('file bloquée : une file sans dépendance en attente d’un rapport ne déclenche rien', async () => {
+  const h = await harness({ now: LATER });
+  try {
+    h.queue(ID1, 'Page A', { run_state: 'reported', engine_id: 'engine-2' });
+    await h.manager.tick();
+    assertEquals(h.mem.tasks.get(ID1)!.attention, '');
+    assertEquals(h.mem.messagesOf(h.masterId).length, 0);
   } finally {
     await h.clean();
   }

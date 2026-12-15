@@ -7,7 +7,11 @@
 import {
   abandonedDependencyMessage,
   buildChantierEvent,
-  type Dependency,
+  findStalledQueue,
+  hasPendingDecision,
+  STALL_MS,
+  STALLED_QUEUE_PREFIX,
+  stalledQueueMessage,
   type EngineProfile,
   masterAutoModelFor,
   MAX_PARALLEL_CHANTIERS,
@@ -35,6 +39,8 @@ export type ManagerDeps = Omit<WorkerDeps, 'busyProfiles' | 'onProfile'> & {
   mergeGiveUpMs?: number;
   pollMs?: number;
   now?: () => number;
+  /** Délai sans aucun mouvement au bout duquel une file qui attend une décision est dite bloquée (15 min par défaut). */
+  stallMs?: number;
 };
 
 /** Résultat d'une demande de fusion. */
@@ -308,9 +314,9 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
    * ou fermé, et ne bloquent pas les suivants. Si X est abandonné ou a échoué, le chantier reste en file avec l'explication
    * et le Master est prévenu une seule fois. Renvoie les chantiers qui peuvent démarrer.
    */
-  async function withoutWaiting(queued: readonly Task[]): Promise<Task[]> {
+  async function withoutWaiting(queued: readonly Task[]): Promise<{ ready: Task[]; waiting: Task[]; deps: ReadonlyMap<string, Task | null> }> {
     const ids = [...new Set(queued.map((t) => t.depends_on).filter((id): id is string => !!id))];
-    const deps = new Map<string, Dependency | null>();
+    const deps = new Map<string, Task | null>();
     for (const id of ids) deps.set(id, await store.task(id));
     const { ready, waiting, abandoned } = splitByDependency(queued, deps);
     const stuck = new Set(abandoned.map((a) => a.task.id));
@@ -329,7 +335,57 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       log(`⏸ Chantier « ${task.title} » en file : ${message}`);
       await announce(task, message, 'event');
     }
-    return ready;
+    return { ready, waiting, deps };
+  }
+
+  /** Alertes de file bloquée déjà faites : « id du chantier rapporté | updated_at ». Une seule par couple. */
+  const stallAlerted = new Set<string>();
+  const stallKey = (t: Pick<Task, 'id' | 'updated_at'>) => `${t.id}|${t.updated_at}`;
+  const BUSY_MESSAGE = ['pending', 'running', 'cancel_requested'];
+
+  /**
+   * File bloquée : rien ne tourne ni ne fusionne, un chantier en file attend (« après ») un chantier « rapporté » que
+   * personne n'a décidé depuis `stallMs`, et le Master est silencieux depuis autant de temps. Une seule alerte par
+   * rapport : Antoine est prévenu (le texte est posé en « attention » du chantier rapporté, ce qui déclenche la
+   * notification « À toi de jouer » existante) et le Master est réveillé une fois. Zéro appel d'IA tant que rien n'est bloqué.
+   */
+  async function stalledQueueTick(waiting: readonly Task[], waited: ReadonlyMap<string, Task | null>): Promise<void> {
+    if (waiting.length === 0 || running.size > 0 || watches.size > 0) return;
+    const stallMs = deps.stallMs ?? STALL_MS;
+    const pool = [...waiting, ...[...waited.values()].filter((t): t is Task => !!t)].filter(
+      (t) => !(t.run_state === 'reported' && (stallAlerted.has(stallKey(t)) || t.attention.startsWith(STALLED_QUEUE_PREFIX))),
+    );
+    const found = findStalledQueue(pool, now(), stallMs);
+    if (!found) return;
+    const { blocker, blocked, idleMs } = found;
+    const project = await store.projectTasks(blocker.project_id);
+    if (project.some((t) => t.run_state === 'running' || t.run_state === 'merging')) return;
+    const master = await store.masterChat(blocker.project_id);
+    if (!master) return;
+    const last = await store.lastMessage(master.id);
+    if (last && (BUSY_MESSAGE.includes(last.status) || now() - Date.parse(last.created_at) < stallMs)) return;
+    // Après un redémarrage du moteur : l'alerte est déjà dans la conversation du Master.
+    const told = (await store.recentMessages(master.id, 30)).some(
+      (m) => m.kind === 'event' && m.chantier_id === blocker.id && m.content.includes(STALLED_QUEUE_PREFIX) && Date.parse(m.created_at) >= Date.parse(blocker.updated_at),
+    );
+    stallAlerted.add(stallKey(blocker));
+    if (told) return;
+    const text = stalledQueueMessage(blocked.title, blocker.title, idleMs);
+    const row = await store.moveTask(blocker.id, ['reported'], { attention: text.slice(0, 1000) });
+    if (!row) return;
+    stallAlerted.add(stallKey(row));
+    log(`⚠ File bloquée : « ${blocked.title} » attend « ${blocker.title} » (rapport sans décision).`);
+    await announce(blocker, text, 'event', true);
+  }
+
+  /** Après une fusion : le Master n'est réveillé que s'il reste une décision à prendre dans le projet. */
+  async function wakeAfterMerge(task: Pick<Task, 'id' | 'project_id'>): Promise<boolean> {
+    try {
+      return hasPendingDecision(await store.projectTasks(task.project_id), task.id);
+    } catch (e) {
+      log(`Décision en attente non vérifiée : ${safeError(e)}`);
+      return false;
+    }
   }
 
   /** Vrai si une IA capable de faire des chantiers est prête ; sinon les chantiers en file sont expliqués et on s'arrête. */
@@ -355,7 +411,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
       // Les chantiers dont la reprise est programmée attendent l'heure prévue (le moteur de reprises les libère).
       const held = await heldTaskIds();
-      const queued = await withoutWaiting((await store.queuedTasks()).filter((t) => !held.has(t.id)));
+      const { ready: queued, waiting, deps: waited } = await withoutWaiting((await store.queuedTasks()).filter((t) => !held.has(t.id)));
+      await stalledQueueTick(waiting, waited).catch((e) => log(`File bloquée non vérifiée : ${safeError(e)}`));
       // Aucune IA capable de modifier le code : les chantiers restent en file, avec l'explication (une seule fois pour le Master).
       if (queued.length > 0 && !(await workerAvailable(queued))) return;
       for (const next of pickToStart(queued, running.size, max)) {
@@ -434,7 +491,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
         watches.delete(id);
         await store.moveTask(id, ['merging', 'reported'], { run_state: 'merged', attention: '' });
         await cleanup(id);
-        await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event', false);
+        await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event', await wakeAfterMerge(task));
       } else if (result.status === 'refused') {
         watches.delete(id);
         await store.moveTask(id, ['merging'], { run_state: 'reported' });
@@ -469,7 +526,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
         (m) => m.chantier_id === task.id && m.kind === 'event' && m.content.includes('fusionnée'),
       );
       mergeSeen.add(task.id);
-      if (!known) await announce(task, 'la PR est fusionnée.', 'event', false);
+      if (!known) await announce(task, 'la PR est fusionnée.', 'event', await wakeAfterMerge(task));
     }
   }
 
