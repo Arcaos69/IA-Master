@@ -4,7 +4,7 @@ import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } 
 
 import { createChantierManager, type ChantierManager, pickMasterProfile } from '../src/chantiers.ts';
 import type { GithubCall } from '../src/depot.ts';
-import { createGit } from '../src/git.ts';
+import { createGit, type GitRunner } from '../src/git.ts';
 import type { ToolRequest, ToolRunner } from '../src/job.ts';
 import { installKit } from '../src/worker.ts';
 import { memoryStore } from './fake-store.ts';
@@ -72,6 +72,8 @@ async function harness(
     /** Horloge et délai de file bloquée injectés (tests de la file arrêtée). */
     now?: () => number;
     stallMs?: number;
+    /** Enveloppe du git du moteur (pour simuler un fetch qui échoue). */
+    wrapGit?: (git: GitRunner) => GitRunner;
   } = {},
 ) {
   const root = Deno.makeTempDirSync({ prefix: 'ia-chantiers-' });
@@ -91,10 +93,11 @@ async function harness(
     profiles: () => profiles,
     runTool: fakeClaude(requests, o.script ?? ((req) => Deno.writeTextFileSync(`${req.cwd}/connexion.ts`, 'export const connexion = true;\n')), o.summary),
     github: fakeGithub(github, o.github),
-    git: createGit(root),
+    git: o.wrapGit ? o.wrapGit(createGit(root)) : createGit(root),
     remoteUrl: () => remote,
     chantierDir: (id) => `${root}/chantiers/${id}`,
     log: (m) => logs.push(m),
+    fetchRetryMs: 0,
     maxParallel: o.maxParallel,
     now: o.now,
     stallMs: o.stallMs,
@@ -510,7 +513,8 @@ Deno.test('correction : même session Claude Code, même dossier, même branche,
     assertEquals(second.worker_chat_id, chatId, 'même conversation');
     assertEquals(h.requests.length, 2);
     assertEquals(h.requests[1].resume, 'sess-1', 'même session Claude Code');
-    assertEquals(h.requests[1].prompt, 'Le test X échoue : corrige-le puis relance npm test.');
+    // Dès le second passage, le moteur prévient Claude Code que origin/main vient d'être mis à jour (rien de nouveau ici).
+    assertMatch(h.requests[1].prompt, /^Note d’IA Master : origin\/main vient d’être mis à jour par le moteur \(commit [0-9a-f]+\)\. Ta branche le contient déjà\. Ne lance pas git fetch : c’est refusé et inutile\.\n\s*\nLe test X échoue : corrige-le puis relance npm test\.$/);
     assertEquals(h.requests[1].cwd, h.requests[0].cwd, 'même dossier');
     assertStringIncludes(second.last_report, 'tentative 2');
     assertStringIncludes(second.last_report, 'correction.ts');
@@ -549,6 +553,97 @@ Deno.test('reprise, fusion propre : main est intégrée avant Claude Code, le pr
     assertStringIncludes(h.requests[1].prompt, 'fusionnée dans ta branche, sans conflit');
     assertStringIncludes(h.requests[1].prompt, 'Reprends le chantier');
     assertStringIncludes(await sh(h.remote, 'ls-tree', '--name-only', branch), 'autre.md');
+  } finally {
+    await h.clean();
+  }
+});
+
+/** Git dont les `failures` premiers « fetch » échouent (Infinity : tous), sans toucher au reste. */
+function flakyFetch(failures: number) {
+  const state = { fetches: 0 };
+  const wrap = (git: GitRunner): GitRunner => (args, o) => {
+    if (args.includes('fetch') && ++state.fetches <= failures) {
+      return Promise.resolve({ code: 128, stdout: '', stderr: `fatal: impossible de joindre le dépôt (${TOKEN})` });
+    }
+    return git(args, o);
+  };
+  return { state, wrap };
+}
+
+const NO_FETCH = 'Ne lance pas git fetch : c’est refusé et inutile.';
+
+Deno.test('reprise, fetch réussi, rien de nouveau : le prompt donne le commit et dit que la branche le contient', async () => {
+  const flaky = flakyFetch(0);
+  const h = await harness({ wrapGit: flaky.wrap });
+  try {
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+    const main = (await sh(h.remote, 'rev-parse', '--short', 'main')).trim();
+    const prompt = h.requests[1].prompt;
+    assertStringIncludes(prompt, `origin/main vient d’être mis à jour par le moteur (commit ${main}). Ta branche le contient déjà. ${NO_FETCH}`);
+    assertEquals(h.requests[0].prompt.includes('Note d’IA Master'), false, 'premier passage : aucune note');
+    assertEquals(flaky.state.fetches, 1);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('reprise, fetch réussi puis fusion : texte de fusion gardé, commit et consigne sur git fetch ajoutés', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    await advanceMain(h, 'autre.md', 'x\n');
+    const main = (await sh(h.remote, 'rev-parse', '--short', 'main')).trim();
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+    const prompt = h.requests[1].prompt;
+    assertStringIncludes(prompt, 'origin/main vient d’être fusionnée dans ta branche, sans conflit.');
+    assertStringIncludes(prompt, `origin/main a été mis à jour par le moteur (commit ${main}). ${NO_FETCH}`);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('reprise, fetch en échec puis réussi au second essai : aucune alerte', async () => {
+  const flaky = flakyFetch(1);
+  const h = await harness({ wrapGit: flaky.wrap });
+  try {
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+    assertEquals(flaky.state.fetches, 2);
+    assertStringIncludes(h.requests[1].prompt, 'vient d’être mis à jour par le moteur');
+    assertEquals(h.requests[1].prompt.includes('n’a pas pu mettre à jour'), false);
+    assertEquals(h.mem.tasks.get(ID1)!.last_report.includes('n’a pas pu être mis à jour'), false);
+    assertEquals(h.logs.some((l) => l.includes('n’a pas pu être mis à jour')), false);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('reprise, fetch en échec deux fois : journal, note au prompt, ligne dans le rapport, passage non bloqué, jeton absent', async () => {
+  const flaky = flakyFetch(Infinity);
+  const h = await harness({ wrapGit: flaky.wrap, script: (req, call) => Deno.writeTextFileSync(`${req.cwd}/${call === 1 ? 'connexion' : 'suite'}.ts`, `export const n = ${call};\n`) });
+  try {
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued' });
+    await h.run();
+    assertEquals(flaky.state.fetches, 2, 'un seul nouvel essai');
+    assertEquals(h.mem.stateOf(ID1), 'reported', 'passage non bloqué');
+    assertStringIncludes(
+      h.requests[1].prompt,
+      'Note d’IA Master : le moteur n’a pas pu mettre à jour origin/main : ta base date peut-être de ton passage précédent. Signale-le dans ton rapport.',
+    );
+    assertStringIncludes(h.mem.tasks.get(ID1)!.last_report, 'origin/main n’a pas pu être mis à jour avant ce passage : le diff peut être faux.');
+    assert(h.logs.some((l) => l.includes('origin/main n’a pas pu être mis à jour')));
+    assertEquals(filesContaining(h.root, [TOKEN, B64]), []);
+    assertEquals(h.logs.some((l) => l.includes(TOKEN)), false);
+    assertEquals(h.mem.tasks.get(ID1)!.last_report.includes(TOKEN), false);
   } finally {
     await h.clean();
   }
