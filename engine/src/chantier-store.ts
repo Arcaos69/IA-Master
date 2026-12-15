@@ -34,6 +34,15 @@ export type TaskPatch = Partial<
   >
 >;
 
+/**
+ * Chantier tel que la boucle des chantiers le lit toutes les 10 s : sans le prompt ni le rapport (jusqu'à 100 000
+ * caractères chacun). Les relire à chaque tour faisait exploser le trafic sortant de Supabase (quota gratuit dépassé,
+ * 15/12/2026). Le chantier complet est relu par `moveTask` au moment de le lancer.
+ */
+export type TaskSummary = Omit<Task, 'prompt' | 'last_report'>;
+export const TASK_SUMMARY_COLUMNS =
+  'id, owner_id, project_id, title, description, kind, status, position, recommended_model_id, chosen_model_id, channel, run_state, attempt, branch, pr_number, pr_url, worker_chat_id, attention, engine_id, queued_at, depends_on, finished_at, created_at, updated_at';
+
 export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string; depends_on?: string | null };
 
 export type NewMessage = {
@@ -66,9 +75,9 @@ export interface ChantierStore {
   task(id: string): Promise<Task | null>;
   projectTasks(projectId: string): Promise<Task[]>;
   /** Chantiers en file d'attente que ce moteur peut prendre (sans moteur, ou déjà à lui). */
-  queuedTasks(): Promise<Task[]>;
-  /** Chantiers de ce moteur dans l'un de ces états. */
-  myTasks(states: readonly RunState[]): Promise<Task[]>;
+  queuedTasks(): Promise<TaskSummary[]>;
+  /** Chantiers de ce moteur dans l'un de ces états (modifiés depuis `updatedSince` s'il est donné). */
+  myTasks(states: readonly RunState[], updatedSince?: string): Promise<TaskSummary[]>;
   taskStates(ids: readonly string[]): Promise<Record<string, RunState>>;
   createTask(task: NewTask): Promise<Task>;
   /** Passage conditionnel (compare-and-set) : renvoie la ligne mise à jour, ou null si l'état n'était plus `from`. */
@@ -129,7 +138,7 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
     async queuedTasks() {
       const { data, error } = await db
         .from('tasks')
-        .select('*')
+        .select(TASK_SUMMARY_COLUMNS)
         .eq('run_state', 'queued')
         .or(`engine_id.is.null,engine_id.eq.${engineId}`)
         .order('queued_at')
@@ -137,8 +146,10 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
       fail('File des chantiers illisible', error);
       return data ?? [];
     },
-    async myTasks(states) {
-      const { data, error } = await db.from('tasks').select('*').eq('engine_id', engineId).in('run_state', [...states]);
+    async myTasks(states, updatedSince) {
+      let query = db.from('tasks').select(TASK_SUMMARY_COLUMNS).eq('engine_id', engineId).in('run_state', [...states]);
+      if (updatedSince) query = query.gte('updated_at', updatedSince);
+      const { data, error } = await query;
       fail('Chantiers du moteur illisibles', error);
       return data ?? [];
     },

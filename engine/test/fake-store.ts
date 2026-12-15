@@ -83,7 +83,12 @@ export function memoryStore(engineId = 'engine-1') {
           .sort((a, b) => (a.queued_at ?? '').localeCompare(b.queued_at ?? ''))
           .map(cloneTask),
       ),
-    myTasks: (states) => Promise.resolve([...tasks.values()].filter((t) => t.engine_id === engineId && states.includes(t.run_state)).map(cloneTask)),
+    myTasks: (states, updatedSince) =>
+      Promise.resolve(
+        [...tasks.values()]
+          .filter((t) => t.engine_id === engineId && states.includes(t.run_state) && (!updatedSince || t.updated_at >= updatedSince))
+          .map(cloneTask),
+      ),
     taskStates: (ids) => Promise.resolve(Object.fromEntries(ids.filter((id) => tasks.has(id)).map((id) => [id, tasks.get(id)!.run_state]))),
     createTask: (t: NewTask) => Promise.resolve(cloneTask(addTask({ ...t, status: 'in_progress', run_state: 'queued', attempt: 0 }))),
     moveTask(id, from, patch: TaskPatch) {
