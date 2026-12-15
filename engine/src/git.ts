@@ -139,6 +139,13 @@ export async function fetchDefault(git: GitRunner, dir: string, defaultBranch: s
   return r?.code === 0;
 }
 
+/** Commit (forme courte) de `origin/<défaut>` tel qu'il est dans le dossier, ou null s'il n'existe pas. */
+export async function defaultCommit(git: GitRunner, dir: string, defaultBranch: string): Promise<string | null> {
+  const r = await git(['rev-parse', '--short', '--verify', '-q', `origin/${defaultBranch}`], { cwd: dir }).catch(() => null);
+  const sha = r?.code === 0 ? r.stdout.trim() : '';
+  return /^[0-9a-f]{4,40}$/.test(sha) ? sha : null;
+}
+
 /** Résultat de la fusion de la branche par défaut dans la branche du chantier. */
 export type MergeResult =
   | { status: 'up_to_date' }

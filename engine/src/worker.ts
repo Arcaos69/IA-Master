@@ -35,6 +35,7 @@ import {
   commitsAhead,
   conflictLeftovers,
   currentBranch,
+  defaultCommit,
   diffStat,
   diffText,
   fetchDefault,
@@ -64,6 +65,8 @@ export type WorkerDeps = {
   /** Appelé dès que le compte Claude du chantier est choisi. */
   onProfile?: (taskId: string, profileId: string) => void;
   log: (message: string) => void;
+  /** Pause avant le second essai du fetch de la branche par défaut (ms ; 2000 par défaut, 0 dans les tests). */
+  fetchRetryMs?: number;
   flushEveryMs?: number;
   /** Mesures de quotas, relève avant lancement et programmation des reprises (voir JobDeps) : absents = pas de bascule anticipée. */
   quotas?: JobDeps['quotas'];
@@ -163,21 +166,49 @@ function prBody(task: Task, summary: string): string {
   ].join('\n');
 }
 
-/** Consigne placée en tête du prompt quand le moteur vient de fusionner (ou n'a pas pu finir) la branche par défaut. */
-function mergeNote(merge: MergeResult | null, defaultBranch: string): string {
-  if (merge?.status === 'merged') {
-    return `Note d’IA Master : origin/${defaultBranch} vient d’être fusionnée dans ta branche, sans conflit.`;
+/** Ce que le moteur a fait de origin/<défaut> avant un passage qui n'est pas le premier. */
+export type FetchState = { ok: true; commit: string | null } | { ok: false };
+
+/** Nombre d'essais du fetch, et pause par défaut entre les deux (réglable : `fetchRetryMs`). */
+const FETCH_RETRY_MS = 2000;
+
+/** Consigne placée en tête du prompt : état de origin/<défaut> (mis à jour ou non par le moteur) et fusion éventuelle. */
+export function mergeNote(merge: MergeResult | null, defaultBranch: string, fetch: FetchState | null = null): string {
+  const origin = `origin/${defaultBranch}`;
+  const noFetch = 'Ne lance pas git fetch : c’est refusé et inutile.';
+  const at = fetch?.ok && fetch.commit ? ` (commit ${fetch.commit})` : '';
+  const lines: string[] = [];
+  if (fetch && !fetch.ok) {
+    lines.push(
+      `Note d’IA Master : le moteur n’a pas pu mettre à jour ${origin} : ta base date peut-être de ton passage précédent. Signale-le dans ton rapport.`,
+    );
   }
-  if (merge?.status !== 'conflict') return '';
-  const what = merge.files.length
-    ? [`Fichiers en conflit :`, ...merge.files.map((f) => `- ${f}`)]
-    : ['Aucun fichier n’est signalé en conflit : vérifie qu’il ne reste aucun marqueur.'];
-  return [
-    `Note d’IA Master : la fusion de origin/${defaultBranch} dans ta branche est en cours, à terminer avant le reste.`,
-    ...what,
-    'Résous les conflits en gardant les deux intentions, retire tous les marqueurs, puis fais « git add » des fichiers résolus.',
-    'Ne committe pas : le moteur termine la fusion.',
-  ].join('\n');
+  if (merge?.status === 'merged') {
+    lines.push(`Note d’IA Master : ${origin} vient d’être fusionnée dans ta branche, sans conflit.`);
+    if (fetch?.ok) lines.push(`${origin} a été mis à jour par le moteur${at}. ${noFetch}`);
+  } else if (merge?.status === 'conflict') {
+    const what = merge.files.length
+      ? [`Fichiers en conflit :`, ...merge.files.map((f) => `- ${f}`)]
+      : ['Aucun fichier n’est signalé en conflit : vérifie qu’il ne reste aucun marqueur.'];
+    lines.push(
+      `Note d’IA Master : la fusion de ${origin} dans ta branche est en cours, à terminer avant le reste.`,
+      ...what,
+      'Résous les conflits en gardant les deux intentions, retire tous les marqueurs, puis fais « git add » des fichiers résolus.',
+      'Ne committe pas : le moteur termine la fusion.',
+    );
+    if (fetch?.ok) lines.push(`${origin} a été mis à jour par le moteur${at}. ${noFetch}`);
+  } else if (fetch?.ok) {
+    const contained = merge?.status === 'up_to_date' ? ' Ta branche le contient déjà.' : '';
+    lines.push(`Note d’IA Master : ${origin} vient d’être mis à jour par le moteur${at}.${contained} ${noFetch}`);
+  }
+  return lines.join('\n');
+}
+
+/** Fetch de la branche par défaut avec un nouvel essai après une courte pause. Vrai si l'un des deux a réussi. */
+async function fetchWithRetry(deps: WorkerDeps, code: string, defaultBranch: string, token: string): Promise<boolean> {
+  if (await fetchDefault(deps.git, code, defaultBranch, token)) return true;
+  await new Promise((resolve) => setTimeout(resolve, deps.fetchRetryMs ?? FETCH_RETRY_MS));
+  return await fetchDefault(deps.git, code, defaultBranch, token);
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +228,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   // 1. Le code : cloné au premier passage, remis à jour ensuite (le jeton ne sert que le temps de ces commandes).
   let defaultBranch = '';
   let merge: MergeResult | null = null;
+  let fetchState: FetchState | null = null;
   {
     const credentials = await github({ action: 'push_token', task_id: task.id });
     if (!credentials.ok) return failed(`GitHub : ${credentials.message}`);
@@ -205,7 +237,13 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
     if (!token || !defaultBranch) return failed('GitHub n’a pas donné les accès nécessaires au chantier.');
     try {
       if (await exists(join(code, '.git'))) {
-        await fetchDefault(git, code, defaultBranch, token);
+        // Claude Code n'a pas le droit de lancer git fetch : c'est au moteur de garder origin/<défaut> à jour.
+        if (await fetchWithRetry(deps, code, defaultBranch, token)) {
+          fetchState = { ok: true, commit: await defaultCommit(git, code, defaultBranch) };
+        } else {
+          fetchState = { ok: false };
+          deps.log(`↳ origin/${defaultBranch} n’a pas pu être mis à jour (2 essais) : le passage continue sur l’ancienne version.`);
+        }
         if ((await currentBranch(git, code)) !== task.branch) {
           const r = await git(['checkout', task.branch], { cwd: code });
           if (r.code !== 0) throw new Error('la branche du chantier est introuvable dans le dossier de travail');
@@ -287,7 +325,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       profiles: deps.profiles,
       runTool: deps.runTool,
       workspace: () => code,
-      promptPrefix: mergeNote(merge, defaultBranch),
+      promptPrefix: mergeNote(merge, defaultBranch, fetchState),
       flushEveryMs: deps.flushEveryMs,
       quotas: deps.quotas,
       refreshQuotas: deps.refreshQuotas,
@@ -304,6 +342,9 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
 
   // 4. Committer, vérifier, pousser, ouvrir la PR.
   const problems: string[] = [];
+  if (fetchState && !fetchState.ok) {
+    problems.push(`origin/${defaultBranch} n’a pas pu être mis à jour avant ce passage : le diff peut être faux.`);
+  }
   let stat = '';
   let diff = '';
   let prNumber: number | null = null;
