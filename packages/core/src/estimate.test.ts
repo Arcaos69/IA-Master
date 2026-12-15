@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { QuotaReading } from './database.ts';
+import {
+  clockText,
+  creditsResumeAt,
+  DEFAULT_REFERENCE,
+  estimateFinish,
+  estimateLines,
+  explainShift,
+  formatEstimateAt,
+  quantile,
+  referenceFrom,
+  roundTo5,
+  samplesFromRows,
+  type EstimateCard,
+  type HistorySample,
+} from './estimate.ts';
+
+const MIN = 60_000;
+const NOW = new Date(2026, 11, 15, 14, 0, 0).getTime();
+const iso = (ms: number) => new Date(ms).toISOString();
+
+let n = 0;
+function card(over: Partial<EstimateCard> = {}): EstimateCard {
+  n += 1;
+  return {
+    id: `c${n}`,
+    projectId: 'p1',
+    state: 'queued',
+    attempt: 0,
+    elapsedMs: 0,
+    queuedAt: iso(NOW - 60 * MIN + n * 1000),
+    dependsOn: null,
+    column: 'queued',
+    ...over,
+  };
+}
+
+const reading = (over: Partial<QuotaReading>): QuotaReading => ({
+  id: 'q', owner_id: 'u', engine_id: 'e', profile_id: 'claude-1', tool: 'claude', window: 'five_hour', label: '5 heures',
+  status: 'allowed', used_pct: 40, resets_at: iso(NOW + 120 * MIN), source: 'officiel', measured_at: iso(NOW - MIN), ...over,
+});
+
+const est = (cards: EstimateCard[], extra: Partial<Parameters<typeof estimateFinish>[0]> = {}) =>
+  estimateFinish({ cards, history: [], readings: [], now: NOW, ...extra });
+
+// Sans historique : 25 min par passage, 1,5 passage, 10 min de relecture + fusion.
+test('rien d’ouvert : null (fusionné, brouillon, ou tout bloqué)', () => {
+  assert.equal(est([]), null);
+  assert.equal(est([card({ state: 'merged', column: null })]), null);
+  assert.equal(est([card({ state: 'failed', column: 'review' })]), null);
+});
+
+test('un chantier en cours à moitié : reste du passage + passage attendu + fin', () => {
+  const run = card({ state: 'running', column: 'running', attempt: 1, elapsedMs: 12.5 * MIN });
+  const e = est([run])!;
+  // 12,5 min restantes + 0,5 passage (12,5) + 10 min de fin = 35 min.
+  assert.equal(e.finishAt, NOW + 35 * MIN);
+  assert.equal(e.remaining, 1);
+  assert.equal(e.rough, true);
+  assert.ok(e.low <= e.finishAt && e.finishAt <= e.high);
+  assert.deepEqual(e.perChantier.get(run.id), { startAt: NOW - 12.5 * MIN, endAt: NOW + 35 * MIN });
+});
+
+test('un passage qui dépasse la médiane compte au moins 5 minutes de plus', () => {
+  const run = card({ state: 'running', column: 'running', attempt: 1, elapsedMs: 60 * MIN });
+  assert.equal(est([run])!.finishAt, NOW + (5 + 12.5 + 10) * MIN);
+});
+
+test('une file de 3 : les durées s’additionnent, un chantier après l’autre', () => {
+  const [a, b, c] = [card(), card(), card()];
+  const e = est([c, a, b])!;
+  assert.equal(e.remaining, 3);
+  assert.deepEqual(e.perChantier.get(a.id), { startAt: NOW, endAt: NOW + 47.5 * MIN });
+  assert.deepEqual(e.perChantier.get(b.id), { startAt: NOW + 37.5 * MIN, endAt: NOW + 85 * MIN });
+  assert.equal(e.finishAt, NOW + 122.5 * MIN);
+});
+
+test('« après X » passe après X, même si X est plus récent', () => {
+  const later = card({ queuedAt: iso(NOW) });
+  const first = card({ queuedAt: iso(NOW - 120 * MIN), dependsOn: later.id });
+  const e = est([first, later])!;
+  assert.ok(e.perChantier.get(first.id)!.startAt >= e.perChantier.get(later.id)!.endAt);
+});
+
+test('une correction relancée : la fin recule et on dit pourquoi', () => {
+  const id = 'x';
+  const review = card({ id, state: 'reported', column: 'review', attempt: 1, elapsedMs: 0 });
+  const fixing = card({ id, state: 'queued', column: 'correction', attempt: 1 });
+  const before = est([review])!;
+  const after = est([fixing])!;
+  assert.equal(before.finishAt, NOW + 10 * MIN);
+  assert.equal(after.finishAt, NOW + 35 * MIN);
+  assert.ok(after.finishAt > before.finishAt);
+  assert.deepEqual(after.corrections, [id]);
+  assert.equal(explainShift(before, after), 'Repoussée de 25 min : une correction a été relancée');
+});
+
+test('un chantier qui va plus vite que prévu : la fin avance', () => {
+  const slow = est([card({ id: 'y', state: 'running', column: 'running', attempt: 1, elapsedMs: 0 })])!;
+  const fast = est([card({ id: 'y', state: 'running', column: 'running', attempt: 1, elapsedMs: 20 * MIN })])!;
+  assert.ok(fast.finishAt < slow.finishAt);
+  assert.equal(explainShift(slow, fast), 'Avancée de 20 min');
+  assert.equal(explainShift(slow, { ...slow, finishAt: slow.finishAt + 5 * MIN }), null);
+});
+
+test('crédits épuisés : le prochain démarrage attend la remise à zéro la plus proche', () => {
+  const full = (profile: string, resetMin: number) =>
+    reading({ profile_id: profile, status: 'rejected', used_pct: 100, resets_at: iso(NOW + resetMin * MIN) });
+  const readings = [full('claude-1', 90), full('claude-2', 150)];
+  const q = card();
+  const e = est([q], { readings })!;
+  assert.equal(e.resumeAt, NOW + 90 * MIN);
+  assert.equal(e.perChantier.get(q.id)!.startAt, NOW + 90 * MIN);
+  assert.equal(e.finishAt, NOW + (90 + 37.5 + 10) * MIN);
+  const free = est([q], { readings: [full('claude-1', 90), reading({ profile_id: 'claude-2', used_pct: 30 })] })!;
+  assert.equal(free.resumeAt, null);
+  assert.equal(free.finishAt, NOW + 47.5 * MIN);
+  assert.equal(explainShift(free, e), 'Repoussée : crédits Claude épuisés jusqu’à 15 h 30');
+  assert.equal(creditsResumeAt([], NOW), null);
+  // Une mesure dont la remise à zéro est passée n'est plus valable.
+  assert.equal(creditsResumeAt([full('claude-1', -5)], NOW), null);
+});
+
+test('historique vide ou court : valeurs par défaut et estimation grossière', () => {
+  const ref = referenceFrom([], NOW);
+  assert.equal(ref.rough, true);
+  assert.deepEqual(ref.pass, DEFAULT_REFERENCE.pass);
+  assert.equal(est([card()])!.rough, true);
+  const two = [sample('a', 'p1', 1), sample('b', 'p1', 2)];
+  assert.equal(referenceFrom(two, NOW).rough, true);
+});
+
+function sample(id: string, projectId: string, daysAgo: number, over: Partial<HistorySample> = {}): HistorySample {
+  return { id, projectId, finishedAt: iso(NOW - daysAgo * 24 * 60 * MIN), attempts: 1, passMs: [20 * MIN], tailMs: 4 * MIN, ...over };
+}
+
+test('historique : médianes (un chantier exceptionnel ne fausse rien) et quartiles', () => {
+  const history = [
+    sample('a', 'p1', 1, { passMs: [10 * MIN] }),
+    sample('b', 'p1', 2, { passMs: [20 * MIN] }),
+    sample('c', 'p1', 3, { passMs: [30 * MIN] }),
+    sample('d', 'p1', 4, { passMs: [20 * MIN, 600 * MIN], attempts: 3, tailMs: 400 * MIN }),
+    sample('e', 'p1', 5, { passMs: [20 * MIN] }),
+  ];
+  const ref = referenceFrom(history, NOW);
+  assert.equal(ref.rough, false);
+  assert.equal(ref.pass.mid, 20 * MIN);
+  assert.equal(ref.attempts.mid, 1);
+  assert.equal(ref.tail.mid, 4 * MIN);
+  assert.ok(ref.pass.low <= ref.pass.mid && ref.pass.mid <= ref.pass.high);
+  const e = est([card()], { history })!;
+  assert.equal(e.finishAt, NOW + 24 * MIN);
+  assert.equal(e.rough, false);
+  assert.ok(e.low <= e.finishAt && e.finishAt <= e.high);
+  assert.ok(e.high > e.low);
+});
+
+test('historique : plus vieux que 30 jours ignoré ; projet filtré seulement avec 5 chantiers', () => {
+  const old = Array.from({ length: 6 }, (_, i) => sample(`o${i}`, 'p1', 40 + i));
+  assert.equal(referenceFrom(old, NOW).samples, 0);
+  const mine = Array.from({ length: 5 }, (_, i) => sample(`m${i}`, 'p1', 1 + i, { passMs: [10 * MIN] }));
+  const others = Array.from({ length: 5 }, (_, i) => sample(`t${i}`, 'p2', 1 + i, { passMs: [40 * MIN] }));
+  assert.equal(referenceFrom([...mine, ...others], NOW, 'p1').pass.mid, 10 * MIN);
+  assert.equal(referenceFrom([...mine, ...others], NOW, 'p1').scope, 'projet');
+  assert.equal(referenceFrom([...mine.slice(0, 4), ...others], NOW, 'p1').scope, 'tous');
+});
+
+test('lignes de la requête légère : seul le nombre de passages est connu', () => {
+  const rows = [1, 2, 2, 3].map((attempt, i) => ({ id: `r${i}`, project_id: 'p1', attempt, finished_at: iso(NOW - i * 60 * MIN) }));
+  const ref = referenceFrom(samplesFromRows(rows), NOW);
+  assert.equal(ref.attempts.mid, 2);
+  assert.equal(ref.pass.mid, DEFAULT_REFERENCE.pass.mid); // pas de durée de passage : défaut
+  assert.equal(ref.rough, true);
+  assert.equal(samplesFromRows([{ id: 'z', project_id: 'p1', attempt: 1, finished_at: null }]).length, 0);
+});
+
+test('dépendance bloquée : un échec, et ce qui l’attend, ne sont pas comptés', () => {
+  const failed = card({ state: 'failed', column: 'review', attempt: 1 });
+  const stuck = card({ dependsOn: failed.id });
+  const stuckToo = card({ dependsOn: stuck.id });
+  const fine = card();
+  const e = est([failed, stuck, stuckToo, fine])!;
+  assert.equal(e.remaining, 1);
+  assert.deepEqual([...e.blocked].sort(), [failed.id, stuck.id, stuckToo.id].sort());
+  assert.equal(e.finishAt, NOW + 47.5 * MIN);
+  assert.equal(est([failed, stuck]), null);
+});
+
+test('filtre par projet : les chantiers des autres projets placés avant comptent', () => {
+  const other = card({ projectId: 'p2', queuedAt: iso(NOW - 120 * MIN) });
+  const mine = card({ projectId: 'p1', queuedAt: iso(NOW - 10 * MIN) });
+  const alone = est([mine], { projectId: 'p1' })!;
+  const behind = est([other, mine], { projectId: 'p1' })!;
+  assert.equal(alone.finishAt, NOW + 47.5 * MIN);
+  assert.equal(behind.finishAt, NOW + (37.5 + 47.5) * MIN);
+  assert.equal(behind.remaining, 1);
+  // Le projet p2 passe en premier : sa fin est celle de son chantier seul.
+  assert.equal(est([other, mine], { projectId: 'p2' })!.finishAt, NOW + 47.5 * MIN);
+  assert.equal(est([other], { projectId: 'p1' }), null);
+});
+
+test('relecture et fusion avancent pendant que le suivant travaille', () => {
+  const merging = card({ state: 'merging', column: 'merging', attempt: 1 });
+  const queued = card();
+  const e = est([merging, queued])!;
+  assert.equal(e.perChantier.get(merging.id)!.endAt, NOW + 4 * MIN);
+  assert.equal(e.perChantier.get(queued.id)!.startAt, NOW);
+});
+
+test('textes : arrondi à 5 min, jour ajouté, fourchette', () => {
+  assert.equal(roundTo5(NOW + 2 * MIN + 31_000), NOW + 5 * MIN);
+  assert.equal(clockText(new Date(2026, 11, 15, 16, 41).getTime()), '16 h 40');
+  assert.equal(formatEstimateAt(new Date(2026, 11, 15, 16, 41).getTime(), NOW), 'vers 16 h 40');
+  assert.equal(formatEstimateAt(new Date(2026, 11, 16, 9, 15).getTime(), NOW), 'demain vers 9 h 15');
+  assert.equal(formatEstimateAt(new Date(2026, 11, 18, 9, 15).getTime(), NOW), 'vendredi vers 9 h 15');
+  const e = est([card({ state: 'running', column: 'running', attempt: 1, elapsedMs: 12.5 * MIN })])!;
+  const lines = estimateLines(e, NOW);
+  assert.equal(lines.main, 'Fin estimée : vers 14 h 35 (dans 35 min) · 1 chantier');
+  assert.equal(lines.range, 'entre 14 h 10 et 15 h 30');
+  assert.equal(lines.rough, 'estimation grossière, peu d’historique');
+  assert.equal(quantile([1, 2, 3, 4], 0.5), 2.5);
+});
