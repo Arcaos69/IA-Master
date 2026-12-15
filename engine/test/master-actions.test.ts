@@ -419,6 +419,38 @@ Deno.test('note et question : la note est ajoutée aux prochaines étapes, la qu
   }
 });
 
+Deno.test('reagir : résultat « done » avec l’emoji, rien d’autre n’est écrit, pas de message automatique', async () => {
+  const h = harness();
+  try {
+    const { results, messageId } = await h.run(block('reagir', { emoji: '👍' }));
+    assertEquals(results, [{ kind: 'reagir', status: 'done', message: '👍' }]);
+    assertEquals(h.mem.messages.find((m) => m.id === messageId)!.actions, results);
+    assertEquals(h.mem.tasks.size, 0);
+    assertEquals(h.mem.notes.length, 0);
+    assertEquals(h.calls.length, 0);
+    // Aucun message automatique renvoyé au Master.
+    assertEquals(h.mem.messagesOf(h.masterId).some((m) => m.kind === 'event'), false);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('reagir : emoji hors liste ou clé en trop refusés, un seul bloc par réponse', async () => {
+  const h = harness();
+  try {
+    const { results } = await h.run(
+      [block('reagir', { emoji: '😂' }), block('reagir', { emoji: '👍', texte: 'x' }), block('reagir', { emoji: '✅' }), block('reagir', { emoji: '🙏' })].join('\n'),
+    );
+    assertEquals(results.map((r) => r.status), ['invalid', 'invalid', 'done', 'refused']);
+    assertMatch(results[0].message, /« emoji » non autorisé/);
+    assertMatch(results[1].message, /clé inconnue/);
+    assertEquals(results[2].message, '✅');
+    assertMatch(results[3].message, /Un seul bloc « reagir »/);
+  } finally {
+    await h.stop();
+  }
+});
+
 Deno.test('blocs invalides : jamais exécutés, l’erreur est montrée et renvoyée au Master', async () => {
   const h = harness();
   try {
@@ -447,12 +479,12 @@ Deno.test('blocs invalides : jamais exécutés, l’erreur est montrée et renvo
   }
 });
 
-Deno.test('plus de 8 blocs : les suivants sont refusés', async () => {
+Deno.test('plus de 9 blocs : les suivants sont refusés', async () => {
   const h = harness();
   try {
-    const { results } = await h.run(Array.from({ length: 10 }, (_, i) => block('note', { texte: `Étape ${i}` })).join('\n'));
-    assertEquals(results.map((r) => r.status), [...Array(8).fill('done'), 'invalid', 'invalid']);
-    assertEquals(h.mem.notes.length, 8);
+    const { results } = await h.run(Array.from({ length: 11 }, (_, i) => block('note', { texte: `Étape ${i}` })).join('\n'));
+    assertEquals(results.map((r) => r.status), [...Array(9).fill('done'), 'invalid', 'invalid']);
+    assertEquals(h.mem.notes.length, 9);
   } finally {
     await h.stop();
   }

@@ -35,6 +35,7 @@ const KIND_LABELS: Record<BlockKind, string> = {
   note: 'Prochaine étape',
   terminer: 'Étape terminée',
   question: 'Question pour toi',
+  reagir: 'Réaction',
 };
 
 /** Où en est l'exécution du bloc quand le moteur n'a pas encore écrit son résultat. */
@@ -86,6 +87,8 @@ function actionTitle(parsed: ParsedBlock): string {
       return `Étape ${block.etape}`;
     case 'question':
       return parseQuestion(block.texte).question;
+    case 'reagir':
+      return block.emoji;
   }
 }
 
@@ -120,7 +123,11 @@ export function ActionCard({
       ? asked.why && `Pourquoi : ${asked.why}`
       : block?.kind === 'note'
         ? ''
-        : result?.message;
+        : block?.kind === 'reagir'
+          ? result?.status === 'done'
+            ? ''
+            : result?.message
+          : result?.message;
   const chantierId = result?.chantier_id;
   return (
     <View

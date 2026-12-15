@@ -8,6 +8,7 @@
 import {
   type Database,
   failedMessage,
+  isReactionContent,
   latestQuestion,
   mergedMessage,
   parseMasterBlocks,
@@ -236,6 +237,10 @@ async function onReply(deps: PushDeps, config: Config, id: string): Promise<Push
   if (chat.kind === 'master' && (await answersAutomaticMessage(db, message.chat_id))) {
     // Le Master qui relit un rapport tout seul ne dérange pas : fusion, question ou échec ont leurs notifications.
     return { status: 200, body: { skipped: 'réponse automatique' } };
+  }
+  // Le Master n'a fait que réagir d'un emoji au message d'Antoine : rien à lire, pas de notification.
+  if (chat.kind === 'master' && isReactionContent(message.content)) {
+    return { status: 200, body: { skipped: 'réaction' } };
   }
   // Le Master pose une question : seule la notification de la question part (pas de doublon), sauf si « À toi de jouer »
   // est coupé. On lit le texte de la réponse : le moteur n'écrit le résultat des actions qu'après l'avoir terminée.

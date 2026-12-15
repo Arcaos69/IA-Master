@@ -366,6 +366,18 @@ Deno.test('réponses : pas de notification pour la session de travail ni pour le
   }));
   assertEquals((await asked.call(asked.internal({ type: 'reply', id: 'a1' }))).body.sent, 2);
   assertEquals(asked.sent[0].message.type, 'reply');
+
+  // Le Master ne fait que réagir d'un emoji : pas de notification ; avec du texte en plus, elle part.
+  const reacted = setup(masterSeed({
+    chat_messages: [
+      { id: 'u1', owner_id: OWNER, chat_id: 'cm', role: 'user', status: 'done', kind: 'text', content: 'Merci' },
+      { id: 'a1', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: '```reagir\n{"emoji":"👍"}\n```' },
+      { id: 'a2', owner_id: OWNER, chat_id: 'cm', role: 'assistant', status: 'done', content: 'Avec plaisir !\n\n```reagir\n{"emoji":"👍"}\n```' },
+    ],
+  }));
+  assertEquals((await reacted.call(reacted.internal({ type: 'reply', id: 'a1' }))).body, { skipped: 'réaction' });
+  assertEquals(reacted.sent.length, 0);
+  assertEquals((await reacted.call(reacted.internal({ type: 'reply', id: 'a2' }))).body.sent, 2);
 });
 
 Deno.test('réglages : chaque nouveau type a son interrupteur', async () => {

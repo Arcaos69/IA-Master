@@ -9,6 +9,7 @@
 //   ```note       {"texte": "…"}                              ajouter une « prochaine étape »
 //   ```terminer   {"etape": "1a2b3c4d"}                       marquer une prochaine étape comme faite (elle disparaît)
 //   ```question   {"texte": "…"}                              demander une décision à Antoine
+//   ```reagir     {"emoji": "👍"}                             réagir d'un emoji au message d'Antoine (au plus un par réponse)
 //
 // L'analyse est stricte : un seul objet JSON par bloc, types vérifiés, aucune clé inconnue. Un bloc invalide n'est pas
 // exécuté : l'erreur est renvoyée au Master (et affichée à Antoine), jamais ignorée en silence.
@@ -16,7 +17,15 @@
 /** Valeur de « apres » qui désigne le chantier créé juste avant, dans la même réponse. */
 export const PREVIOUS_CHANTIER = 'precedent';
 
-export const BLOCK_KINDS =['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'terminer', 'question'] as const;
+/** Emojis que le Master peut poser en réaction sur un message d'Antoine (liste fermée). */
+export const REACTION_EMOJIS = ['👍', '✅', '👌', '👀', '🙏'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export function isReactionEmoji(value: unknown): value is ReactionEmoji {
+  return typeof value === 'string' && (REACTION_EMOJIS as readonly string[]).includes(value);
+}
+
+export const BLOCK_KINDS =['chantier', 'corriger', 'fusionner', 'fermer', 'note', 'terminer', 'question', 'reagir'] as const;
 export type BlockKind = (typeof BLOCK_KINDS)[number];
 
 export type MasterBlock =
@@ -26,13 +35,14 @@ export type MasterBlock =
   | { kind: 'fermer'; chantier: string; raison: string }
   | { kind: 'note'; texte: string }
   | { kind: 'terminer'; etape: string }
-  | { kind: 'question'; texte: string };
+  | { kind: 'question'; texte: string }
+  | { kind: 'reagir'; emoji: ReactionEmoji };
 
 /** Erreur d'un bloc dont la clôture manque : pendant que le Master écrit, ce n'est pas une faute, juste un bloc pas fini. */
 export const UNCLOSED_BLOCK_ERROR = 'bloc jamais fermé (réponse coupée ?).';
 
 /** Blocs exécutés par réponse : au-delà, les suivants sont refusés (garde-fou). */
-export const MAX_BLOCKS_PER_REPLY = 8;
+export const MAX_BLOCKS_PER_REPLY = 9;
 export const TITLE_MAX = 120;
 export const PROMPT_MIN = 20;
 export const PROMPT_MAX = 30_000;
@@ -173,6 +183,14 @@ function validate(kind: BlockKind, fields: Fields): MasterBlock {
     case 'question':
       onlyKeys(fields, ['texte']);
       return { kind, texte: text(fields, 'texte', 1, 1000) };
+    case 'reagir': {
+      onlyKeys(fields, ['emoji']);
+      const emoji = fields.emoji;
+      if (typeof emoji !== 'string') throw new Invalid('« emoji » doit être un texte.');
+      const clean = emoji.trim();
+      if (!isReactionEmoji(clean)) throw new Invalid(`« emoji » non autorisé : ${REACTION_EMOJIS.join(' ')} seulement.`);
+      return { kind, emoji: clean };
+    }
   }
 }
 
