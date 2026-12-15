@@ -21,7 +21,7 @@ import { CodeBlock } from '@/components/code-block';
 import { textZoneProps } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
 import { Fold, StateDot, toneLook } from '@/components/chantier-parts';
-import { QuestionChoices } from '@/components/question-parts';
+import { type GivenAnswer, QuestionChoices } from '@/components/question-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -99,12 +99,14 @@ export function ActionCard({
   phase,
   question,
   answer,
+  given,
 }: {
   parsed: ParsedBlock;
   result?: ActionResult;
   phase: Phase;
   question?: QuestionState;
   answer?: QuestionAnswer;
+  given?: GivenAnswer;
 }) {
   const theme = useTheme();
   const kind = parsed.lang;
@@ -150,6 +152,7 @@ export function ActionCard({
           choices={asked.choices}
           blocked={canAnswer?.blocked}
           onAnswer={canAnswer?.onAnswer}
+          given={given}
         />
       ) : null}
       {prompt ? <Fold title="Prompt pour Claude Code" text={prompt} empty="" /> : null}
@@ -170,8 +173,11 @@ export function MasterContent({
   writing,
   question,
   answer,
+  given,
 }: {
   message: Pick<ChatMessage, 'content' | 'actions' | 'status'>;
+  /** Réponse déjà donnée par un choix à la dernière question de cette réponse. */
+  given?: GivenAnswer;
   writing: boolean;
   /** Où en est la dernière question posée par cette réponse. */
   question?: QuestionState;
@@ -207,6 +213,7 @@ export function MasterContent({
             phase={phase}
             question={p.parsed.index === lastQuestion ? question : 'replaced'}
             answer={p.parsed.index === lastQuestion ? answer : undefined}
+            given={p.parsed.index === lastQuestion ? given : undefined}
           />
         );
       })}

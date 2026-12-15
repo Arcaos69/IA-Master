@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { ActionResult } from './master-blocks.ts';
-import { answerMessage, latestQuestion, parseQuestion, questionState, titleWithCount } from './question.ts';
+import { answerChoice, answerMessage, latestQuestion, parseAnswerMessage, parseQuestion, questionState, titleWithCount } from './question.ts';
 
 /** Ce que le navigateur relit dans document.title : espaces regroupés, aucun au début ni à la fin. */
 const readBack = (title: string) => title.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
@@ -64,6 +64,38 @@ test('texte bizarre : rien ne plante', () => {
 test('réponse d’un appui : compréhensible toute seule', () => {
   assert.equal(answerMessage('On publie ?', 'Oui'), 'Réponse à ta question « On publie ? » : Oui');
   assert.ok(answerMessage('x'.repeat(900), 'Oui').length < 260);
+});
+
+test('réponse d’un appui : lue à l’envers, jusqu’au bout', () => {
+  assert.deepEqual(parseAnswerMessage(answerMessage('On publie ?', 'Oui (conseillé)')), {
+    question: 'On publie ?',
+    choice: 'Oui (conseillé)',
+  });
+  // Question trop longue : abrégée à 200 caractères, comme à l'aller.
+  const long = 'mot '.repeat(100);
+  const parsed = parseAnswerMessage(answerMessage(long, 'Non'));
+  assert.equal(parsed?.choice, 'Non');
+  assert.equal(parsed?.question.length, 200);
+  assert.ok(parsed?.question.endsWith('…'));
+  // Guillemets dans le texte.
+  assert.deepEqual(parseAnswerMessage(answerMessage('Garder « Accueil » ?', 'Oui « vraiment »')), {
+    question: 'Garder « Accueil » ?',
+    choice: 'Oui « vraiment »',
+  });
+  // Texte libre ou incomplet.
+  for (const free of ['Oui', 'Réponse à ta question', 'Réponse à ta question «  » : Oui', 'Réponse à ta question « A » : ', '']) {
+    assert.equal(parseAnswerMessage(free), null);
+  }
+  assert.equal(parseAnswerMessage(undefined as unknown as string), null);
+});
+
+test('réponse d’un appui : rattachée à une question connue', () => {
+  const tricky = 'Pris « oui » : et après ?';
+  assert.equal(answerChoice(answerMessage(tricky, 'Non'), tricky), 'Non');
+  assert.equal(answerChoice(answerMessage('x'.repeat(900), 'Oui'), `${'x'.repeat(900)}`), 'Oui');
+  assert.equal(answerChoice(answerMessage('A ?', 'Oui'), 'B ?'), null);
+  assert.equal(answerChoice('Oui', 'A ?'), null);
+  assert.equal(answerChoice(answerMessage('A ?', ''), 'A ?'), null);
 });
 
 const q = (message: string, status: ActionResult['status'] = 'done'): ActionResult => ({ kind: 'question', status, message });

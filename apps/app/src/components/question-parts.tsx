@@ -131,47 +131,86 @@ export function QuestionChoices({
   choices,
   blocked,
   onAnswer,
+  given,
 }: {
   question: string;
   choices: QuestionChoice[];
   blocked?: string | null;
   onAnswer?: (message: string) => void;
+  /** Antoine a déjà répondu par un choix : il est marqué, les autres sont estompés, plus rien ne se touche. */
+  given?: GivenAnswer;
 }) {
   const theme = useTheme();
-  const off = !onAnswer || !!blocked;
+  const off = !onAnswer || !!blocked || !!given;
+  const failed = given?.state === 'failed';
   return (
     <View role="list" style={styles.choices}>
-      {choices.map((choice, i) => (
-        <Pressable
-          key={i}
-          role="button"
-          aria-label={choice.recommended ? `${choice.label} (conseillé)` : choice.label}
-          aria-disabled={off}
-          disabled={off}
-          onPress={() => onAnswer?.(answerMessage(question, choice.label))}
-          style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-            styles.choice,
-            choice.recommended ? styles.recommended : { borderColor: theme.border },
-            !off && hovered && styles.hovered,
-            pressed && styles.pressed,
-            off && styles.off,
-          ]}>
-          <ThemedText type="label" style={[styles.number, choice.recommended ? styles.onSignal : { color: theme.textSecondary }]}>
-            {i + 1}
-          </ThemedText>
-          <ThemedText type="smallBold" style={[styles.choiceText, choice.recommended && styles.onSignal]}>
-            {choice.label}
-          </ThemedText>
-          {choice.recommended && (
-            <ThemedText type="label" style={styles.onSignal}>
-              Conseillé
+      {choices.map((choice, i) => {
+        const mine = !!given && choice.label === given.choice;
+        const filled = mine || (!given && choice.recommended);
+        return (
+          <Pressable
+            key={i}
+            role="button"
+            aria-label={
+              mine ? `Ta réponse : ${choice.label}` : choice.recommended ? `${choice.label} (conseillé)` : choice.label
+            }
+            aria-disabled={off}
+            aria-selected={mine || undefined}
+            disabled={off}
+            onPress={() => onAnswer?.(answerMessage(question, choice.label))}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+              styles.choice,
+              filled ? styles.recommended : { borderColor: theme.border },
+              mine && failed && { backgroundColor: Accent.danger, borderColor: Accent.danger },
+              !off && hovered && styles.hovered,
+              pressed && styles.pressed,
+              (given ? !mine : off) && styles.off,
+            ]}>
+            <ThemedText type="label" style={[styles.number, filled ? styles.onSignal : { color: theme.textSecondary }]}>
+              {mine ? '✓' : i + 1}
             </ThemedText>
-          )}
-        </Pressable>
-      ))}
+            <ThemedText type="smallBold" style={[styles.choiceText, filled && styles.onSignal]}>
+              {choice.label}
+            </ThemedText>
+            {mine ? (
+              <ThemedText type="label" style={styles.onSignal}>
+                {failed ? 'Pas envoyé' : given.state === 'sending' ? 'Envoi…' : 'Ta réponse'}
+              </ThemedText>
+            ) : !given && choice.recommended ? (
+              <ThemedText type="label" style={styles.onSignal}>
+                Conseillé
+              </ThemedText>
+            ) : null}
+          </Pressable>
+        );
+      })}
+      {failed ? (
+        <View style={styles.failed}>
+          {given.error ? (
+            <ThemedText type="small" style={{ color: Accent.danger }}>
+              {given.error}
+            </ThemedText>
+          ) : null}
+          <Pressable role="button" aria-label="Réessayer d’envoyer la réponse" onPress={given.onRetry} style={styles.retry}>
+            <ThemedText type="smallBold" style={{ color: Accent.primary }}>
+              Réessayer
+            </ThemedText>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
+
+/** Réponse déjà donnée à une question par un choix (message reconnu dans la conversation). */
+export type GivenAnswer = {
+  choice: string;
+  /** sending : en route (déjà coché) ; sent : parti ; failed : refusé, avec Réessayer. */
+  state: 'sending' | 'sent' | 'failed';
+  error?: string | null;
+  onRetry?: () => void;
+};
 
 const styles = StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
@@ -220,6 +259,8 @@ const styles = StyleSheet.create({
   },
   recommended: { backgroundColor: Accent.primary, borderColor: Accent.primary },
   choices: { gap: Spacing.two },
+  failed: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: Spacing.three },
+  retry: { minHeight: Tap.minHeight, justifyContent: 'center' },
   number: { minWidth: 14 },
   choiceText: { flex: 1, minWidth: 0 },
   hovered: { opacity: 0.85 },

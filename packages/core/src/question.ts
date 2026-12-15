@@ -60,6 +60,31 @@ export function answerMessage(question: string, choice: string): string {
   return `Réponse à ta question « ${short} » : ${choice}`;
 }
 
+const ANSWER_PREFIX = 'Réponse à ta question « ';
+const ANSWER_SEP = ' » : ';
+
+/**
+ * Inverse de answerMessage : { question (déjà abrégée), choice } ou null si le texte n'a pas cette forme. Un « » : » dans la
+ * question rend la coupure ambiguë (la première est retenue) : pour rattacher un message à une question connue, utiliser
+ * answerChoice.
+ */
+export function parseAnswerMessage(content: string): { question: string; choice: string } | null {
+  if (typeof content !== 'string' || !content.startsWith(ANSWER_PREFIX)) return null;
+  const at = content.indexOf(ANSWER_SEP, ANSWER_PREFIX.length);
+  if (at <= ANSWER_PREFIX.length) return null;
+  const choice = content.slice(at + ANSWER_SEP.length);
+  if (!choice.trim()) return null;
+  return { question: content.slice(ANSWER_PREFIX.length, at), choice };
+}
+
+/** Le choix contenu dans un message de réponse à CETTE question (même abrègement que answerMessage), ou null. */
+export function answerChoice(content: string, question: string): string | null {
+  const head = answerMessage(question, '');
+  if (typeof content !== 'string' || !content.startsWith(head)) return null;
+  const choice = content.slice(head.length);
+  return choice.trim() ? choice : null;
+}
+
 /** Texte de la dernière question exécutée d'une réponse (même règle que la vue SQL open_questions), ou null. */
 export function latestQuestion(actions: ActionResult[] | null | undefined): string | null {
   if (!Array.isArray(actions)) return null;
