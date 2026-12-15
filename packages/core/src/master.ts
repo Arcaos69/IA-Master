@@ -5,7 +5,7 @@
 // d'état (à chaque message, car les chantiers avancent sans lui).
 import { BRANCH_PREFIX, MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, RUN_STATE_LABELS, isFinished, shortId } from './chantiers.ts';
 import type { Note, Project, Task } from './database.ts';
-import { MAX_BLOCKS_PER_REPLY, PREVIOUS_CHANTIER, PROMPT_MIN } from './master-blocks.ts';
+import { MAX_BLOCKS_PER_REPLY, PREVIOUS_CHANTIER, PROMPT_MIN, REACTION_EMOJIS } from './master-blocks.ts';
 import { PILOT_CODE_DIR } from './github.ts';
 
 /** Modèle et effort du Master (comme l'ancienne conversation de pilotage). */
@@ -90,6 +90,10 @@ const EXAMPLES = [
   '```question',
   '{"texte": "Un seul écran ou deux pour la connexion ?\\nPourquoi : le chantier de la connexion est arrêté tant que tu n’as pas choisi.\\n- Un seul écran (conseillé)\\n- Deux écrans"}',
   '```',
+  '',
+  '```reagir',
+  `{"emoji": "${REACTION_EMOJIS[0]}"}`,
+  '```',
 ];
 
 /** Contexte donné au Master au début de sa session : son rôle, ses blocs d'action et ses règles. */
@@ -132,6 +136,12 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     '- note : ajoute une « prochaine étape » au projet.',
     '- terminer : marque une prochaine étape comme faite (elle disparaît de la liste). Utilise-le quand le travail de l’étape est vraiment fini (PR fusionnée, décision prise). Donne l’identifiant entre crochets de l’état des prochaines étapes.',
     '- question : seulement quand une décision d’Antoine est vraiment indispensable (il est prévenu). Sinon, avance.',
+    `- reagir : pose un petit emoji sur le message d’Antoine, sans bulle de réponse. Emojis permis : ${REACTION_EMOJIS.join(' ')} (aucun autre). Au plus un bloc reagir par réponse.`,
+    '',
+    '## Réagir plutôt qu’écrire',
+    '- Si le message d’Antoine est une simple information ou un remerciement, sans question, sans demande et sans décision à prendre, ' +
+      'réponds UNIQUEMENT par un bloc reagir, sans aucun texte. Jamais pour un rapport ou un événement automatique : ceux-là demandent ' +
+      'un verdict ou une action. Dans le doute, réponds normalement.',
     '',
     '## Poser une question à Antoine',
     '- Une seule question à la fois, toujours avec un bloc question, jamais noyée dans le texte de ta réponse.',

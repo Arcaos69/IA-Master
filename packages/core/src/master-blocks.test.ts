@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_BLOCKS_PER_REPLY, parseBlock, parseMasterBlocks, splitMasterMessage } from './master-blocks.ts';
+import { type BlockKind, MAX_BLOCKS_PER_REPLY, parseBlock, parseMasterBlocks, REACTION_EMOJIS, splitMasterMessage } from './master-blocks.ts';
 
 const PROMPT = 'Objectif : ajouter l’écran de connexion.\nFichiers : src/login.tsx.\nVérifications : npm test.';
 const chantier = (o: Record<string, unknown> = {}) => '```chantier\n' + JSON.stringify({ titre: 'Écran de connexion', prompt: PROMPT, ...o }) + '\n```';
@@ -83,7 +83,7 @@ test('« corriger » accepte aussi « apres » (identifiant ou « precedent »),
 });
 
 test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, champs trop courts ou trop longs', () => {
-  const bad = (lang: 'chantier' | 'corriger' | 'fusionner' | 'fermer' | 'note' | 'terminer' | 'question', body: string) => {
+  const bad = (lang: BlockKind, body: string) => {
     const r = parseBlock(lang, body);
     assert.equal(r.ok, false, body);
     return r.ok ? '' : r.error;
@@ -107,6 +107,26 @@ test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, c
   assert.match(bad('terminer', '{}'), /« etape » doit être un texte/);
   assert.match(bad('terminer', '{"etape":"1a2b3c4d","force":true}'), /clé inconnue : « force »/);
   assert.match(bad('question', '{"texte":""}'), /« texte » est vide/);
+});
+
+test('le bloc reagir accepte seulement les emojis de la liste fermée et une seule clé', () => {
+  for (const emoji of REACTION_EMOJIS) {
+    assert.deepEqual(parseBlock('reagir', JSON.stringify({ emoji })), { ok: true, block: { kind: 'reagir', emoji } });
+  }
+  assert.deepEqual(REACTION_EMOJIS, ['👍', '✅', '👌', '👀', '🙏']);
+  const bad = (body: string) => {
+    const r = parseBlock('reagir', body);
+    assert.equal(r.ok, false, body);
+    return r.ok ? '' : r.error;
+  };
+  assert.match(bad('{"emoji":"😂"}'), /« emoji » non autorisé : 👍 ✅ 👌 👀 🙏 seulement/);
+  assert.match(bad('{"emoji":"👍👍"}'), /non autorisé/);
+  assert.match(bad('{"emoji":""}'), /non autorisé/);
+  assert.match(bad('{"emoji":3}'), /« emoji » doit être un texte/);
+  assert.match(bad('{}'), /« emoji » doit être un texte/);
+  assert.match(bad('{"emoji":"👍","texte":"ok"}'), /clé inconnue : « texte »/);
+  const parsed = parseMasterBlocks('```reagir\n{"emoji":"✅"}\n```');
+  assert.deepEqual(parsed.map((b) => b.ok && b.block.kind), ['reagir']);
 });
 
 test('un bloc invalide est signalé avec son rang, les autres blocs restent valides', () => {

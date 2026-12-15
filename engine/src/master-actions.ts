@@ -1,4 +1,4 @@
-// Exécution des blocs d'action du Master (```chantier, ```corriger, ```fusionner, ```fermer, ```note, ```question).
+// Exécution des blocs d'action du Master (```chantier, ```corriger, ```fusionner, ```fermer, ```note, ```question, ```reagir).
 //
 // Le Master ÉCRIT ses actions, le moteur les EXÉCUTE une fois la réponse terminée, après les avoir analysées strictement
 // (packages/core/src/master-blocks.ts). Chaque bloc a un résultat (fait, en file, refusé et pourquoi) écrit dans
@@ -67,7 +67,7 @@ async function resolve(
 }
 
 /** Suite d'une réponse : le dernier chantier créé (pour « apres »: « precedent »). */
-type Run = { lastCreated: string | null };
+type Run = { lastCreated: string | null; reacted?: boolean };
 
 /** Le chantier visé par « apres » : refus clairs si introuvable, ambigu, d'un autre projet ou déjà abandonné. */
 function resolveAfter(apres: string, tasks: readonly Task[], run: Run): { task: Task } | { message: string } {
@@ -288,6 +288,11 @@ async function execute(deps: ActionDeps, projectId: string, block: MasterBlock, 
       case 'question':
         // Rien à exécuter : la carte et la notification demandent la décision à Antoine.
         return { kind: 'question', status: 'done', message: block.texte };
+      case 'reagir':
+        // Rien à écrire ailleurs : l'app pose l'emoji sur le message d'Antoine.
+        if (run.reacted) return refused('reagir', 'Un seul bloc « reagir » par réponse : les suivants sont refusés.');
+        run.reacted = true;
+        return { kind: 'reagir', status: 'done', message: block.emoji };
     }
   } catch (e) {
     return { kind: block.kind, status: 'error', message: `Erreur technique : ${safeError(e, 200)}` };
