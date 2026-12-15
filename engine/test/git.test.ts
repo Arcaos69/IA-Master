@@ -10,6 +10,7 @@ import {
   commitsAhead,
   conflictLeftovers,
   createGit,
+  defaultCommit,
   diffStat,
   diffText,
   fetchDefault,
@@ -113,6 +114,22 @@ Deno.test('fetchDefault : met origin/<défaut> à jour (pour fusionner la branch
     assert((await sh(dir, 'rev-parse', 'origin/main')).trim() !== before);
     assertFalse(await fetchDefault(t.git, dir, 'inexistante', TOKEN));
     assertEquals(filesContaining(t.root + '/code', [TOKEN, B64]), []);
+  } finally {
+    t.clean();
+  }
+});
+
+Deno.test('defaultCommit : commit court de origin/<défaut>, présent dès le clone, null sinon', async () => {
+  const t = setup();
+  try {
+    const remote = await makeRemote(t.root);
+    const dir = `${t.root}/code`;
+    await cloneForChantier(t.git, { remote, dir, defaultBranch: 'main', branch: BRANCH, token: TOKEN, parent: t.root });
+    const expected = (await sh(dir, 'rev-parse', '--short', 'origin/main')).trim();
+    assertEquals(await defaultCommit(t.git, dir, 'main'), expected);
+    assertEquals(await defaultCommit(t.git, dir, 'inexistante'), null);
+    // diffStat et diffText s'appuient sur origin/<défaut> : utilisables juste après le clone.
+    assertEquals(await diffStat(t.git, dir, 'main'), '');
   } finally {
     t.clean();
   }
