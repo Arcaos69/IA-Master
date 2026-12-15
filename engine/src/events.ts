@@ -1,4 +1,4 @@
-import type { QuotaStatus } from '@ia-master/core';
+import type { ChatUsageQuota, QuotaStatus } from '@ia-master/core';
 
 /** Ce que le moteur retient de la sortie d'un outil officiel, quel qu'il soit. */
 export type ToolEvent =
@@ -20,6 +20,8 @@ export type ToolEvent =
 export type LimitStatus = QuotaStatus;
 
 export type Usage = {
+  /** Ajouté par le moteur en fin de réponse (voir createQuotaSpan), jamais par l'outil. */
+  quota?: ChatUsageQuota;
   /** Total relu sur toute la réponse (chaque tour d'outil relit tout le contexte), cache compris. */
   input_tokens?: number;
   output_tokens?: number;

@@ -568,3 +568,44 @@ Deno.test('chantier : démarre sur un compte bloqué (remise à zéro proche) ma
     Deno.removeSync(root, { recursive: true });
   }
 });
+
+// --- Hausse des jauges enregistrée dans usage.quota (prévision des limites, écran Agents) --------------------------------
+
+/** Un faux Claude Code qui voit passer des évènements « limit » puis répond. */
+const talkingRun = (events: ToolEvent[]): ToolRunner => (req) => {
+  for (const e of events) req.onEvent(e);
+  req.onEvent({ kind: 'final', text: 'Fait', usage: { output_tokens: 5 } });
+  return Promise.resolve({});
+};
+
+Deno.test('usage.quota : première et dernière mesure du compte utilisé, 5 h et 7 j, sans lecture de plus', async () => {
+  const week = 3 * 24 * 60;
+  const t = chatSetup([reading('claude-1', 12, 180), reading('claude-1', 42, week, NOW, 'seven_day'), reading('claude-2', 5, 180)]);
+  let reads = 0;
+  const deps = { ...t.deps, quotas: () => (reads++, t.deps.quotas()) };
+  const events = [limitEvent(20, 180), limitEvent(31, 180), weekEvent(44, week)];
+  assertEquals(await processJob(t.job, { ...deps, runTool: talkingRun(events) }, new AbortController().signal), 'done');
+  const usage = t.updates.at(-1)?.usage;
+  assertEquals(usage?.output_tokens, 5, 'les chiffres de l’outil sont gardés');
+  assertEquals(usage?.quota, {
+    profile_id: 'claude-1',
+    five_hour: { from: 12, to: 31, resets_at: new Date(NOW + 180 * 60_000).toISOString() },
+    seven_day: { from: 42, to: 44, resets_at: new Date(NOW + week * 60_000).toISOString() },
+  });
+  assertEquals(reads, 1, 'une seule lecture de la base avant le départ, aucune de plus');
+});
+
+Deno.test('usage.quota : remise à zéro pendant la réponse → pas de « from » ; sans mesure → aucun champ', async () => {
+  const t = chatSetup([reading('claude-1', 80, 10), reading('claude-2', 5, 180)]);
+  // La fenêtre repart : autre date de remise à zéro, jauge plus basse.
+  assertEquals(await processJob(t.job, { ...t.deps, runTool: talkingRun([limitEvent(85, 10), limitEvent(3, 300)]) }, new AbortController().signal), 'done');
+  assertEquals(t.updates.at(-1)?.usage?.quota?.five_hour, { to: 3, resets_at: new Date(NOW + 300 * 60_000).toISOString() });
+
+  const none = chatSetup([reading('claude-1', 12, 180)]);
+  assertEquals(await processJob(none.job, { ...none.deps, runTool: talkingRun([]) }, new AbortController().signal), 'done');
+  assertEquals(none.updates.at(-1)?.usage, { output_tokens: 5 });
+  const bare = chatSetup([]);
+  const noUsage: ToolRunner = (req) => (req.onEvent({ kind: 'final', text: 'Fait' }), Promise.resolve({}));
+  assertEquals(await processJob(bare.job, { ...bare.deps, runTool: noUsage }, new AbortController().signal), 'done');
+  assertEquals(bare.updates.at(-1)?.usage, null);
+});

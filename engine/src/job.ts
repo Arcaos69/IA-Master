@@ -29,7 +29,7 @@ import {
 
 import type { ToolEvent, Usage } from './events.ts';
 import { convertOffice, isOfficeFile } from './office.ts';
-import { type QuotaWrite, quotaFromLimit } from './quotas.ts';
+import { createQuotaSpan, type QuotaWrite, quotaFromLimit } from './quotas.ts';
 import { isClaudeLimitError } from './tools/claude.ts';
 
 export type MessagePatch = Partial<Omit<ChatMessage, 'id' | 'owner_id' | 'created_at' | 'updated_at'>>;
@@ -420,6 +420,16 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   /** Dernière limite « rejected » vue pendant la tentative en cours (sert à décider d'une reprise programmée). */
   let lastRejected: QuotaWrite | null = null;
 
+  /** Hausse des jauges pendant cette réponse : mesures déjà lues, aucun appel de plus. */
+  const span = createQuotaSpan(now);
+  /** Le premier lancement a eu lieu : les relevés lus ensuite ne sont plus « avant le départ ». */
+  let launched = false;
+  /** `usage` du message avec la hausse des jauges du compte qui répond (aucune mesure : inchangé). */
+  const usageWithQuota = (u: Usage | undefined): Usage | null => {
+    const quota = span.result((answeredBy?.profile ?? profile).id);
+    return quota ? { ...u, quota } : (u ?? null);
+  };
+
   const asReading = (q: QuotaWrite): QuotaReading => ({
     id: 'live',
     owner_id: '',
@@ -442,6 +452,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     try {
       if (refresh) await deps.refreshQuotas?.(who.id);
       let readings = await deps.quotas();
+      if (!launched) span.baseline(readings);
       if (live) {
         readings = readings.filter((r) => !(r.profile_id === live.profile_id && r.window === live.window));
         readings.push(asReading(live));
@@ -546,6 +557,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   };
 
   const attempt = async (who: EngineProfile, resume: string | null, o: { watch?: boolean; extra?: string } = {}) => {
+    launched = true;
     content = '';
     newBlock = false;
     finalText = null;
@@ -659,6 +671,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
           } else if (e.kind === 'limit') {
             const quota = quotaFromLimit(who, e);
             if (quota) {
+              span.observe(quota);
               store.saveQuota(quota).catch(() => {});
               watchLimit(quota);
             }
@@ -770,7 +783,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       status: 'error',
       content,
       error: finalError === 'SESSION_INTROUVABLE' ? 'La conversation n’a pas pu reprendre.' : finalError,
-      usage: usage ?? null,
+      usage: usageWithQuota(usage),
     });
     return 'error';
   }
@@ -779,7 +792,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     status: 'done',
     content: text || '(réponse vide)',
     error: null,
-    usage: usage ?? null,
+    usage: usageWithQuota(usage),
     ...(answeredBy ? { profile_id: answeredBy.profile.id, notice: answeredBy.notice } : {}),
   });
   if (deps.noteMemory && fullNote && lastSession) deps.noteMemory.set(noteSlot, { session: lastSession, note: fullNote });
