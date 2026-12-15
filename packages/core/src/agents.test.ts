@@ -406,7 +406,7 @@ test('buildStage : le compte qui travaille vient du passage en cours, pas d’un
   assert.deepEqual(done.workers, []);
 });
 
-test('fusionWall : 7 jours, une rangée par projet, anciennes briques à gauche, projet le plus récent en haut', () => {
+test('fusionWall : 7 jours, une rangée par projet, briques récentes à gauche, projet le plus récent en haut', () => {
   const day = 24 * 60;
   const merged = (id: string, project: string, minutesAgo: number) =>
     fixtureTask({ id, project_id: project, run_state: 'merged', created_at: at(-20_000), finished_at: at(100 - minutesAgo), updated_at: at(100 - minutesAgo) });
@@ -422,7 +422,12 @@ test('fusionWall : 7 jours, une rangée par projet, anciennes briques à gauche,
   ]);
   const wall = fusionWall(cards, NOW);
   assert.deepEqual(wall.map((r) => r.projectId), ['pb', 'pa', 'pc']);
-  assert.deepEqual(wall.map((r) => r.bricks.map((b) => b.id)), [['b-1'], ['a-old', 'a-new'], ['c-1', 'c-2']]);
+  assert.deepEqual(wall.map((r) => r.bricks.map((b) => b.id)), [['b-1'], ['a-new', 'a-old'], ['c-2', 'c-1']]);
+  // La plus récente est la première brique : lastAt en vient.
+  assert.deepEqual(wall.map((r) => r.lastAt), wall.map((r) => r.bricks[0].finishedAt));
+  // À date égale : ordre stable par id.
+  const tie = fusionWall(cardsOf([merged('t-b', 'pa', 60), merged('t-a', 'pa', 60), merged('t-0', 'pa', 90)]), NOW);
+  assert.deepEqual(tie[0].bricks.map((b) => b.id), ['t-a', 't-b', 't-0']);
   // Un seul projet filtré donne une seule rangée.
   assert.equal(fusionWall(cards.filter((c) => c.projectId === 'pc'), NOW).length, 1);
   // Plus de limite à 12 briques.

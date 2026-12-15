@@ -31,7 +31,7 @@ import {
   type WallRow,
 } from '@ia-master/core';
 import { useIsFocused } from 'expo-router';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -540,7 +540,9 @@ export type AgentsStageProps = {
   onOpen: (id: string) => void;
 };
 
-const LEGEND = 'Un trait vermillon : le Master agit. La boucle : les corrections.';
+type ViewEl = ComponentRef<typeof View>;
+
+const LEGEND ='Un trait vermillon : le Master agit. La boucle : les corrections.';
 
 export function AgentsStage(props: AgentsStageProps) {
   const { pal, styles } = useStage();
@@ -563,6 +565,11 @@ export function AgentsStage(props: AgentsStageProps) {
   // La fiche : au survol sur grand écran, en feuille de bas d'écran (Ouvrir / Fermer) sur téléphone.
   type Pick = { id: string; wall: boolean };
   const [hov, setHov] = useState<Pick | null>(null);
+  // Où poser la fiche au survol : repère du Plateau (rootRef), mesuré au moment du survol.
+  const rootRef = useRef<ViewEl>(null);
+  const wallHeadRef = useRef<ViewEl>(null);
+  const [anchor, setAnchor] = useState<FicheAnchor | null>(null);
+  const [ficheH, setFicheH] = useState(220);
   const [pin, setPin] = useState<Pick | null>(null);
   const smokerId = useMemo(() => topSmoker(cards), [cards]);
   const monumentId = useMemo(() => wallTopBrick(wall), [wall]);
@@ -604,11 +611,26 @@ export function AgentsStage(props: AgentsStageProps) {
   const pick = showSheet ? pin : hov;
   const pickedCard = pick ? (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id) : undefined;
   const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name, pickedCard.dependsOn ? afterOf(pickedCard.dependsOn, cards) : null) : null;
-  const onHover = (id: string | null, isWall: boolean) => setHov(id ? { id, wall: isWall } : null);
+  const onHover = (id: string | null, isWall: boolean, el?: ViewEl | null) => {
+    setHov(id ? { id, wall: isWall } : null);
+    if (!id) {
+      setAnchor(null);
+      return;
+    }
+    if (showSheet || !el || !rootRef.current) return;
+    const root = rootRef.current;
+    root.measureInWindow((rx, ry, rw, rh) => {
+      el.measureInWindow((x, y, w, h) => {
+        const put = (wallTop: number) => setAnchor({ wall: isWall, x: x - rx, y: y - ry, w, h, rootW: rw, rootH: rh, wallTop });
+        if (isWall && wallHeadRef.current) wallHeadRef.current.measureInWindow((_hx, hy) => put(hy - ry));
+        else put(y - ry);
+      });
+    });
+  };
   const onPick = (id: string, isWall: boolean) => (showSheet ? setPin({ id, wall: isWall }) : onOpen(id));
 
   return (
-    <View>
+    <View ref={rootRef}>
       <View style={styles.scene}>
         <GridBackdrop color={pal.grid} />
 
@@ -835,7 +857,7 @@ export function AgentsStage(props: AgentsStageProps) {
         </ThemedText>
 
         {/* Bas : le mur des fusions (7 derniers jours, une rangée par projet) */}
-        <View style={styles.wallHead}>
+        <View ref={wallHeadRef} style={styles.wallHead}>
           <ThemedText type="label" style={{ color: pal.ink }}>
             Mur des fusions · 7 jours
           </ThemedText>
@@ -854,10 +876,12 @@ export function AgentsStage(props: AgentsStageProps) {
       </View>
 
       {/* La fiche, rendue en dernier : opaque, au-dessus de tout, jamais coupée */}
-      {fiche && (
+      {fiche && (showSheet || anchor) && (
         <FicheView
           fiche={fiche}
           sheet={showSheet}
+          place={showSheet || !anchor ? null : ficheSpot(anchor, ficheH)}
+          onHeight={setFicheH}
           onOpen={() => {
             setPin(null);
             onOpen(fiche.id);
@@ -942,22 +966,24 @@ function CharacterButton({
   animate: boolean;
   band: string | null;
   onPick: (id: string, wall: boolean) => void;
-  onHover: (id: string | null, wall: boolean) => void;
+  onHover: (id: string | null, wall: boolean, el?: ViewEl | null) => void;
   maxTokens: number;
   smoker: boolean;
 }) {
   const { styles } = useStage();
+  const ref = useRef<ViewEl>(null);
   const badge = badgeOf(ch.card);
   const failed = ch.card.state === 'failed';
   const label = `${ch.card.name}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
+      ref={ref}
       role="button"
       aria-label={label}
       onPress={() => onPick(ch.id, false)}
-      onHoverIn={() => onHover(ch.id, false)}
+      onHoverIn={() => onHover(ch.id, false, ref.current)}
       onHoverOut={() => onHover(null, false)}
-      onFocus={() => onHover(ch.id, false)}
+      onFocus={() => onHover(ch.id, false, ref.current)}
       onBlur={() => onHover(null, false)}
       style={styles.character}>
       <View>
@@ -977,14 +1003,49 @@ function CharacterButton({
 // La fiche : fond opaque, texte contrasté, une ligne par information
 // ---------------------------------------------------------------------------
 
-function FicheView({ fiche, sheet, onOpen, onClose }: { fiche: Fiche; sheet: boolean; onOpen: () => void; onClose: () => void }) {
+/** Rectangle de l'élément survolé et taille du Plateau, dans le repère du Plateau. `wallTop` : haut du titre du mur (brique) ou de l'élément. */
+type FicheAnchor = { wall: boolean; x: number; y: number; w: number; h: number; rootW: number; rootH: number; wallTop: number };
+type FichePlace = { left: number; width: number; top?: number; bottom?: number };
+
+const FICHE_W = 340;
+const FICHE_MARGIN = 8;
+
+/**
+ * Où poser la fiche au survol, toujours dans le cadre du Plateau et jamais sur l'élément survolé :
+ * brique du mur → au-dessus du titre du mur, alignée sur la brique ; personnage → à côté, du côté où il y a de la place.
+ */
+function ficheSpot(a: FicheAnchor, h: number): FichePlace {
+  const width = Math.min(FICHE_W, Math.max(0, a.rootW - FICHE_MARGIN * 2));
+  const clampX = (x: number) => Math.max(FICHE_MARGIN, Math.min(x, a.rootW - width - FICHE_MARGIN));
+  if (a.wall) return { left: clampX(a.x), width, bottom: a.rootH - a.wallTop + 6 };
+  const right = a.x + a.w + FICHE_MARGIN;
+  const left = right + width <= a.rootW - FICHE_MARGIN ? right : a.x - FICHE_MARGIN - width;
+  return { left: clampX(left), width, top: Math.max(FICHE_MARGIN, Math.min(a.y, a.rootH - h - FICHE_MARGIN)) };
+}
+
+function FicheView({
+  fiche,
+  sheet,
+  place,
+  onHeight,
+  onOpen,
+  onClose,
+}: {
+  fiche: Fiche;
+  sheet: boolean;
+  place: FichePlace | null;
+  onHeight: (h: number) => void;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
   const { pal, styles } = useStage();
   return (
     <View
       accessible
       aria-label={fiche.label}
       pointerEvents={sheet ? 'auto' : 'none'}
-      style={[styles.fiche, sheet ? styles.ficheSheet : styles.ficheFloat, { zIndex: 50, elevation: 24 }]}>
+      onLayout={(e) => onHeight(Math.round(e.nativeEvent.layout.height))}
+      style={[styles.fiche, sheet ? styles.ficheSheet : styles.ficheFloat, !sheet && place && place, { zIndex: 50, elevation: 24 }]}>
       <ThemedText style={styles.ficheTitle}>{fiche.title}</ThemedText>
       {fiche.badges.map((b) => (
         <ThemedText key={b} style={styles.ficheBadge}>
@@ -1034,7 +1095,7 @@ function Wall({
   rows: WallRow[];
   info: Map<string, { name: string; color: string }>;
   onPick: (id: string, wall: boolean) => void;
-  onHover: (id: string | null, wall: boolean) => void;
+  onHover: (id: string | null, wall: boolean, el?: ViewEl | null) => void;
   maxTokens: number;
   monumentId: string | null;
 }) {
@@ -1091,18 +1152,20 @@ function Brick({
   gold: boolean;
   maxTokens: number;
   onPick: (id: string, wall: boolean) => void;
-  onHover: (id: string | null, wall: boolean) => void;
+  onHover: (id: string | null, wall: boolean, el?: ViewEl | null) => void;
 }) {
   const { pal, styles } = useStage();
+  const ref = useRef<ViewEl>(null);
   const label = `${card.name}, fusionné le ${dateOf(card)}, ${who(card)}, ${card.elapsedText}${gold ? ', le monument de la semaine' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
+      ref={ref}
       role="button"
       aria-label={label}
       onPress={() => onPick(card.id, true)}
-      onHoverIn={() => onHover(card.id, true)}
+      onHoverIn={() => onHover(card.id, true, ref.current)}
       onHoverOut={() => onHover(null, true)}
-      onFocus={() => onHover(card.id, true)}
+      onFocus={() => onHover(card.id, true, ref.current)}
       onBlur={() => onHover(null, true)}
       style={styles.brickTouch}>
       <View aria-hidden style={[styles.brick, { backgroundColor: gold ? GOLD : color }]}>
@@ -1163,7 +1226,7 @@ function makeStyles(p: StagePalette) {
   smoke: { position: 'absolute', left: 20, top: -12, width: 8, height: 12 },
   batRow: { flexDirection: 'row', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
   fiche: { backgroundColor: p.fiche, borderWidth: 2, borderColor: Accent.primary, padding: Spacing.three, gap: Spacing.one },
-  ficheFloat: { position: 'absolute', right: Spacing.three, bottom: Spacing.three, width: 340, maxWidth: '90%' },
+  ficheFloat: { position: 'absolute', width: FICHE_W },
   ficheSheet: { position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as 'absolute', left: 0, right: 0, bottom: 0, borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0, paddingBottom: Spacing.four },
   ficheTitle: { fontFamily: Fonts.monoBold, fontSize: 14, lineHeight: 20, color: p.ink, marginBottom: Spacing.one },
   ficheBadge: { fontFamily: Fonts.monoBold, fontSize: 12, lineHeight: 16, color: p.goldText },
