@@ -1,10 +1,3 @@
-// « Le Plateau » : le personnage d'un chantier. Un petit ouvrier ORIGINAL de 16×16 « pixels » décrits par des chaînes
-// (aucune image) et dessinés avec des View, une par bande de pixels voisins de même couleur (runsOf). Corps vermillon
-// ombré, contour sombre, deux yeux crème, une antenne, une tête plus haute que le corps, quatre pattes et un tablier
-// d'atelier qui porte le badge du compte (« 1 » ou « 2 ») et l'initiale du modèle (O, S ou H).
-//
-// Le mouvement se fait par images alternées (jamais d'interpolation molle) : un petit minuteur change d'image.
-// Rien ne bouge quand `animate` est faux ou en mode « moins d'animations » : la pose et les couleurs racontent l'état.
 import type { AgentPoseId } from '@ia-master/core';
 import { useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
@@ -12,44 +5,53 @@ import { useReducedMotion } from 'react-native-reanimated';
 
 const SIZE = 16;
 
-/** Couleur de chaque lettre. « . » = transparent, « _ » (dans une surcouche) = efface le pixel dessous. */
+/** Couleur de chaque lettre. « . » = transparent, « _ » = efface le pixel dessous. */
 const PALETTE: Record<string, string> = {
-  K: '#0A0908', // contour
-  o: '#FF5A1F', // corps vermillon
-  d: '#C2410C', // ombre du corps
-  w: '#F2ECE0', // crème : yeux, papier, tasse
-  a: '#E2D6BE', // tablier
-  k: '#3D3731', // encre sombre
-  g: '#F2B63D', // or
-  r: '#D6452B', // rouge
+  W: '#FFFFFF', // contour blanc style sticker
+  K: '#0A0908', // yeux > <, détails sombres
+  o: '#F97316', // orange vif (agents)
+  d: '#EA580C', // ombre orange
+  w: '#F2ECE0', // crème : papier, tasse, clavier
+  a: '#E2D6BE', // tablier d'atelier
+  k: '#3D3731', // encre sombre (initiale O/S/H)
+  g: '#FACC15', // or (couronne, étincelles, sablier)
+  r: '#EF4444', // rouge (croix échec)
   m: '#B8B0A0', // métal, clavier
   b: '#7A5A3A', // bois du bureau
-  f: '#5C574D', // banc, gris sombre
+  f: '#5C574D', // banc
   s: '#5E8C61', // vert (confettis)
 };
 
-/** Palette grisée du chantier en échec. */
-const GRAY: Record<string, string> = { o: '#8A8377', d: '#5C574D', a: '#A8A294', p: '#8A8377' };
+/** Palette du Master (Agent Boss gris argenté) et de l'état en échec. */
+const MASTER_PALETTE: Record<string, string> = { o: '#9CA3AF', d: '#6B7280' };
+const GRAY: Record<string, string> = { o: '#6B7280', d: '#4B5563', a: '#9CA3AF', p: '#6B7280' };
 
+// Silhouette style mascotte Claude Code : bloc carré, oreilles latérales, yeux > <, 4 pattes espacées
 const HEAD = [
-  '.......g........',
-  '.......K........',
-  '....KKKKKKKK....',
-  '...KppppppppK...', // bandeau de la couleur du projet (vermillon sans projet)
-  '...KooooooooK...',
-  '...KowwoowwoK...',
-  '...KowwoowwoK...',
-  '...KooooooooK...',
-  '...KddddddddK...',
-  '....KKKKKKKK....',
+  '................',
+  '................',
+  '..WWWWWWWWWWWW..',
+  '..WppppppppppW..', // bandeau projet (orange par défaut)
+  '..WooooooooooW..',
+  'WWWKoookkoooKWWW', // bras/oreilles + haut des yeux > <
+  'WoookKooooKkoooW', // pointe des yeux > <
+  'WWWKoookkoooKWWW', // bas des yeux > <
+  '..WooooooooooW..',
+  '..WddddddddddW..',
 ];
+
 const BODY = [
-  '.KoKaaaaaaaaKoK.',
-  '.KoKaaaaaaaaKoK.',
-  '..KKaaaaaaaaKK..',
-  '...KaaaaaaaaK...',
+  '..WoaaaaaaaaaW..',
+  '..WoaaaaaaaaaW..',
+  '..WoaaaaaaaaaW..',
+  '..WWaaaaaaaaWW..',
 ];
-const LEGS = ['...KoKoKKoKoK...', '...KKKKKKKKKK...'];
+
+// 4 pattes bien séparées (2 à gauche, espace central, 2 à droite)
+const LEGS = [
+  '..WoW.WoW.WoW...',
+  '..WWW.WWW.WWW...',
+];
 
 const GLYPHS: Record<string, string[]> = {
   '1': ['.x.', 'xx.', '.x.', 'xxx'],
@@ -59,7 +61,6 @@ const GLYPHS: Record<string, string[]> = {
   H: ['x.x', 'xxx', 'x.x', 'x.x'],
 };
 
-/** Pose un petit glyphe de 3×4 sur la grille (les « x » prennent la lettre de couleur `ch`). */
 function stamp(rows: string[], x: number, y: number, glyph: string[], ch: string): void {
   glyph.forEach((line, dy) => {
     const row = [...rows[y + dy]];
@@ -72,16 +73,15 @@ function stamp(rows: string[], x: number, y: number, glyph: string[], ch: string
 
 function baseRows(digit: string | null, letter: string | null): string[] {
   const rows = [...HEAD, ...BODY, ...LEGS];
+  // Centré sur le tablier (x=4..11)
   if (digit) stamp(rows, 5, 10, GLYPHS[digit], 'o');
   if (letter) stamp(rows, 9, 10, GLYPHS[letter], 'k');
   return rows;
 }
 
-/** Une surcouche : seules les lignes données changent (complétées ou coupées à 16 colonnes). */
 const over = (map: Record<number, string>): string[] =>
   Array.from({ length: SIZE }, (_, i) => (map[i] ?? '').padEnd(SIZE, '.').slice(0, SIZE));
 
-/** Applique une surcouche (« . » laisse le dessous, « _ » efface). */
 function compose(base: readonly string[], layer: readonly string[]): string[] {
   return base.map((row, y) =>
     [...row].map((c, x) => {
@@ -91,21 +91,25 @@ function compose(base: readonly string[], layer: readonly string[]): string[] {
   );
 }
 
-const CROWN = over({ 0: '....g..gg..g....', 1: '....gggggggg....' });
+// Couronne dorée à 3 pointes posée sur le sommet plat du Boss
+const CROWN = over({
+  0: '...g...gg...g...',
+  1: '...gggggggggg...',
+  2: '...WWWWWWWWWW...',
+});
 
-const LEGS_STEP = { 14: '...K.KoKKoK.K...', 15: '...K.KKKKKK.K...' };
+// Animation de marche adaptée aux 4 pattes
+const LEGS_STEP = {
+  14: '..W.WoW..WoW.W..',
+  15: '..W.WWW..WWW.W..',
+};
 
 type Frames = {
   frames: string[][];
-  /** Durée d'une image, en ms. */
   ms: number;
-  /** loop : en boucle ; once : une seule fois puis on garde la dernière image ; static : une seule image. */
   mode: 'loop' | 'once' | 'static';
-  /** Image montrée quand rien ne bouge. */
   still: number;
-  /** Hauteur du saut par image, en pixels de la grille. */
   lift?: number[];
-  /** Boucle seulement si le chantier travaille vraiment (étincelles d'une correction). */
   needsLive?: boolean;
 };
 
@@ -119,7 +123,6 @@ const hourglass = (top: string, bottom: string) =>
   });
 
 const POSES: Record<AgentPoseId, Frames> = {
-  // Assis au bureau, il tape : les touches du clavier clignotent, 2 images.
   working: {
     frames: [
       over({ 13: '..mmmwmmmwmmmm..', 14: '.bbbbbbbbbbbbbb.', 15: '.bKbbbbbbbbbbKb.' }),
@@ -129,43 +132,39 @@ const POSES: Record<AgentPoseId, Frames> = {
     mode: 'loop',
     still: 0,
   },
-  // Debout, un sablier doré qui se retourne.
   queued: {
     frames: [hourglass('g', 'w'), hourglass('w', 'g')],
     ms: 2000,
     mode: 'loop',
     still: 0,
   },
-  // Il brandit une feuille ; un « ? » à côté de la tête.
   review: {
     frames: [
       over({
-        2: 'gg..............',
-        3: '..g..........www',
-        4: '.g...........wkw',
-        5: '.............www',
-        6: '.g...........wkw',
-        7: '.............www',
-        8: '.............oK.',
-        9: '.............oK.',
+        1: 'gg..............',
+        2: '..g..........www',
+        3: '.g...........wkw',
+        4: '.............www',
+        5: '.g...........wkw',
+        6: '.............www',
+        7: '.............oW.',
+        8: '.............oW.',
       }),
     ],
     ms: 1000,
     mode: 'static',
     still: 0,
   },
-  // Une clé à molette ; trois étincelles qui ne tournent que si la correction travaille vraiment.
   fixing: {
     frames: [
-      over({ 2: '..............g.', 3: '.............gmg', 4: '.............mmm', 5: '..............m.', 6: '..............m.', 7: '..............m.' }),
-      over({ 2: '.............g.g', 3: '..............m.', 4: '.............mmm', 5: '..............m.', 6: '..............m.', 7: '..............m.' }),
+      over({ 1: '..............g.', 2: '.............gmg', 3: '.............mmm', 4: '..............m.', 5: '..............m.', 6: '..............m.' }),
+      over({ 1: '.............g.g', 2: '..............m.', 3: '.............mmm', 4: '..............m.', 5: '..............m.', 6: '..............m.' }),
     ],
     ms: 420,
     mode: 'loop',
     still: 0,
     needsLive: true,
   },
-  // Il marche vers la porte « main » ; deux branches se rejoignent, une seule fois.
   merging: {
     frames: [
       over({ 1: '.............g.g', 2: '..............g.', 4: '.............KKK', 5: '.............KkK', 6: '.............KkK' }),
@@ -178,33 +177,29 @@ const POSES: Record<AgentPoseId, Frames> = {
     mode: 'once',
     still: 4,
   },
-  // Il saute, bras levés ; des confettis, une seule fois (900 ms).
   merged: {
     frames: [
       over({
         0: '.g....o....s..g.',
-        2: '..s......g......',
-        6: '.Ko.........oK..',
-        7: '.Ko.........oK..',
-        8: '.Ko.........oK..',
-        10: '.__.........__..',
-        11: '.__.........__..',
+        1: '..s......g......',
+        4: 'Wo............oW',
+        5: 'Wo............oW',
+        6: 'WW............WW',
+        7: '_...............',
       }),
       over({
-        1: '....g.....o....s',
-        3: '.s.........g....',
-        6: '.Ko.........oK..',
-        7: '.Ko.........oK..',
-        8: '.Ko.........oK..',
-        10: '.__.........__..',
-        11: '.__.........__..',
+        0: '....g.....o....s',
+        1: '.s.........g....',
+        4: 'Wo............oW',
+        5: 'Wo............oW',
+        6: 'WW............WW',
+        7: '_...............',
       }),
       over({
-        6: '.Ko.........oK..',
-        7: '.Ko.........oK..',
-        8: '.Ko.........oK..',
-        10: '.__.........__..',
-        11: '.__.........__..',
+        4: 'Wo............oW',
+        5: 'Wo............oW',
+        6: 'WW............WW',
+        7: '_...............',
       }),
     ],
     ms: 300,
@@ -212,33 +207,30 @@ const POSES: Record<AgentPoseId, Frames> = {
     still: 2,
     lift: [2, 1, 0],
   },
-  // Assis, la tête basse, gris, une croix rouge fixe.
   failed: {
     frames: [
       over({
         3: '.............r.r',
         4: '..............r.',
-        5: '...KooooooooK.r.',
-        7: '...KowwoowwoK...',
-        14: '...KKKKKKKKKK...',
-        15: '...ffffffffff...',
+        6: '..WooooooooooW.r',
+        7: '..WKoookkoooKW..',
+        14: '..WWWWWWWWWWWW..',
+        15: '..ffffffffffff..',
       }),
     ],
     ms: 1000,
     mode: 'static',
     still: 0,
   },
-  // Le Master au repos : une tasse fumante et un « z » qui clignote lentement.
   idle: {
     frames: [
-      over({ 1: 'ggg.............', 2: '.g..............', 3: 'ggg.............', 6: '.............w..', 7: '.............w..', 9: '.............www', 10: '.............www', 11: '.............KKK' }),
+      over({ 0: 'ggg.............', 1: '.g..............', 2: 'ggg.............', 6: '.............w..', 7: '.............w..', 9: '.............www', 10: '.............www', 11: '.............KKK' }),
       over({ 6: '..............w.', 7: '..............w.', 9: '.............www', 10: '.............www', 11: '.............KKK' }),
     ],
     ms: 1100,
     mode: 'loop',
     still: 0,
   },
-  // Il marche : deux images.
   walk: {
     frames: [over({}), over(LEGS_STEP)],
     ms: 160,
@@ -247,12 +239,10 @@ const POSES: Record<AgentPoseId, Frames> = {
   },
 };
 
-/** Toutes les poses (planche des poses des captures). */
 export const PIXEL_POSES = Object.keys(POSES) as AgentPoseId[];
 
 type Run = { color: string | null; len: number };
 
-/** Regroupe les pixels voisins de même couleur : une View par bande plutôt que par pixel. */
 function runsOf(row: string, palette: Record<string, string>): Run[] {
   const runs: Run[] = [];
   for (const c of row) {
@@ -278,7 +268,6 @@ function Grid({ rows, px, palette }: { rows: readonly string[]; px: number; pale
   );
 }
 
-/** Image à montrer : un minuteur change d'image quand `run` est vrai, sinon la pose reste figée sur son image de repos. */
 function useFrame(def: Frames, run: boolean): number {
   const [tick, setTick] = useState(0);
   const moving = run && def.mode !== 'static' && def.frames.length > 1;
@@ -295,23 +284,15 @@ function useFrame(def: Frames, run: boolean): number {
 
 export type PixelAgentProps = {
   pose: AgentPoseId;
-  /** Taille d'un pixel : 3, 4 ou 5 px (entier). */
   px?: 3 | 4 | 5;
-  /** « 1 » ou « 2 » sur le badge du tablier ; null = badge vide (rien n'est inventé). */
   digit?: '1' | '2' | null;
-  /** O, S ou H sur le badge du tablier. */
   letter?: 'O' | 'S' | 'H' | null;
-  /** Couleur du projet : bandeau sur la tête. */
   band?: string | null;
-  /** Le Master : couronne dorée et estrade. */
   master?: boolean;
-  /** Le personnage a le droit de bouger (écran affiché, plafond d'animés respecté). */
   animate?: boolean;
-  /** Le chantier travaille vraiment (les étincelles d'une correction ne tournent que dans ce cas). */
   live?: boolean;
 };
 
-/** Une pose = une instance : la pose qui change repart de sa première image (merging, merged : une seule fois). */
 export function PixelAgent(props: PixelAgentProps) {
   return <PixelAgentPose key={props.pose} {...props} />;
 }
@@ -323,12 +304,22 @@ function PixelAgentPose({ pose, px = 4, digit = null, letter = null, band = null
   const index = useFrame(def, run);
   const frame = Math.min(index, def.frames.length - 1);
 
-  const palette = useMemo(() => ({ ...PALETTE, p: band ?? PALETTE.o, ...(pose === 'failed' ? GRAY : {}) }), [band, pose]);
+  const palette = useMemo(
+    () => ({
+      ...PALETTE,
+      ...(master ? MASTER_PALETTE : {}),
+      p: band ?? (master ? MASTER_PALETTE.o : PALETTE.o),
+      ...(pose === 'failed' ? GRAY : {}),
+    }),
+    [band, master, pose],
+  );
+
   const rows = useMemo(() => {
     let grid = baseRows(digit, letter);
     if (master) grid = compose(grid, CROWN);
     return compose(grid, def.frames[frame]);
   }, [digit, letter, master, def, frame]);
+
   const lift = (def.lift?.[frame] ?? 0) * px;
 
   return (
@@ -342,7 +333,6 @@ function PixelAgentPose({ pose, px = 4, digit = null, letter = null, band = null
         <Grid rows={rows} px={px} palette={palette} />
       </View>
       {master && (
-        // L'estrade : une marche sombre sous les pieds du Master.
         <View style={{ position: 'absolute', left: -px, right: -px, bottom: 0, height: 2 * px, backgroundColor: '#3A342A', borderTopWidth: px / 2, borderTopColor: '#5A4F3E' }} />
       )}
     </View>
