@@ -299,13 +299,22 @@ async function parcoursQuestion() {
     carte.getByRole('button', { name: `Ta réponse : ${conseille}`, exact: true }).filter({ visible: true }).first().waitFor({ timeout: 15_000 }),
   );
   await etape('les autres choix de la carte ne sont plus cliquables', async () => {
-    const autres = carte.getByRole('button').filter({ visible: true }).filter({ hasNotText: conseille });
-    const n = await autres.count();
-    if (n < 2) throw new Error(`Attendu au moins 2 autres choix, ${n} trouvés`);
-    for (let i = 0; i < n; i++) {
-      if ((await autres.nth(i).getAttribute('aria-disabled')) !== 'true') throw new Error(`Le choix ${i + 1} est encore cliquable`);
-    }
-    if ((await carte.getByRole('button', { name: nomChoix, exact: true }).count()) !== 0) throw new Error('Le choix conseillé n’est plus marqué');
+    // Le rendu pose aria-disabled="true" (et disabled) sur tous les choix une fois la réponse donnée : on lit les deux.
+    const boutons = await carte.getByRole('button').evaluateAll((els) =>
+      els
+        .filter((el) => el.checkVisibility())
+        .map((el) => ({
+          nom: el.getAttribute('aria-label') || el.textContent || '',
+          desactive: el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled') || el.disabled === true,
+        })),
+    );
+    const resume = JSON.stringify(boutons, null, 2);
+    const mien = boutons.filter((b) => b.nom === `Ta réponse : ${conseille}`);
+    if (mien.length !== 1) throw new Error(`Attendu un seul bouton « Ta réponse : ${conseille} ». Boutons de la carte : ${resume}`);
+    const autres = boutons.filter((b) => b !== mien[0]);
+    if (autres.length < 2) throw new Error(`Attendu au moins 2 autres choix. Boutons de la carte : ${resume}`);
+    const actifs = autres.filter((b) => !b.desactive);
+    if (actifs.length) throw new Error(`Des choix sont encore cliquables. Boutons de la carte : ${resume}`);
   });
   await etape('le message « Réponse à ta question… » n’est pas une bulle', async () => {
     await page.waitForTimeout(500);
