@@ -367,8 +367,8 @@ Deno.test('fermer : PR fermée sur GitHub, chantier abandonné ; refusé pendant
 Deno.test('terminer : supprime la note du projet ; préfixe inconnu ou ambigu refusé ; autre projet intact', async () => {
   const h = harness();
   try {
-    const note = (id: string, project_id: string, title: string, body = '') => {
-      h.mem.notes.push({ id, owner_id: 'u', project_id, task_id: null, title, body, created_at: '2026-12-09T10:00:00Z', updated_at: '2026-12-09T10:00:00Z' });
+    const note = (id: string, project_id: string, title: string, body = '', kind: 'step' | 'idea' = 'step') => {
+      h.mem.notes.push({ id, owner_id: 'u', project_id, task_id: null, title, body, kind, created_at: '2026-12-09T10:00:00Z', updated_at: '2026-12-09T10:00:00Z' });
     };
     note('1a2b3c4d-0000-4000-8000-000000000001', 'p1', 'Brancher les notifications');
     note('1a2b9999-0000-4000-8000-000000000002', 'p1', 'Autre étape');
@@ -396,6 +396,12 @@ Deno.test('terminer : supprime la note du projet ; préfixe inconnu ou ambigu re
     assertEquals(long.status, 'done');
     assertEquals(long.message.includes('y…'), true);
     assertEquals(h.mem.notes.map((n) => n.id.slice(0, 8)), ['1a2b9999', '5c5c5c5c']);
+
+    // Une idée d'Antoine ne se retire pas.
+    note('9d9d9d9d-0000-4000-8000-000000000005', 'p1', 'Mode sombre', '', 'idea');
+    const idea = (await h.run(block('terminer', { etape: '9d9d9d9d' }))).results[0];
+    assertEquals([idea.status, idea.message], ['refused', 'C’est une idée d’Antoine : tu ne peux pas la retirer.']);
+    assertEquals(h.mem.notes.map((n) => n.id.slice(0, 8)), ['1a2b9999', '5c5c5c5c', '9d9d9d9d']);
   } finally {
     await h.stop();
   }
@@ -413,6 +419,7 @@ Deno.test('note et question : la note est ajoutée aux prochaines étapes, la qu
     const long = 'x'.repeat(300);
     await h.run(block('note', { texte: long }));
     assertEquals(h.mem.notes[1].body, long);
+    assertEquals(h.mem.notes.map((n) => n.kind), ['step', 'step']);
     assertEquals(h.mem.notes[1].title.length <= 120, true);
   } finally {
     await h.stop();

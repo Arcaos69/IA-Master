@@ -3,6 +3,7 @@ import {
   sortChantiers,
   type AiProvider,
   type Note,
+  type NoteKind,
   type OpenQuestion,
   type Project,
   type ProviderAccount,
@@ -98,7 +99,7 @@ export async function listNotes(projectId: string): Promise<Note[]> {
     .select('*')
     .eq('project_id', projectId)
     .order('created_at', { ascending: false })
-    .limit(5);
+    .limit(50);
   if (error) throw error;
   return data;
 }
@@ -223,9 +224,9 @@ export async function runTaskViaApi(taskId: string, modelId: string): Promise<{ 
   return data!;
 }
 
-/** Note « prochaine étape » d'un projet (le texte seul ; le titre reste vide). */
-export async function createNote(projectId: string, body: string): Promise<void> {
-  const { error } = await client().from('notes').insert({ project_id: projectId, body });
+/** Note d'un projet (le texte seul ; le titre reste vide) : une idée d'Antoine ou une étape. */
+export async function createNote(projectId: string, body: string, kind: NoteKind): Promise<void> {
+  const { error } = await client().from('notes').insert({ project_id: projectId, body, kind });
   if (error) throw error;
 }
 

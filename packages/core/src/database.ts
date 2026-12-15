@@ -110,7 +110,11 @@ export type Note = {
   task_id: string | null;
   title: string;
   body: string;
+  /** 'step' : prochaine étape, tenue à jour par le Master ; 'idea' : idée d'Antoine. */
+  kind: NoteKind;
 } & Timestamps;
+
+export type NoteKind = 'step' | 'idea';
 
 /** Un profil du moteur local : un outil officiel connecté à un compte (ex. « Claude, compte 2 »). */
 export type EngineProfile = {

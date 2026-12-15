@@ -18,6 +18,7 @@ import { Pressable, StyleSheet, Switch, View } from 'react-native';
 
 import { ChantierRow } from '@/components/chantier-parts';
 import { HistoryLink } from '@/components/history-link';
+import { Ideas } from '@/components/ideas';
 import { NextSteps } from '@/components/next-steps';
 import { ProjectGithub } from '@/components/project-github';
 import { StartChatButton } from '@/components/start-chat-button';
@@ -60,6 +61,7 @@ export function ProjectPanel({
       <ChantiersCard projectId={project.id} tasks={tasks} color={color} />
       <MasterSettings project={project} onChanged={onProjectChanged} />
       <NextSteps projectId={project.id} color={color} />
+      <Ideas projectId={project.id} color={color} />
       <ProjectGithub projectId={project.id} repoUrl={project.repo_url} color={color} onRepoChanged={onProjectChanged} />
       <Collapsible title="Contexte transmis aux IA">
         <ThemedText type="small" themeColor={project.context_summary ? 'text' : 'textSecondary'}>

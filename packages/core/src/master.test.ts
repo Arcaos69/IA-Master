@@ -7,6 +7,7 @@ import {
   buildMasterContext,
   buildMasterStateNote,
   buildWorkerContext,
+  ideaProposalMessage,
   MASTER_EFFORT,
   MASTER_MODEL,
   masterTitle,
@@ -147,6 +148,44 @@ test('l’état des chantiers dit exactement où en est chacun', () => {
   assert.match(buildMasterStateNote({ project: fixtureProject({ auto_merge: false }), chantiers: [] }), /COUPÉE pour ce projet/);
   assert.match(buildMasterStateNote({ project: fixtureProject(), chantiers: [] }), /- aucun/);
   assert.match(buildMasterStateNote({ project: fixtureProject({ repo_url: '' }), chantiers: [] }), /Pas de dépôt GitHub/);
+});
+
+test('l’état sépare les étapes (avec leur âge) et les idées d’Antoine', () => {
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const notes = [
+    fixtureNote({ id: 'aaaaaaaa-0000-4000-8000-000000000001', body: 'Vérifier la clé API', created_at: '2026-12-12T12:00:00Z' }),
+    fixtureNote({ id: 'bbbbbbbb-0000-4000-8000-000000000002', body: 'Relire la PR', created_at: '2026-12-15T09:00:00Z' }),
+    fixtureNote({ id: 'cccccccc-0000-4000-8000-000000000003', body: 'Fait à l’instant', created_at: '2026-12-15T11:50:00Z' }),
+    fixtureNote({ id: 'dddddddd-0000-4000-8000-000000000004', kind: 'idea', body: `Mode sombre ${'x'.repeat(300)}`, created_at: '2026-12-14T10:00:00Z' }),
+  ];
+  const state = buildMasterStateNote({ project: fixtureProject(), chantiers: [], notes, now });
+  assert.match(state, /Prochaines étapes notées :\n- \[cccccccc\] Fait à l’instant \(il y a 10 min\)\n- \[bbbbbbbb\] Relire la PR \(il y a 3 h\)\n- \[aaaaaaaa\] Vérifier la clé API \(il y a 3 j\)/);
+  assert.match(state, /\nIdées d’Antoine \(à ne lancer que s’il le demande\) :\n- Mode sombre x+…$/);
+  // L'idée n'est pas dans la liste des étapes, et sa ligne est coupée à 200 caractères.
+  const stepsPart = state.slice(state.indexOf('Prochaines étapes notées'), state.indexOf('Idées d’Antoine'));
+  assert.doesNotMatch(stepsPart, /Mode sombre|dddddddd/);
+  const ideaLine = state.split('\n').find((l) => l.startsWith('- Mode sombre'))!;
+  assert.equal(ideaLine.length, 2 + 200);
+  // Pas d'idées : pas de partie « Idées ». Pas d'étapes : pas de partie « étapes ».
+  assert.doesNotMatch(buildMasterStateNote({ project: fixtureProject(), chantiers: [], notes: notes.slice(0, 1), now }), /Idées d’Antoine/);
+  const onlyIdeas = buildMasterStateNote({ project: fixtureProject(), chantiers: [], notes: notes.slice(3), now });
+  assert.doesNotMatch(onlyIdeas, /Prochaines étapes/);
+  assert.match(onlyIdeas, /Idées d’Antoine/);
+  // Même limite d'affichage pour les idées (8, les plus récentes).
+  const manyIdeas = Array.from({ length: 12 }, (_, i) => fixtureNote({ id: `0000000${i}-0000-4000-8000-000000000000`, kind: 'idea', body: `idée ${i}`, created_at: `2026-12-09T10:${String(i).padStart(2, '0')}:00Z` }));
+  assert.equal(buildMasterStateNote({ project: fixtureProject(), chantiers: [], notes: manyIdeas, now }).split('\n').filter((l) => /^- idée/.test(l)).length, 8);
+});
+
+test('les consignes du Master : les prochaines étapes sont sa liste, les idées d’Antoine sont intouchables', () => {
+  const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
+  assert.match(text, /Les prochaines étapes sont TA liste, Antoine ne la modifie pas\. Mets-la à jour dans la même réponse que tes actions, sans message de plus : terminer pour chaque étape faite ou dépassée/);
+  assert.match(text, /note pour toute action qui reste à faire et n’est pas déjà un chantier/);
+  assert.match(text, /Relis la liste à chaque rapport, fusion et décision\./);
+  assert.match(text, /Les idées d’Antoine sont à lui : lis-les, propose-les quand c’est le bon moment, ne les retire jamais/);
+});
+
+test('ideaProposalMessage : le message envoyé au Master pour une idée', () => {
+  assert.equal(ideaProposalMessage(' Mode sombre '), 'Je veux faire cette idée : Mode sombre. Propose-moi comment, puis lance les chantiers.');
 });
 
 test('l’état montre l’identifiant court de chaque étape, sans répéter le début d’une note longue', () => {

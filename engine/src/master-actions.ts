@@ -263,6 +263,7 @@ async function finishNote(deps: ActionDeps, projectId: string, block: Extract<Ma
   if (matches.length > 1) return refused('terminer', `Plusieurs prochaines étapes commencent par « ${block.etape} » : donne plus de caractères de l’identifiant.`);
   if (matches.length === 0) return refused('terminer', `Aucune prochaine étape ne correspond à « ${block.etape} ». Relis l’état des prochaines étapes (identifiants entre crochets).`);
   const note = matches[0];
+  if (note.kind === 'idea') return refused('terminer', 'C’est une idée d’Antoine : tu ne peux pas la retirer.');
   await deps.store.deleteNote(projectId, note.id);
   return { kind: 'terminer', status: 'done', message: `Étape terminée : ${oneLine(noteText(note), 140)}` };
 }
