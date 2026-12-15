@@ -1,6 +1,6 @@
 // Page « Historique » : les chantiers terminés et rangés (règle dans @ia-master/core, shelfOf). Lecture seule, et
 // seulement les colonnes affichées (ni prompts ni rapports).
-import { ESTIMATE_HISTORY_DAYS, historyFilter, titlePattern, type HistoryRow, type Task } from '@ia-master/core';
+import { ESTIMATE_HISTORY_DAYS, historyFilter, titlePattern, type ChatUsage, type HistoryRow, type Task } from '@ia-master/core';
 
 import { supabase } from '@/lib/supabase';
 
@@ -55,6 +55,27 @@ export async function listMergedForEstimate(now: number): Promise<HistoryRow[]> 
     .limit(300);
   if (error) throw error;
   return data as HistoryRow[];
+}
+
+/** Une réponse d'IA des 30 derniers jours : sa conversation et l'usage enregistré (dont usage.quota). */
+export type QuotaUsageRow = { chat_id: string; created_at: string; usage: ChatUsage | null };
+
+/**
+ * Pour la projection des limites : les réponses récentes avec leur usage, trois colonnes, 30 jours, 500 lignes au plus
+ * (une seule requête au chargement de l'écran ; le genre de conversation vient des discussions déjà chargées).
+ */
+export async function listQuotaUsage(now: number): Promise<QuotaUsageRow[]> {
+  const since = new Date(now - ESTIMATE_HISTORY_DAYS * 24 * 3_600_000).toISOString();
+  const { data, error } = await client()
+    .from('chat_messages')
+    .select('chat_id,created_at,usage')
+    .eq('role', 'assistant')
+    .not('usage', 'is', null)
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(500);
+  if (error) throw error;
+  return data as QuotaUsageRow[];
 }
 
 /** Nombre de chantiers dans l'historique (sans les charger). */

@@ -165,7 +165,25 @@ export type ChatEffort = (typeof CHAT_EFFORTS)[number];
 export const CHAT_MESSAGE_STATUSES = ['pending', 'running', 'done', 'error', 'cancel_requested', 'cancelled'] as const;
 export type ChatMessageStatus = (typeof CHAT_MESSAGE_STATUSES)[number];
 
+/** Une fenêtre de limite vue pendant une réponse : jauge (en %) au départ et à la fin, et sa remise à zéro. */
+export type ChatUsageQuotaWindow = {
+  /** Dernière mesure connue avant le départ. Absente après une remise à zéro pendant la réponse (pas de hausse à calculer). */
+  from?: number;
+  /** Dernière mesure reçue pendant la réponse. */
+  to?: number;
+  resets_at?: string;
+};
+
+/** Ce que la réponse a consommé sur le compte qui l'a faite (mesures déjà vues par le moteur, aucun appel de plus). */
+export type ChatUsageQuota = {
+  profile_id: string;
+  five_hour?: ChatUsageQuotaWindow;
+  seven_day?: ChatUsageQuotaWindow;
+};
+
 export type ChatUsage = {
+  /** Hausse des jauges Claude pendant la réponse (écran Agents : prévision des limites). */
+  quota?: ChatUsageQuota;
   input_tokens?: number;
   output_tokens?: number;
   /** Estimation de l'outil ; avec un abonnement, rien n'est facturé en plus. */

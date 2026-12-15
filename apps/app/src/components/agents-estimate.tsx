@@ -1,6 +1,6 @@
 // Ligne « Fin estimée » de l'écran Agents : l'heure, la fourchette, et la raison d'un grand changement (mémoire de la
 // session seulement, rien n'est écrit en base). Tout vient de @ia-master/core (estimateLines, explainShift).
-import { estimateLines, explainShift, type Estimate, type EstimateSnapshot } from '@ia-master/core';
+import { estimateLines, explainShift, forecastLines, type Estimate, type EstimateSnapshot } from '@ia-master/core';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
@@ -40,7 +40,9 @@ export function AgentsEstimate({ estimate, now, filterKey }: EstimateLineProps) 
   if (!estimate) return null;
   const lines = estimateLines(estimate, now);
   const shownNote = note && now - note.at < NOTE_MS ? note.text : null;
-  const label = [lines.main, lines.range, lines.rough, shownNote].filter(Boolean).join('. ');
+  // Limites Claude à la fin : même calcul que l'heure de fin (core), rien de plus à interroger.
+  const quota = estimate.quota ? forecastLines(estimate.quota, now) : null;
+  const label = [lines.main, lines.range, lines.rough, shownNote, quota?.label].filter(Boolean).join('. ');
   return (
     <View
       style={[styles.box, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}
@@ -52,10 +54,26 @@ export function AgentsEstimate({ estimate, now, filterKey }: EstimateLineProps) 
         {[lines.range, lines.rough].filter(Boolean).join(' · ')}
       </ThemedText>
       {shownNote ? <ThemedText type="small">{shownNote}</ThemedText> : null}
+      {quota && estimate.quota ? (
+        <View style={[styles.quota, { borderTopColor: theme.border }]}>
+          <ThemedText type={estimate.quota.verdict === 'ok' ? 'small' : 'smallBold'}>{quota.verdict}</ThemedText>
+          {quota.accounts.map((line) => (
+            <ThemedText key={line} type="small" themeColor="textSecondary">
+              {line}
+            </ThemedText>
+          ))}
+          {quota.rough ? (
+            <ThemedText type="small" themeColor="textSecondary">
+              {quota.rough}
+            </ThemedText>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  quota: { borderTopWidth: 1, paddingTop: Spacing.one, marginTop: Spacing.one, gap: Spacing.half, minWidth: 0 },
   box: { borderWidth: 1, borderRadius: Radius.large, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, gap: Spacing.half, minWidth: 0 },
 });

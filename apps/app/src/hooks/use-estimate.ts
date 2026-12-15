@@ -1,17 +1,19 @@
 import {
   buildCards,
+  costsFrom,
   estimateFinish,
   historySamples,
   mergeSamples,
   samplesFromRows,
   type AgentInput,
+  type CostRow,
   type Estimate,
   type HistoryRow,
   type QuotaReading,
 } from '@ia-master/core';
 import { useEffect, useMemo, useState } from 'react';
 
-import { listMergedForEstimate } from '@/lib/historique';
+import { listMergedForEstimate, listQuotaUsage, type QuotaUsageRow } from '@/lib/historique';
 
 const MINUTE = 60_000;
 
@@ -38,13 +40,33 @@ export function useEstimate(
     };
   }, []);
 
+  // Les réponses récentes avec leur usage.quota : lues une fois, comme les chantiers fusionnés (aucune interrogation
+  // régulière). Sans elles, la projection part des coûts par défaut et se dit grossière.
+  const [usageRows, setUsageRows] = useState<QuotaUsageRow[]>([]);
+  useEffect(() => {
+    let alive = true;
+    listQuotaUsage(Date.now()).then(
+      (r) => alive && setUsageRows(r),
+      () => alive && setUsageRows([]),
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const chats = data?.chats;
+  const costs = useMemo(() => {
+    const kindOf = new Map((chats ?? []).map((c) => [c.id, c.kind as string]));
+    const rowsWithKind: CostRow[] = usageRows.map((r) => ({ kind: kindOf.get(r.chat_id) ?? null, created_at: r.created_at, usage: r.usage }));
+    return costsFrom(rowsWithKind, Math.floor(now / MINUTE) * MINUTE);
+  }, [usageRows, chats, now]);
+
   const minuteNow = Math.floor(now / MINUTE) * MINUTE;
   const estimate = useMemo(() => {
     if (!data) return null;
     // Les cartes de tous les projets : l'ordre de passage est celui du serveur, tous projets confondus.
     const cards = buildCards(data, { now: minuteNow });
     const history = mergeSamples(historySamples(data, minuteNow), samplesFromRows(rows));
-    return estimateFinish({ cards, history, readings, now: minuteNow, projectId });
-  }, [data, rows, readings, projectId, minuteNow]);
+    return estimateFinish({ cards, history, readings, now: minuteNow, projectId, quota: { costs } });
+  }, [data, rows, readings, projectId, minuteNow, costs]);
   return { estimate, minuteNow };
 }

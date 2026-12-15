@@ -2,7 +2,7 @@
 //  - Claude Code : un évènement « limit » (rate_limit_event) pendant chaque réponse, et pendant le « hello » du matin.
 //  - Antigravity (Gemini) : « agy usage --json », relevé toutes les 15 minutes par le serveur.
 // Tout est enregistré dans la table quota_readings (une ligne par compte et par fenêtre).
-import type { EngineProfile, EngineTool, QuotaStatus } from '@ia-master/core';
+import { type ChatUsageQuota, type ChatUsageQuotaWindow, type EngineProfile, type EngineTool, type QuotaReading, type QuotaStatus, viewQuota } from '@ia-master/core';
 
 import type { ToolEvent } from './events.ts';
 import { resolveCommand, type RunResult, runTool } from './process.ts';
@@ -44,6 +44,73 @@ export function quotaFromLimit(profile: EngineProfile, e: LimitEvent): QuotaWrit
     status: e.status,
     used_pct: e.usedPct,
     resets_at: e.resetsAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Hausse des jauges pendant une réponse (mesure gratuite : uniquement des chiffres déjà vus)
+// ---------------------------------------------------------------------------
+
+/** Deux « resets_at » à moins d'une heure d'écart sont la même fenêtre (l'outil arrondit parfois). */
+const SAME_WINDOW_MS = 3_600_000;
+
+type Span = { from: number | null; to: number | null; resetsAt: string | null; reset: boolean };
+
+/**
+ * Pour chaque compte Claude et chaque fenêtre (5 h, 7 j) : première mesure connue avant le départ (relevé de la base) et
+ * dernière reçue pendant la réponse (évènements « limit »). Aucun appel : on ne fait que retenir ce qui passe déjà.
+ * Une remise à zéro pendant la réponse (resets_at différent) supprime « from » : pas de hausse à en tirer.
+ */
+export function createQuotaSpan(now: () => number = Date.now) {
+  const spans = new Map<string, Span>();
+  const key = (profileId: string, window: string) => `${profileId}|${window}`;
+  const tracked = (w: string) => w === 'five_hour' || w === 'seven_day';
+  const sameWindow = (a: string | null, b: string | null) => {
+    if (a === null || b === null) return true;
+    return Math.abs(Date.parse(a) - Date.parse(b)) < SAME_WINDOW_MS;
+  };
+  return {
+    /** Mesures connues avant le départ : la première fois seulement par compte et par fenêtre. */
+    baseline(readings: readonly QuotaReading[]): void {
+      for (const r of readings) {
+        if (r.tool !== 'claude' || !tracked(r.window) || spans.has(key(r.profile_id, r.window))) continue;
+        const v = viewQuota(r, now());
+        if (v.usedPct === null) continue; // pas de pourcentage, ou remise à zéro déjà passée
+        spans.set(key(r.profile_id, r.window), { from: v.usedPct, to: null, resetsAt: r.resets_at, reset: false });
+      }
+    },
+    /** Évènement « limit » reçu pendant la réponse. */
+    observe(q: QuotaWrite): void {
+      if (q.tool !== 'claude' || !tracked(q.window) || q.used_pct === null || !Number.isFinite(q.used_pct)) return;
+      const k = key(q.profile_id, q.window);
+      const prev = spans.get(k);
+      if (!prev) {
+        spans.set(k, { from: null, to: q.used_pct, resetsAt: q.resets_at, reset: false });
+      } else if (!sameWindow(prev.resetsAt, q.resets_at)) {
+        spans.set(k, { from: null, to: q.used_pct, resetsAt: q.resets_at, reset: true });
+      } else {
+        // Une jauge qui baisse sans nouvelle date de remise à zéro est aussi une remise à zéro.
+        const dropped = prev.to !== null ? q.used_pct < prev.to : prev.from !== null && q.used_pct < prev.from;
+        spans.set(k, { from: dropped ? null : prev.from, to: q.used_pct, resetsAt: q.resets_at ?? prev.resetsAt, reset: prev.reset || dropped });
+      }
+    },
+    /** Ce qui s'ajoute au « usage » du message pour le compte qui a répondu ; null si rien n'est connu. */
+    result(profileId: string): ChatUsageQuota | null {
+      const out: ChatUsageQuota = { profile_id: profileId };
+      let any = false;
+      for (const window of ['five_hour', 'seven_day'] as const) {
+        const s = spans.get(key(profileId, window));
+        // Une jauge sans mesure d'arrivée ne dit rien de la hausse : on ne l'écrit pas.
+        if (!s || s.to === null) continue;
+        const w: ChatUsageQuotaWindow = {};
+        if (s.from !== null) w.from = s.from;
+        w.to = s.to;
+        if (s.resetsAt) w.resets_at = s.resetsAt;
+        out[window] = w;
+        any = true;
+      }
+      return any ? out : null;
+    },
   };
 }
 
