@@ -29,6 +29,8 @@ export * from './master.ts';
 export * from './ai-roles.ts';
 export * from './agents.ts';
 export * from './estimate.ts';
+export * from './quota-forecast.ts';
+export * from './quota-forecast-lines.ts';
 export * from './markdown.ts';
 export * from './android-update.ts';
 export * from './dictation.ts';

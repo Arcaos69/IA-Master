@@ -21,6 +21,8 @@ import type { RunState } from './chantiers.ts';
 import type { QuotaReading, Task } from './database.ts';
 import type { AgentCard, AgentInput } from './agents.ts';
 import { queueOrder } from './agents.ts';
+import { claudeAccounts, forecastQuota } from './quota-forecast.ts';
+import type { ForecastCosts, ForecastStep, QuotaForecast } from './quota-forecast.ts';
 import { formatDuration, viewQuota } from './quotas.ts';
 
 const MIN = 60_000;
@@ -80,6 +82,8 @@ export type Estimate = {
   resumeAt: number | null;
   /** Chantiers qui repartent pour une correction (sert à expliquer un recul). */
   corrections: string[];
+  /** Projection des limites Claude à la fin (scénario médian), ou null sans `quota` en entrée ou sans compte mesuré. */
+  quota: QuotaForecast | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -231,7 +235,15 @@ export type EstimateInput = {
   now: number;
   /** Projet filtré : la fin estimée est celle de son dernier chantier dans l'ordre global. */
   projectId?: string | null;
+  /** Projection des limites Claude : sans elle, l'estimation est celle d'avant (seulement crédits à 100 % sur 5 h). */
+  quota?: EstimateQuota;
 };
+
+/** Ce qu'il faut en plus pour projeter les limites : les coûts médians (costsFrom). Les jauges viennent de `readings`. */
+export type EstimateQuota = { costs: ForecastCosts };
+
+/** Un chantier placé dans le temps ; le reste sert à la projection des limites (quota-forecast.ts). */
+type Timing = { startAt: number; endAt: number; step: ForecastStep };
 
 function simulate(
   ordered: { running: EstimateCard[]; review: EstimateCard[]; queue: EstimateCard[] },
@@ -240,38 +252,62 @@ function simulate(
   now: number,
   resumeAt: number | null,
   blocked: ReadonlySet<string>,
-): Map<string, { startAt: number; endAt: number }> {
+): Map<string, Timing> {
   const P = ref.pass[s];
   const A = Math.max(1, ref.attempts[s]);
   const T = ref.tail[s];
-  const out = new Map<string, { startAt: number; endAt: number }>();
+  const out = new Map<string, Timing>();
   let workerFree = now;
+  const put = (id: string, startAt: number, endAt: number, workStart: number, workEnd: number, passes: number, masterReplies: 1 | 2) =>
+    out.set(id, { startAt, endAt, step: { id, workStart, workEnd, endAt, passes, masterReplies } });
 
   // Le passage en cours occupe la place ; ses passages restants se suivent.
   for (const c of ordered.running) {
     const left = Math.max(P - c.elapsedMs, MIN_PASS_LEFT) + Math.max(0, A - Math.max(1, c.attempt)) * P;
     const passesEnd = Math.max(workerFree, now) + left;
-    out.set(c.id, { startAt: now - c.elapsedMs, endAt: passesEnd + T });
+    put(c.id, now - c.elapsedMs, passesEnd + T, Math.max(workerFree, now), passesEnd, left / P, 2);
     workerFree = passesEnd;
   }
   // Relecture et fusion : pas de place de travail, elles avancent pendant que le suivant travaille.
   for (const c of ordered.review) {
     const left = c.state === 'merging' ? Math.max(T * MERGE_SHARE - c.elapsedMs, MIN_MERGE_LEFT) : Math.max(T - c.elapsedMs, MIN_REVIEW_LEFT);
-    out.set(c.id, { startAt: now, endAt: now + left });
+    put(c.id, now, now + left, now, now, 0, 1);
   }
   // La file : un chantier après l'autre ; « après X » attend la fusion de X.
   for (const c of ordered.queue) {
     let start = Math.max(workerFree, now);
-    const dep = c.dependsOn ? out.get(c.dependsOn) : undefined;
+    const dep = c.dependsOn ? out.get(c.dependsOn) : undefined; // sa fin, sans attente de quota : le décalage se cumule ensuite
     if (dep) start = Math.max(start, dep.endAt);
     if (resumeAt !== null) start = Math.max(start, resumeAt);
     const passes = Math.max(1, A - Math.max(0, c.attempt));
     const passesEnd = start + passes * P;
-    out.set(c.id, { startAt: start, endAt: passesEnd + T });
+    put(c.id, start, passesEnd + T, start, passesEnd, passes, 2);
     workerFree = passesEnd;
   }
   for (const id of blocked) out.delete(id);
   return out;
+}
+
+/**
+ * Applique la projection des limites : une attente de remise à zéro repousse le début (file) et la fin de chaque chantier
+ * qui vient après. Un seul calcul du temps : l'heure de fin est celle de cette liste décalée.
+ */
+function withQuota(
+  timings: Map<string, Timing>,
+  queued: ReadonlySet<string>,
+  quota: EstimateQuota | undefined,
+  readings: readonly QuotaReading[],
+  now: number,
+): { times: Map<string, { startAt: number; endAt: number }>; forecast: QuotaForecast | null } {
+  const forecast = quota
+    ? forecastQuota({ steps: [...timings.values()].map((t) => t.step), accounts: claudeAccounts(readings, now), costs: quota.costs, now })
+    : null;
+  const times = new Map<string, { startAt: number; endAt: number }>();
+  for (const [id, t] of timings) {
+    const sh = forecast?.shifts.get(id);
+    times.set(id, { startAt: t.startAt + (sh && queued.has(id) ? sh.before : 0), endAt: t.endAt + (sh ? sh.after : 0) });
+  }
+  return { times, forecast };
 }
 
 /** Fin estimée de ce qui est ouvert, ou null s'il n'y a rien à compter (rien d'ouvert, ou tout est bloqué). */
@@ -310,8 +346,12 @@ export function estimateFinish(input: EstimateInput): Estimate | null {
   const ref = referenceFrom(input.history, now, projectId);
   const raw = creditsResumeAt(input.readings, now);
   const resumeAt = raw !== null && raw > now ? raw : null;
-  const run = (s: Scenario) => simulate(ordered, ref, s, now, resumeAt, blocked);
-  const mid = run('mid');
+  // Avec la projection des limites, l'attente des crédits (tous les comptes pleins) est comptée par elle, une seule fois.
+  const queued = new Set(ordered.queue.map((c) => c.id));
+  const run = (s: Scenario) =>
+    withQuota(simulate(ordered, ref, s, now, input.quota ? null : resumeAt, blocked), queued, input.quota, input.readings, now);
+  const midRun = run('mid');
+  const mid = midRun.times;
   const scoped = (m: Map<string, { endAt: number }>) => {
     let end: number | null = null;
     for (const c of counted) {
@@ -323,8 +363,8 @@ export function estimateFinish(input: EstimateInput): Estimate | null {
   };
   const finishAt = scoped(mid);
   if (finishAt === null) return null;
-  const low = Math.min(finishAt, scoped(run('low')) ?? finishAt);
-  const high = Math.max(finishAt, scoped(run('high')) ?? finishAt);
+  const low = Math.min(finishAt, scoped(run('low').times) ?? finishAt);
+  const high = Math.max(finishAt, scoped(run('high').times) ?? finishAt);
   const mine = (c: EstimateCard) => !projectId || c.projectId === projectId;
   return {
     finishAt,
@@ -336,6 +376,7 @@ export function estimateFinish(input: EstimateInput): Estimate | null {
     rough: ref.rough,
     resumeAt: resumeAt !== null && ordered.queue.length > 0 ? resumeAt : null,
     corrections: counted.filter((c) => c.column === 'correction').map((c) => c.id),
+    quota: midRun.forecast,
   };
 }
 
