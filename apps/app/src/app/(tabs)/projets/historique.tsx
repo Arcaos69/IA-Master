@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { StateDot } from '@/components/chantier-parts';
+import { CreditReportPanel } from '@/components/credit-report-panel';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
@@ -33,6 +34,7 @@ export default function HistoriqueScreen() {
   const [list, setList] = useState<List | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [report, setReport] = useState(false);
   // Seule la dernière demande compte : une réponse en retard (ancienne recherche) est ignorée.
   const latest = useRef(0);
   // La recherche pour laquelle « Voir plus » a servi : on ne la recharge pas au retour d'un chantier.
@@ -108,6 +110,16 @@ export default function HistoriqueScreen() {
           ))}
         </View>
       )}
+
+      {/* Rien n'est lu tant qu'on n'appuie pas : le bilan se calcule au clic (projet filtré : seulement celui-ci). */}
+      <View style={styles.block}>
+        <Button
+          variant="outline"
+          label={report ? 'Fermer le bilan des crédits' : 'Bilan des crédits'}
+          onPress={() => setReport((open) => !open)}
+        />
+        {report ? <CreditReportPanel projectId={projectId} projects={projects} /> : null}
+      </View>
 
       {error && (
         <View style={styles.block}>
