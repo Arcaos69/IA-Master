@@ -1,4 +1,4 @@
-import { batterySlots, buildCards, summarizeCapacity } from '@ia-master/core';
+import { batterySlots, buildCards, summarizeCapacity, waitingCards } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -68,6 +68,7 @@ export default function AgentsScreen() {
   );
   const emptyCapacity = useMemo(() => summarizeCapacity([]), []);
 
+  const hasWaiting = useMemo(() => waitingCards(view?.cards ?? []).length > 0, [view]);
   const multi = filter === null && projects.length > 1;
   const opened = view && openId ? view.cards.find((c) => c.id === openId) : undefined;
   const openedTask = opened ? data?.tasks.find((t) => t.id === opened.id) : undefined;
@@ -110,9 +111,11 @@ export default function AgentsScreen() {
           />
         </View>
         {/* Sous le Plateau sur écran étroit ou moyen, à côté dès qu'il reste assez de place pour les 5 stations. */}
-        <View style={beside ? styles.waitingBeside : undefined}>
-          <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} onOpen={setOpenId} />
-        </View>
+        {hasWaiting && (
+          <View style={beside ? styles.waitingBeside : undefined}>
+            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} onOpen={setOpenId} />
+          </View>
+        )}
       </View>
 
       {data && view && opened && openedTask && (

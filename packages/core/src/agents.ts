@@ -508,13 +508,13 @@ export type WallRow = {
   projectId: string;
   /** Date de la fusion la plus récente de ce projet (ISO). */
   lastAt: string;
-  /** Les fusions du projet, la plus ancienne à gauche. */
+  /** Les fusions du projet, la plus récente à gauche. */
   bricks: AgentCard[];
 };
 
 /**
  * Les fusions des 7 derniers jours (pas de limite de nombre), groupées par projet : une rangée par projet, briques par
- * date de fusion (la plus ancienne d'abord), rangées du projet qui a fusionné le plus récemment au plus ancien.
+ * date de fusion (la plus récente d'abord), rangées du projet qui a fusionné le plus récemment au plus ancien.
  */
 export function fusionWall(cards: readonly AgentCard[], now: number = Date.now()): WallRow[] {
   const date = (c: AgentCard) => c.finishedAt ?? c.updatedAt;
@@ -524,8 +524,8 @@ export function fusionWall(cards: readonly AgentCard[], now: number = Date.now()
   for (const c of merged) rows.set(c.projectId, [...(rows.get(c.projectId) ?? []), c]);
   return [...rows.entries()]
     .map(([projectId, bricks]): WallRow => {
-      bricks.sort((a, b) => ms(a) - ms(b) || a.id.localeCompare(b.id));
-      return { projectId, lastAt: date(bricks[bricks.length - 1]), bricks };
+      bricks.sort((a, b) => ms(b) - ms(a) || a.id.localeCompare(b.id));
+      return { projectId, lastAt: date(bricks[0]), bricks };
     })
     .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt) || a.projectId.localeCompare(b.projectId));
 }
