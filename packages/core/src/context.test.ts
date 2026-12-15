@@ -36,6 +36,7 @@ test('n’inclut que les notes les plus récentes, tronquées', () => {
     id: `n${i}`,
     project_id: 'p1',
     task_id: null,
+    kind: 'step',
     title: `Note ${i}`,
     body: 'x'.repeat(1000),
     created_at: `2026-12-0${i}T00:00:00Z`,

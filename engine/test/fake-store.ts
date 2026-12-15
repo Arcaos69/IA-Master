@@ -170,7 +170,7 @@ export function memoryStore(engineId = 'engine-1') {
       return Promise.resolve();
     },
     addNote(projectId, title, body) {
-      notes.push({ id: newId(), owner_id: 'u', project_id: projectId, task_id: null, title, body, created_at: stamp(), updated_at: stamp() });
+      notes.push({ id: newId(), owner_id: 'u', project_id: projectId, task_id: null, title, body, kind: 'step', created_at: stamp(), updated_at: stamp() });
       return Promise.resolve();
     },
     // --- JobStore (discussions) ---

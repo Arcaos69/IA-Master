@@ -50,5 +50,5 @@ export function fixtureTask(over: Partial<Task> = {}): Task {
 }
 
 export function fixtureNote(over: Partial<Note> = {}): Note {
-  return { ...base, id: 'n1', project_id: 'p1', task_id: null, title: '', body: 'Brancher les notifications', ...over };
+  return { ...base, id: 'n1', project_id: 'p1', task_id: null, title: '', body: 'Brancher les notifications', kind: 'step', ...over };
 }

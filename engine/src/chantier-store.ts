@@ -254,21 +254,21 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
       fail('Actions non enregistrées', error);
     },
     async notes(projectId) {
-      const { data, error } = await db
-        .from('notes')
-        .select('*')
-        .eq('project_id', projectId)
-        .order('created_at', { ascending: false })
-        .limit(20);
-      fail('Notes illisibles', error);
-      return data ?? [];
+      // Étapes et idées sont lues séparément : les idées d'Antoine ne doivent jamais pousser les étapes hors de la liste.
+      const read = (kind: 'step' | 'idea') =>
+        db.from('notes').select('*').eq('project_id', projectId).eq('kind', kind).order('created_at', { ascending: false }).limit(20);
+      const [steps, ideas] = await Promise.all([read('step'), read('idea')]);
+      fail('Notes illisibles', steps.error ?? ideas.error);
+      return [...(steps.data ?? []), ...(ideas.data ?? [])];
     },
     async addNote(projectId, title, body) {
-      const { error } = await db.from('notes').insert({ project_id: projectId, title, body });
+      // Le Master ne note que des étapes : les idées sont à Antoine.
+      const { error } = await db.from('notes').insert({ project_id: projectId, title, body, kind: 'step' });
       fail('Note non enregistrée', error);
     },
     async deleteNote(projectId, noteId) {
-      const { error } = await db.from('notes').delete().eq('project_id', projectId).eq('id', noteId);
+      // Défense en profondeur : même si l'appelant se trompe, une idée d'Antoine n'est jamais supprimée par le moteur.
+      const { error } = await db.from('notes').delete().eq('project_id', projectId).eq('id', noteId).eq('kind', 'step');
       fail('Note non supprimée', error);
     },
     async heldTaskIds() {

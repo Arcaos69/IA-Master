@@ -2,7 +2,6 @@ import {
   aiName,
   chantierTone,
   masterEffortFor,
-  MASTER_QUICK_ACTIONS,
   type Project,
   resolveAi,
   savedChoice,
@@ -87,7 +86,6 @@ export default function ProjetScreen() {
       chatId={master.data.id}
       master
       tint={projectColor(project.data.color)}
-      quickActions={MASTER_QUICK_ACTIONS}
       emptyText={
         project.data.repo_url
           ? 'Dis au Master ce que tu veux faire sur ce projet. Il découpe le travail en chantiers, lance Claude Code, relit et fusionne : tu n’as rien à copier.'
