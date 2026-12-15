@@ -5,52 +5,53 @@ import { useReducedMotion } from 'react-native-reanimated';
 
 const SIZE = 16;
 
-/** Couleur de chaque lettre. « . » = transparent, « _ » = efface le pixel dessous. */
 const PALETTE: Record<string, string> = {
-  W: '#FFFFFF', // contour blanc style sticker
-  K: '#0A0908', // yeux > <, détails sombres
-  o: '#F97316', // orange vif (agents)
+  K: '#0A0908', // contour sombre net (parfait sur le fond papier beige)
+  o: '#F97316', // orange mascotte
   d: '#EA580C', // ombre orange
   w: '#F2ECE0', // crème : papier, tasse, clavier
   a: '#E2D6BE', // tablier d'atelier
-  k: '#3D3731', // encre sombre (initiale O/S/H)
+  k: '#292524', // encre sombre (initiale O/S/H)
   g: '#FACC15', // or (couronne, étincelles, sablier)
-  r: '#EF4444', // rouge (croix échec)
-  m: '#B8B0A0', // métal, clavier
-  b: '#7A5A3A', // bois du bureau
-  f: '#5C574D', // banc
-  s: '#5E8C61', // vert (confettis)
+  r: '#DC2626', // rouge (croix échec)
+  m: '#A8A29E', // métal, clavier
+  b: '#785A3C', // bois du bureau
+  f: '#57534E', // banc
+  s: '#16A34A', // vert (confettis)
 };
 
-/** Palette du Master (Agent Boss gris argenté) et de l'état en échec. */
 const MASTER_PALETTE: Record<string, string> = { o: '#9CA3AF', d: '#6B7280' };
-const GRAY: Record<string, string> = { o: '#6B7280', d: '#4B5563', a: '#9CA3AF', p: '#6B7280' };
+const GRAY: Record<string, string> = { o: '#78716C', d: '#57534E', a: '#A8A29E', p: '#78716C' };
 
-// Silhouette style mascotte Claude Code : bloc carré, oreilles latérales, yeux > <, 4 pattes espacées
+// Silhouette exacte de la mascotte :
+// - Bloc carré large (colonnes 2..13)
+// - Oreilles/bras latéraux (colonnes 0..1 et 14..15)
+// - Yeux > < nets et espacés
+// - 4 pattes séparées en peigne en bas
 const HEAD = [
   '................',
   '................',
-  '..WWWWWWWWWWWW..',
-  '..WppppppppppW..', // bandeau projet (orange par défaut)
-  '..WooooooooooW..',
-  'WWWKoookkoooKWWW', // bras/oreilles + haut des yeux > <
-  'WoookKooooKkoooW', // pointe des yeux > <
-  'WWWKoookkoooKWWW', // bas des yeux > <
-  '..WooooooooooW..',
-  '..WddddddddddW..',
+  '..KKKKKKKKKKKK..',
+  '..KppppppppppK..', // bandeau projet (orange/gris par défaut)
+  '..KooooooooooK..',
+  'KKKoKooooooKoKKK', // haut des yeux > < + oreilles latérales
+  'KooooKooooKooooK', // pointe des yeux > <
+  'KKKoKooooooKoKKK', // bas des yeux > < + oreilles latérales
+  '..KooooooooooK..',
 ];
 
 const BODY = [
-  '..WoaaaaaaaaaW..',
-  '..WoaaaaaaaaaW..',
-  '..WoaaaaaaaaaW..',
-  '..WWaaaaaaaaWW..',
+  '..KaaaaaaaaaaK..', // tablier pleine largeur (10 px intérieurs)
+  '..KaaaaaaaaaaK..',
+  '..KaaaaaaaaaaK..',
+  '..KaaaaaaaaaaK..',
 ];
 
-// 4 pattes bien séparées (2 à gauche, espace central, 2 à droite)
+// 4 pattes séparées : [patte 1] [trou] [patte 2] [grand trou central] [patte 3] [trou] [patte 4]
 const LEGS = [
-  '..WoW.WoW.WoW...',
-  '..WWW.WWW.WWW...',
+  '..KoK.KoKKoK.KoK',
+  '..KoK.KoKKoK.KoK',
+  '..KKK.KKKKKK.KKK',
 ];
 
 const GLYPHS: Record<string, string[]> = {
@@ -73,9 +74,9 @@ function stamp(rows: string[], x: number, y: number, glyph: string[], ch: string
 
 function baseRows(digit: string | null, letter: string | null): string[] {
   const rows = [...HEAD, ...BODY, ...LEGS];
-  // Centré sur le tablier (x=4..11)
-  if (digit) stamp(rows, 5, 10, GLYPHS[digit], 'o');
-  if (letter) stamp(rows, 9, 10, GLYPHS[letter], 'k');
+  // Centré sur le tablier (lignes 9..12, colonnes 4..11)
+  if (digit) stamp(rows, 4, 9, GLYPHS[digit], 'o');
+  if (letter) stamp(rows, 9, 9, GLYPHS[letter], 'k');
   return rows;
 }
 
@@ -91,17 +92,17 @@ function compose(base: readonly string[], layer: readonly string[]): string[] {
   );
 }
 
-// Couronne dorée à 3 pointes posée sur le sommet plat du Boss
+// Couronne dorée à 3 pointes posée proprement sur le toit plat (lignes 0..2)
 const CROWN = over({
   0: '...g...gg...g...',
   1: '...gggggggggg...',
-  2: '...WWWWWWWWWW...',
+  2: '...KKKKKKKKKK...',
 });
 
-// Animation de marche adaptée aux 4 pattes
+// Animation de marche : les pattes extérieures se lèvent d'1 pixel
 const LEGS_STEP = {
-  14: '..W.WoW..WoW.W..',
-  15: '..W.WWW..WWW.W..',
+  14: '..KKK.KoKKoK.KKK',
+  15: '..___..KKKK..___',
 };
 
 type Frames = {
@@ -115,14 +116,15 @@ type Frames = {
 
 const hourglass = (top: string, bottom: string) =>
   over({
-    3: '.............KKK',
-    4: `.............K${top}K`,
-    5: '..............K.',
-    6: `.............K${bottom}K`,
-    7: '.............KKK',
+    0: '.............KKK',
+    1: `.............K${top}K`,
+    2: '..............K.',
+    3: `.............K${bottom}K`,
+    4: '.............KKK',
   });
 
 const POSES: Record<AgentPoseId, Frames> = {
+  // Assis derrière un petit bureau avec clavier qui clignote
   working: {
     frames: [
       over({ 13: '..mmmwmmmwmmmm..', 14: '.bbbbbbbbbbbbbb.', 15: '.bKbbbbbbbbbbKb.' }),
@@ -132,74 +134,76 @@ const POSES: Record<AgentPoseId, Frames> = {
     mode: 'loop',
     still: 0,
   },
+  // Sablier en haut à droite (ne touche plus l'oreille)
   queued: {
     frames: [hourglass('g', 'w'), hourglass('w', 'g')],
     ms: 2000,
     mode: 'loop',
     still: 0,
   },
+  // Point d'interrogation à gauche + feuille à droite (en haut, sans toucher le corps)
   review: {
     frames: [
       over({
-        1: 'gg..............',
-        2: '..g..........www',
-        3: '.g...........wkw',
-        4: '.............www',
-        5: '.g...........wkw',
-        6: '.............www',
-        7: '.............oW.',
-        8: '.............oW.',
+        0: 'gg...........www',
+        1: '..g..........wkw',
+        2: '.g...........www',
+        3: '.............wkw',
+        4: '.g...........www',
       }),
     ],
     ms: 1000,
     mode: 'static',
     still: 0,
   },
+  // Clé à molette en haut à droite (dégagée du visage)
   fixing: {
     frames: [
-      over({ 1: '..............g.', 2: '.............gmg', 3: '.............mmm', 4: '..............m.', 5: '..............m.', 6: '..............m.' }),
-      over({ 1: '.............g.g', 2: '..............m.', 3: '.............mmm', 4: '..............m.', 5: '..............m.', 6: '..............m.' }),
+      over({ 0: '..............g.', 1: '.............gmg', 2: '.............mmm', 3: '..............m.', 4: '..............m.' }),
+      over({ 0: '.............g.g', 1: '..............m.', 2: '.............mmm', 3: '..............m.', 4: '..............m.' }),
     ],
     ms: 420,
     mode: 'loop',
     still: 0,
     needsLive: true,
   },
+  // Porte « main » en haut à droite + fusion des branches
   merging: {
     frames: [
-      over({ 1: '.............g.g', 2: '..............g.', 4: '.............KKK', 5: '.............KkK', 6: '.............KkK' }),
-      over({ 1: '.............g.g', 2: '..............g.', 4: '.............KKK', 5: '.............KkK', 6: '.............KkK', ...LEGS_STEP }),
-      over({ 1: '..............g.', 2: '..............g.', 4: '.............KKK', 5: '.............KkK', 6: '.............KkK' }),
-      over({ 1: '..............g.', 2: '..............g.', 4: '.............KKK', 5: '.............KkK', 6: '.............KkK', ...LEGS_STEP }),
-      over({ 1: '..............g.', 2: '..............g.', 3: '.............ggg', 4: '.............KKK', 5: '.............KkK', 6: '.............KkK' }),
+      over({ 0: '.............g.g', 1: '..............g.', 2: '.............KKK', 3: '.............KkK', 4: '.............KkK' }),
+      over({ 0: '.............g.g', 1: '..............g.', 2: '.............KKK', 3: '.............KkK', 4: '.............KkK', ...LEGS_STEP }),
+      over({ 0: '..............g.', 1: '..............g.', 2: '.............KKK', 3: '.............KkK', 4: '.............KkK' }),
+      over({ 0: '..............g.', 1: '..............g.', 2: '.............KKK', 3: '.............KkK', 4: '.............KkK', ...LEGS_STEP }),
+      over({ 0: '..............g.', 1: '..............g.', 2: '.............ggg', 3: '.............KkK', 4: '.............KkK' }),
     ],
     ms: 220,
     mode: 'once',
     still: 4,
   },
+  // Saut de joie + bras/oreilles levés + confettis
   merged: {
     frames: [
       over({
         0: '.g....o....s..g.',
         1: '..s......g......',
-        4: 'Wo............oW',
-        5: 'Wo............oW',
-        6: 'WW............WW',
-        7: '_...............',
+        4: 'KK............KK',
+        5: 'Ko_.........._oK',
+        6: 'KK_.........._KK',
+        7: '__............__',
       }),
       over({
         0: '....g.....o....s',
         1: '.s.........g....',
-        4: 'Wo............oW',
-        5: 'Wo............oW',
-        6: 'WW............WW',
-        7: '_...............',
+        4: 'KK............KK',
+        5: 'Ko_.........._oK',
+        6: 'KK_.........._KK',
+        7: '__............__',
       }),
       over({
-        4: 'Wo............oW',
-        5: 'Wo............oW',
-        6: 'WW............WW',
-        7: '_...............',
+        4: 'KK............KK',
+        5: 'Ko_.........._oK',
+        6: 'KK_.........._KK',
+        7: '__............__',
       }),
     ],
     ms: 300,
@@ -207,14 +211,17 @@ const POSES: Record<AgentPoseId, Frames> = {
     still: 2,
     lift: [2, 1, 0],
   },
+  // Échec : palette grise, yeux baissés, croix rouge en haut à droite, assis sur le banc
   failed: {
     frames: [
       over({
-        3: '.............r.r',
-        4: '..............r.',
-        6: '..WooooooooooW.r',
-        7: '..WKoookkoooKW..',
-        14: '..WWWWWWWWWWWW..',
+        0: '.............r.r',
+        1: '..............r.',
+        2: '.............r.r',
+        5: 'KKKooooooooooKKK',
+        6: 'KooKooooooooKooK',
+        7: 'KKKooooooooooKKK',
+        14: '..KKKKKKKKKKKK..',
         15: '..ffffffffffff..',
       }),
     ],
@@ -222,15 +229,17 @@ const POSES: Record<AgentPoseId, Frames> = {
     mode: 'static',
     still: 0,
   },
+  // Repos (Master) : petit « z » en haut à gauche + tasse fumante en haut à droite (hors du corps)
   idle: {
     frames: [
-      over({ 0: 'ggg.............', 1: '.g..............', 2: 'ggg.............', 6: '.............w..', 7: '.............w..', 9: '.............www', 10: '.............www', 11: '.............KKK' }),
-      over({ 6: '..............w.', 7: '..............w.', 9: '.............www', 10: '.............www', 11: '.............KKK' }),
+      over({ 0: 'ggg..........w..', 1: '.g...........w..', 2: 'ggg..........www', 3: '.............www', 4: '.............KKK' }),
+      over({ 0: '..............w.', 1: '..............w.', 2: '.............www', 3: '.............www', 4: '.............KKK' }),
     ],
     ms: 1100,
     mode: 'loop',
     still: 0,
   },
+  // Marche normale
   walk: {
     frames: [over({}), over(LEGS_STEP)],
     ms: 160,
