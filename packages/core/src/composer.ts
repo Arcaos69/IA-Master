@@ -25,6 +25,28 @@ export function pastedFileName(name: string, type: string, now: Date): string {
   return `capture-${day}-${two(now.getHours())}h${two(now.getMinutes())}.${ext}`;
 }
 
+export type SendKey = {
+  key: string;
+  ctrl?: boolean;
+  meta?: boolean;
+  shift?: boolean;
+  /** Une réponse s'écrit. */
+  active: boolean;
+  /** Un envoi est en cours. */
+  sending: boolean;
+};
+
+/**
+ * Que fait une touche dans la zone de texte ? « send » : envoyer ; « queue » : mettre en file d'attente (Ctrl/Cmd + Entrée
+ * toujours, Entrée seule pendant une réponse ou un envoi) ; « none » : la touche garde son effet normal (Maj + Entrée = retour
+ * à la ligne).
+ */
+export function enterAction(k: SendKey): 'send' | 'queue' | 'none' {
+  if (k.key !== 'Enter' || k.shift) return 'none';
+  if (k.ctrl || k.meta) return 'queue';
+  return k.active || k.sending ? 'queue' : 'send';
+}
+
 /** Clé de stockage local du brouillon d'une discussion. */
 export function draftKey(chatId: string): string {
   return `ia-master:brouillon:${chatId}`;

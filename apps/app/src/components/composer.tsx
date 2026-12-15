@@ -3,6 +3,7 @@
 import {
   ACCEPTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
+  enterAction,
   MAX_ATTACHMENTS,
   type Attachment,
   type ChatTarget,
@@ -39,6 +40,7 @@ const FRAME_RADIUS = 18;
 /** Le champ grandit avec le texte jusqu'à cette part de la hauteur de l'écran, puis défile. */
 const MAX_HEIGHT_RATIO = 0.4;
 const MIN_INPUT_HEIGHT = 28;
+const SEND_LABEL = 'Envoyer (Ctrl + Entrée : mettre en file d’attente)';
 
 export type QuickAction = {
   label: string;
@@ -56,6 +58,8 @@ type Props = {
   text: string;
   onChangeText: (text: string) => void;
   onSend: () => void;
+  /** Toujours dans la file d'attente (Ctrl/Cmd + Entrée, Ctrl/Cmd + clic, appui long sur Envoyer). */
+  onQueue: () => void;
   onStop: () => void;
   /** Une réponse s'écrit : le bouton Arrêter s'ajoute, et Envoyer met le message en file d'attente. */
   active: boolean;
@@ -126,17 +130,26 @@ export function Composer({ inputRef, ...p }: Props) {
   }
 
   function onKeyPress(e: TextInputKeyPressEvent) {
-    const ev = e.nativeEvent as TextInputKeyPressEvent['nativeEvent'] & { shiftKey?: boolean };
-    if (isWeb && ev.key === 'Enter' && !ev.shiftKey) {
-      e.preventDefault();
-      send();
-    }
+    const ev = e.nativeEvent as TextInputKeyPressEvent['nativeEvent'] & { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean };
+    if (!isWeb) return;
+    const action = enterAction({ key: ev.key, ctrl: ev.ctrlKey, meta: ev.metaKey, shift: ev.shiftKey, active: p.active, sending: p.sending });
+    if (action === 'none') return;
+    e.preventDefault();
+    send(action === 'queue');
   }
 
-  function send() {
+  /** `queue` : Ctrl/Cmd + Entrée, Ctrl/Cmd + clic ou appui long : le message va toujours dans la file d'attente. */
+  function send(queue = false) {
     // Le texte affiché part tel quel ; les derniers mots en route ne doivent pas réécrire la zone vidée.
     if (dictation.listening || dictation.transcribing) dictation.detach();
-    p.onSend();
+    if (queue) p.onQueue();
+    else p.onSend();
+  }
+
+  // Ctrl/Cmd + clic (web) : le clic arrive avec ses touches modificatrices, au premier niveau ou dans nativeEvent.
+  function onSendPress(e: unknown) {
+    const ev = e as { ctrlKey?: boolean; metaKey?: boolean; nativeEvent?: { ctrlKey?: boolean; metaKey?: boolean } } | undefined;
+    send(!!(ev?.ctrlKey || ev?.metaKey || ev?.nativeEvent?.ctrlKey || ev?.nativeEvent?.metaKey));
   }
 
   const queueing = p.active || p.sending;
@@ -255,8 +268,10 @@ export function Composer({ inputRef, ...p }: Props) {
               {/* Pendant une réponse ou un envoi, le même bouton met le message en file d'attente. */}
               <Pressable
                 role="button"
-                aria-label={queueing ? 'Mettre en file d’attente' : 'Envoyer le message'}
-                onPress={send}
+                aria-label={queueing ? 'Mettre en file d’attente (Ctrl + Entrée)' : SEND_LABEL}
+                {...(isWeb ? ({ title: SEND_LABEL } as object) : null)}
+                onPress={onSendPress}
+                onLongPress={() => send(true)}
                 disabled={!p.canSend || (p.sending && !queueing)}
                 style={({ pressed }) => [styles.touch, !p.canSend && styles.off, pressed && styles.pressed]}>
                 <View style={styles.send}>

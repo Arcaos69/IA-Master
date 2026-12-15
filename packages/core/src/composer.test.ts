@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { draftKey, messageCopyText, pastedFileName } from './composer.ts';
+import { draftKey, enterAction, messageCopyText, pastedFileName } from './composer.ts';
+
+test('Entrée : envoyer, ou mettre en file d’attente avec Ctrl/Cmd ou pendant une réponse', () => {
+  const idle = { active: false, sending: false };
+  assert.equal(enterAction({ key: 'Enter', ...idle }), 'send');
+  assert.equal(enterAction({ key: 'Enter', shift: true, ...idle }), 'none');
+  assert.equal(enterAction({ key: 'Enter', ctrl: true, ...idle }), 'queue');
+  assert.equal(enterAction({ key: 'Enter', meta: true, ...idle }), 'queue');
+  assert.equal(enterAction({ key: 'Enter', ctrl: true, shift: true, ...idle }), 'none');
+  assert.equal(enterAction({ key: 'Enter', active: true, sending: false }), 'queue');
+  assert.equal(enterAction({ key: 'Enter', active: false, sending: true }), 'queue');
+  assert.equal(enterAction({ key: 'a', ctrl: true, ...idle }), 'none');
+});
 
 test('fichier collé : nom de capture daté', () => {
   const now = new Date(2026, 11, 9, 14, 32);

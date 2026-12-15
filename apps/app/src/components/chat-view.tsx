@@ -25,7 +25,10 @@ import {
   olderToFetch,
   previousLabel,
   hiddenCount,
+  answerChoice,
   latestQuestion,
+  parseQuestion,
+  pausesQueue,
   isReactionOnly,
   reactionLabel,
   reactionsByMessage,
@@ -65,7 +68,7 @@ import { MessageAttachments } from '@/components/message-attachments';
 import { MessageEntrance } from '@/components/message-entrance';
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, type QuestionAnswer, ReportCard } from '@/components/master-parts';
-import { QuestionPanel } from '@/components/question-parts';
+import { type GivenAnswer, QuestionPanel } from '@/components/question-parts';
 import { SendQueueList } from '@/components/send-queue-list';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -394,8 +397,46 @@ export function ChatView({
     if (master) for (const m of messages) if (latestQuestion(m.actions) !== null) map.set(m.id, questionState(messages, m.id));
     return map;
   }, [master, messages]);
+  // Réponses données par un choix : le message « Réponse à ta question… » n'est pas une bulle, le choix est marqué sur la carte
+  // de la question la plus récente qui précède le message et dont le texte correspond (aucune migration : le texte seul fait foi).
+  const answers = useMemo(() => {
+    const given = new Map<string, GivenAnswer & { entry?: LocalEntry }>();
+    const hiddenKeys = new Set<string>();
+    if (!master) return { given, hiddenKeys };
+    const asked: { id: string; question: string; labels: string[] }[] = [];
+    for (const { key, message: m, local } of items) {
+      if (m.role === 'assistant') {
+        const t = m.status === 'done' ? latestQuestion(m.actions) : null;
+        if (t !== null) {
+          const parsed = parseQuestion(t);
+          if (parsed.choices.length > 0) asked.push({ id: m.id, question: parsed.question, labels: parsed.choices.map((c) => c.label) });
+        }
+        continue;
+      }
+      if (m.role !== 'user' || m.kind !== 'text' || !m.content || m.attachments?.length) continue;
+      for (let i = asked.length - 1; i >= 0; i--) {
+        const choice = answerChoice(m.content, asked[i].question);
+        if (choice === null || !asked[i].labels.includes(choice)) continue;
+        // Une seule réponse par carte : une seconde reste une bulle normale.
+        if (!given.has(asked[i].id)) {
+          given.set(asked[i].id, {
+            choice,
+            state: local?.state === 'failed' ? 'failed' : local?.state === 'sending' ? 'sending' : 'sent',
+            error: local?.error,
+            entry: local ?? undefined,
+          });
+          hiddenKeys.add(key);
+        }
+        break;
+      }
+    }
+    return { given, hiddenKeys };
+  }, [items, master]);
   // Réactions du Master : l'emoji va sur le message d'Antoine ; une réponse qui n'est qu'une réaction n'a pas de bulle
   // (sauf si aucun message d'Antoine ne la précède : elle reste alors visible).
+  // Interaction avec les réponses par choix : si le dernier message d'Antoine avant la réaction est une réponse à une
+  // question (sans bulle, voir `answers`), la pastille n'a pas de bulle où se poser et n'est pas affichée ; la réponse du
+  // Master, elle, reste masquée. Choix assumé : la carte de la question montre déjà « Ta réponse », rien à ajouter.
   const { reactions, reactionOnly } = useMemo(() => {
     const only = new Set<string>();
     if (!master) return { reactions: new Map<string, ReactionEmoji>(), reactionOnly: only };
@@ -627,6 +668,15 @@ export function ChatView({
     setError(null);
   }
 
+  /**
+   * Ctrl/Cmd + Entrée, Ctrl/Cmd + clic, appui long : toujours dans la file. Rien d'actif : la file l'envoie aussitôt
+   * (nextToSend). Sauf si la file est en pause (réponse arrêtée) : elle ne partirait pas, on envoie directement.
+   */
+  function queueDraft() {
+    if (!active && !sending && (paused || pausesQueue(lastStatus))) void send();
+    else enqueueDraft();
+  }
+
   function editQueued(id: string) {
     const item = queue.find((q) => q.id === id);
     if (!item) return;
@@ -649,6 +699,12 @@ export function ChatView({
   useEffect(() => {
     sendRef.current = send;
   });
+  function givenFor(id: string): GivenAnswer | undefined {
+    const g = answers.given.get(id);
+    if (!g) return undefined;
+    const { entry, ...rest } = g;
+    return entry ? { ...rest, onRetry: () => retry(entry) } : rest;
+  }
   const onAnswer = useCallback((message: string) => void sendRef.current(message, true), []);
 
   // Pourquoi les boutons de réponse sont désactivés (null : on peut répondre).
@@ -790,6 +846,7 @@ export function ChatView({
             </Pressable>
           ) : null}
           {items.map(({ key, message: m, local }) => {
+            if (answers.hiddenKeys.has(key)) return null;
             if (m.kind === 'report') return <ReportCardMemo key={key} message={m} />;
             if (m.kind === 'event') return <AutoNoteMemo key={key} message={m} />;
             if (reactionOnly.has(m.id)) return null;
@@ -805,6 +862,7 @@ export function ChatView({
                   question={questionById.get(m.id)}
                   reaction={reactions.get(m.id)}
                   answer={readOnly || !questionById.has(m.id) ? undefined : answerProps}
+                  given={givenFor(m.id)}
                   previews={optimistic.previews}
                   failed={local?.state === 'failed'}
                   onRetry={local ? () => retry(local) : undefined}
@@ -862,6 +920,7 @@ export function ChatView({
               text={text}
               onChangeText={setText}
               onSend={() => (active || sending ? enqueueDraft() : void send())}
+              onQueue={queueDraft}
               onStop={stop}
               active={!!active}
               sending={sending}
@@ -933,6 +992,7 @@ const Bubble = memo(function Bubble({
   question,
   reaction,
   answer,
+  given,
   previews,
   failed,
   onRetry,
@@ -957,6 +1017,8 @@ const Bubble = memo(function Bubble({
   question?: QuestionState;
   /** Répondre d'un appui aux choix de la question de ce message. */
   answer?: QuestionAnswer;
+  /** Réponse déjà donnée par un choix à la question de ce message. */
+  given?: GivenAnswer;
 }) {
   const theme = useTheme();
   const [hover, setHover] = useState(false);
@@ -1009,7 +1071,7 @@ const Bubble = memo(function Bubble({
               {message.content}
             </ThemedText>
           ) : master ? (
-            <MasterContent message={{ ...message, content }} writing={status === 'running'} question={question} answer={answer} />
+            <MasterContent message={{ ...message, content }} writing={status === 'running'} question={question} answer={answer} given={given} />
           ) : (
             <MessageContent text={content} writing={status === 'running'} />
           )

@@ -292,9 +292,35 @@ async function parcoursQuestion() {
   await etape('le bouton du choix conseillé du panneau est actif', () =>
     panneau.getByRole('button', { name: nomChoix, exact: true }).click({ timeout: 30_000 }),
   );
-  await etape('la réponse apparaît dans la conversation', () =>
-    visible(`Réponse à ta question « ${question} » : ${conseille}`, { exact: true }).waitFor({ timeout: 15_000 }),
+  // Le message « Réponse à ta question… » part bien (la vue open_questions le voit : pastille et « Répondu » ci-dessous),
+  // mais il n'est plus une bulle : le choix est coché sur la carte de la question.
+  const carte = page.getByRole('group', { name: /^Question pour toi/ });
+  await etape('la carte marque le choix « Ta réponse : … »', () =>
+    carte.getByRole('button', { name: `Ta réponse : ${conseille}`, exact: true }).filter({ visible: true }).first().waitFor({ timeout: 15_000 }),
   );
+  await etape('les autres choix de la carte ne sont plus cliquables', async () => {
+    // Le rendu pose aria-disabled="true" (et disabled) sur tous les choix une fois la réponse donnée : on lit les deux.
+    const boutons = await carte.getByRole('button').evaluateAll((els) =>
+      els
+        .filter((el) => el.checkVisibility())
+        .map((el) => ({
+          nom: el.getAttribute('aria-label') || el.textContent || '',
+          desactive: el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled') || el.disabled === true,
+        })),
+    );
+    const resume = JSON.stringify(boutons, null, 2);
+    const mien = boutons.filter((b) => b.nom === `Ta réponse : ${conseille}`);
+    if (mien.length !== 1) throw new Error(`Attendu un seul bouton « Ta réponse : ${conseille} ». Boutons de la carte : ${resume}`);
+    const autres = boutons.filter((b) => b !== mien[0]);
+    if (autres.length < 2) throw new Error(`Attendu au moins 2 autres choix. Boutons de la carte : ${resume}`);
+    const actifs = autres.filter((b) => !b.desactive);
+    if (actifs.length) throw new Error(`Des choix sont encore cliquables. Boutons de la carte : ${resume}`);
+  });
+  await etape('le message « Réponse à ta question… » n’est pas une bulle', async () => {
+    await page.waitForTimeout(500);
+    const n = await page.getByText(`Réponse à ta question « ${question} »`).count();
+    if (n !== 0) throw new Error(`${n} élément(s) affichent encore le message de réponse`);
+  });
   await etape('le panneau épinglé disparaît', () => panneau.waitFor({ state: 'hidden' }));
   await etape('la pastille de l’onglet disparaît', () => pastille.waitFor({ state: 'hidden' }));
   await etape('le titre de l’onglet perd son « (1) »', () => page.waitForFunction(() => !document.title.startsWith('(')));
