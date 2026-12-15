@@ -12,6 +12,7 @@ import {
   batteryView,
   buildStage,
   diffStations,
+  formatEstimateAt,
   formatTokens,
   fusionWall,
   masterLine,
@@ -154,7 +155,7 @@ const afterOf = (dependsOn: string, cards: readonly AgentCard[]) =>
 type Fact = [label: string, value: string];
 type Fiche = { id: string; wall: boolean; title: string; facts: Fact[]; badges: string[]; label: string };
 
-function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }, project?: string, after?: string | null): Fiche {
+function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument: boolean }, project?: string, after?: string | null, endText?: string | null): Fiche {
   const attempt = `n° ${Math.max(1, c.attempt)}`;
   const facts: Fact[] = wall
     ? [
@@ -174,6 +175,7 @@ function ficheOf(c: AgentCard, wall: boolean, flags: { smoker: boolean; monument
       ];
   if (!wall && c.state === 'failed' && c.attention) facts.push(['Raison', c.attention]);
   if (!wall && after) facts.push(['Après', after.replace(/^Après : /, '')]);
+  if (!wall && endText) facts.push(['Fin estimée', endText]);
   const badges = [flags.smoker ? 'Le plus gourmand du moment' : '', flags.monument ? 'Le monument de la semaine' : ''].filter(Boolean);
   const label = `${c.title}. ${facts.map(([k, v]) => `${k} : ${v}`).join('. ')}${badges.length ? `. ${badges.join('. ')}` : ''}`;
   return { id: c.id, wall, title: c.title, facts, badges, label };
@@ -526,6 +528,9 @@ export type AgentsStageProps = {
   /** Instant pour les remises à zéro des batteries. */
   quotaNow: number;
   now: number;
+  /** Fin estimée de chaque chantier ouvert (calcul local) et minute courante, pour la fiche. */
+  estimates?: ReadonlyMap<string, { startAt: number; endAt: number }>;
+  clock?: number;
   slots: readonly [BatterySlot, BatterySlot];
   projects: readonly StageProject[];
   /** « Tous les projets » avec plusieurs projets : chaque chantier porte la couleur de son projet. */
@@ -610,7 +615,11 @@ export function AgentsStage(props: AgentsStageProps) {
   const showSheet = !wide;
   const pick = showSheet ? pin : hov;
   const pickedCard = pick ? (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id) : undefined;
-  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name, pickedCard.dependsOn ? afterOf(pickedCard.dependsOn, cards) : null) : null;
+  const endOf = (id: string) => {
+    const e = props.estimates?.get(id);
+    return e && props.clock !== undefined ? formatEstimateAt(e.endAt, props.clock) : null;
+  };
+  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name, pickedCard.dependsOn ? afterOf(pickedCard.dependsOn, cards) : null, endOf(pickedCard.id)) : null;
   const onHover = (id: string | null, isWall: boolean, el?: ViewEl | null) => {
     setHov(id ? { id, wall: isWall } : null);
     if (!id) {

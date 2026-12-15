@@ -1,6 +1,6 @@
 // Page « Historique » : les chantiers terminés et rangés (règle dans @ia-master/core, shelfOf). Lecture seule, et
 // seulement les colonnes affichées (ni prompts ni rapports).
-import { historyFilter, titlePattern, type Task } from '@ia-master/core';
+import { ESTIMATE_HISTORY_DAYS, historyFilter, titlePattern, type HistoryRow, type Task } from '@ia-master/core';
 
 import { supabase } from '@/lib/supabase';
 
@@ -38,6 +38,23 @@ export async function listHistory(options: {
   if (error) throw error;
   const items = data as unknown as HistoryItem[];
   return { items, total: count ?? from + items.length };
+}
+
+/**
+ * Pour l'heure de fin estimée : les chantiers fusionnés des 30 derniers jours, quatre colonnes seulement (une seule
+ * requête, au chargement de l'écran). Les durées de passage viennent des données déjà chargées par l'écran.
+ */
+export async function listMergedForEstimate(now: number): Promise<HistoryRow[]> {
+  const since = new Date(now - ESTIMATE_HISTORY_DAYS * 24 * 3_600_000).toISOString();
+  const { data, error } = await client()
+    .from('tasks')
+    .select('id,project_id,attempt,finished_at')
+    .eq('run_state', 'merged')
+    .gte('finished_at', since)
+    .order('finished_at', { ascending: false })
+    .limit(300);
+  if (error) throw error;
+  return data as HistoryRow[];
 }
 
 /** Nombre de chantiers dans l'historique (sans les charger). */

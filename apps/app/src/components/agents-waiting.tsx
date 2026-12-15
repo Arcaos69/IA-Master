@@ -1,6 +1,6 @@
 // Section « En attente » de l'écran Agents : les chantiers en file, dans leur ordre réel de passage (un chantier « après X »
 // passe après X). Tout est en lecture : l'ordre et la raison viennent de @ia-master/core (waitingCards, waitReason).
-import { waitingCards, waitReason, type AgentCard } from '@ia-master/core';
+import { formatEstimateAt, waitingCards, waitReason, type AgentCard } from '@ia-master/core';
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -13,10 +13,13 @@ export type WaitingProps = {
   /** Nom du projet de chaque chantier, affiché seulement quand il y a plusieurs projets. */
   projectNames: ReadonlyMap<string, string>;
   multi: boolean;
+  /** Début estimé de chaque chantier (calcul local) et minute courante. */
+  estimates?: ReadonlyMap<string, { startAt: number; endAt: number }>;
+  clock?: number;
   onOpen: (id: string) => void;
 };
 
-export function AgentsWaiting({ cards, projectNames, multi, onOpen }: WaitingProps) {
+export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, onOpen }: WaitingProps) {
   const theme = useTheme();
   const waiting = useMemo(() => waitingCards(cards), [cards]);
   // File vide : rien à montrer (la colonne « En file » du Plateau dit déjà « vide »).
@@ -31,11 +34,13 @@ export function AgentsWaiting({ cards, projectNames, multi, onOpen }: WaitingPro
       {waiting.map((c, i) => {
         const reason = waitReason(c, cards);
         const project = multi ? projectNames.get(c.projectId) : undefined;
+        const est = estimates?.get(c.id);
+        const start = est && clock !== undefined ? `démarre ${formatEstimateAt(est.startAt, clock)}` : null;
         return (
           <Pressable
             key={c.id}
             role="button"
-            aria-label={`N° ${i + 1}, ${c.title}${project ? `, ${project}` : ''}. ${reason}. ${c.elapsedText}. Ouvrir la fiche`}
+            aria-label={`N° ${i + 1}, ${c.title}${project ? `, ${project}` : ''}. ${reason}. ${start ? `${start}. ` : ''}${c.elapsedText}. Ouvrir la fiche`}
             onPress={() => onOpen(c.id)}
             style={({ pressed }) => [styles.row, { borderTopColor: theme.border }, pressed && styles.pressed]}>
             <ThemedText type="smallBold" style={styles.rank}>
@@ -53,6 +58,11 @@ export function AgentsWaiting({ cards, projectNames, multi, onOpen }: WaitingPro
               <ThemedText type="small" themeColor="textSecondary">
                 {reason}
               </ThemedText>
+              {start ? (
+                <ThemedText type="small" themeColor="textSecondary">
+                  {start}
+                </ThemedText>
+              ) : null}
               <ThemedText type="code" themeColor="textSecondary">
                 {c.elapsedText}
               </ThemedText>

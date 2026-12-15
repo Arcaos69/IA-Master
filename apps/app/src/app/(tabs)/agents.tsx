@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { ChantierSheet } from '@/components/agents-parts';
+import { AgentsEstimate } from '@/components/agents-estimate';
 import { AgentsStage } from '@/components/agents-stage';
 import { AgentsWaiting } from '@/components/agents-waiting';
 import { Screen } from '@/components/screen';
@@ -12,6 +13,7 @@ import { Chip } from '@/components/ui/chip';
 import { Accent, Spacing } from '@/constants/theme';
 import { useAgents } from '@/hooks/use-agents';
 import { useEngines } from '@/hooks/use-engines';
+import { useEstimate } from '@/hooks/use-estimate';
 import { useQuotas } from '@/hooks/use-quotas';
 import { countHistory } from '@/lib/historique';
 
@@ -61,6 +63,9 @@ export default function AgentsScreen() {
   }, [filter, minute, shownCards]);
   const historyCount = history && history.filter === filter ? history.count : null;
 
+  const { estimate, minuteNow } = useEstimate(data, readings, filter, now);
+  const estimates = estimate?.perChantier;
+
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const slots = useMemo(
     () => batterySlots(targets.map((t) => ({ id: t.profile.id, label: t.profile.label })), readings),
@@ -92,8 +97,11 @@ export default function AgentsScreen() {
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       <View style={[styles.layout, beside && styles.layoutBeside]}>
-        <View style={beside ? styles.stageBeside : undefined}>
+        <View style={beside ? styles.stageBeside : styles.stageStack}>
+          <AgentsEstimate estimate={estimate} now={minuteNow} filterKey={filter ?? 'tous'} />
           <AgentsStage
+            estimates={estimates}
+            clock={minuteNow}
             cards={view?.cards ?? []}
             capacity={view?.capacity ?? emptyCapacity}
             readings={readings}
@@ -113,7 +121,7 @@ export default function AgentsScreen() {
         {/* Sous le Plateau sur écran étroit ou moyen, à côté dès qu'il reste assez de place pour les 5 stations. */}
         {hasWaiting && (
           <View style={beside ? styles.waitingBeside : undefined}>
-            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} onOpen={setOpenId} />
+            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} estimates={estimates} clock={minuteNow} onOpen={setOpenId} />
           </View>
         )}
       </View>
@@ -134,7 +142,8 @@ export default function AgentsScreen() {
 const styles = StyleSheet.create({
   layout: { gap: Spacing.three },
   layoutBeside: { flexDirection: 'row', alignItems: 'flex-start' },
-  stageBeside: { flex: 1, minWidth: 0 },
+  stageBeside: { flex: 1, minWidth: 0, gap: Spacing.three },
+  stageStack: { gap: Spacing.three },
   waitingBeside: { width: 300 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   error: { color: Accent.danger },
