@@ -87,6 +87,18 @@ test('état des chantiers : un chantier relancé « après » un autre l’affic
   assert.match(note, /\[1a5a53aa\] « À corriger » : .* · après \[53459871\] · tentative 1/);
 });
 
+test('les consignes du Master documentent le bloc reagir et la règle de réaction', () => {
+  const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
+  const example = parseMasterBlocks(text).find((b) => b.ok && b.block.kind === 'reagir');
+  assert.ok(example?.ok && example.block.kind === 'reagir' && example.block.emoji === '👍');
+  assert.match(text, /Emojis permis : 👍 ✅ 👌 👀 🙏/);
+  assert.match(text, /Au plus un bloc reagir par réponse/);
+  assert.match(
+    text,
+    /Si le message d’Antoine est une simple information ou un remerciement, sans question, sans demande et sans décision à prendre, réponds UNIQUEMENT par un bloc reagir, sans aucun texte\. Jamais pour un rapport ou un événement automatique : ceux-là demandent un verdict ou une action\. Dans le doute, réponds normalement\./,
+  );
+});
+
 test('les consignes du Master pour poser une question, et son exemple dans la forme attendue', () => {
   const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
   assert.match(text, /Une seule question à la fois, toujours avec un bloc question/);

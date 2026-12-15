@@ -29,6 +29,10 @@ import {
   latestQuestion,
   parseQuestion,
   pausesQueue,
+  isReactionOnly,
+  reactionLabel,
+  reactionsByMessage,
+  type ReactionEmoji,
   MESSAGES_LOAD,
   MESSAGES_PAGE,
   masterEffortFor,
@@ -428,6 +432,21 @@ export function ChatView({
     }
     return { given, hiddenKeys };
   }, [items, master]);
+  // Réactions du Master : l'emoji va sur le message d'Antoine ; une réponse qui n'est qu'une réaction n'a pas de bulle
+  // (sauf si aucun message d'Antoine ne la précède : elle reste alors visible).
+  // Interaction avec les réponses par choix : si le dernier message d'Antoine avant la réaction est une réponse à une
+  // question (sans bulle, voir `answers`), la pastille n'a pas de bulle où se poser et n'est pas affichée ; la réponse du
+  // Master, elle, reste masquée. Choix assumé : la carte de la question montre déjà « Ta réponse », rien à ajouter.
+  const { reactions, reactionOnly } = useMemo(() => {
+    const only = new Set<string>();
+    if (!master) return { reactions: new Map<string, ReactionEmoji>(), reactionOnly: only };
+    let seenUser = false;
+    for (const m of messages) {
+      if (m.role === 'user' && m.kind === 'text') seenUser = true;
+      else if (seenUser && isReactionOnly(m)) only.add(m.id);
+    }
+    return { reactions: reactionsByMessage(messages), reactionOnly: only };
+  }, [master, messages]);
   /** Un seul envoi à la fois, même si deux appuis arrivent avant que l'écran se mette à jour. */
   const sendLock = useRef(false);
 
@@ -830,6 +849,7 @@ export function ChatView({
             if (answers.hiddenKeys.has(key)) return null;
             if (m.kind === 'report') return <ReportCardMemo key={key} message={m} />;
             if (m.kind === 'event') return <AutoNoteMemo key={key} message={m} />;
+            if (reactionOnly.has(m.id)) return null;
             return (
               <MessageEntrance key={key} known={known} ids={[key, m.id]} mine={m.role === 'user'}>
                 <Bubble
@@ -840,6 +860,7 @@ export function ChatView({
                   userLabel={userLabel}
                   showActions={m.id === last?.id}
                   question={questionById.get(m.id)}
+                  reaction={reactions.get(m.id)}
                   answer={readOnly || !questionById.has(m.id) ? undefined : answerProps}
                   given={givenFor(m.id)}
                   previews={optimistic.previews}
@@ -969,6 +990,7 @@ const Bubble = memo(function Bubble({
   userLabel,
   showActions,
   question,
+  reaction,
   answer,
   given,
   previews,
@@ -977,6 +999,8 @@ const Bubble = memo(function Bubble({
   onDiscard,
 }: {
   message: ChatMessage;
+  /** Emoji posé par le Master sur ce message d'Antoine. */
+  reaction?: ReactionEmoji;
   /** Aperçus locaux des photos qu'Antoine vient d'envoyer (affichées sans attendre le réseau). */
   previews?: Record<string, string>;
   /** Message local qui n'est pas parti : atténué, avec « Réessayer » et « Supprimer ». */
@@ -996,6 +1020,7 @@ const Bubble = memo(function Bubble({
   /** Réponse déjà donnée par un choix à la question de ce message. */
   given?: GivenAnswer;
 }) {
+  const theme = useTheme();
   const [hover, setHover] = useState(false);
   const copyText = messageCopyText(message);
   const mine = message.role === 'user';
@@ -1064,6 +1089,14 @@ const Bubble = memo(function Bubble({
         {status === 'error' && <ThemedText style={styles.error}>{message.error ?? 'La réponse a échoué.'}</ThemedText>}
       </ThemedView>
       )}
+      {mine && reaction ? (
+        <View
+          role="img"
+          aria-label={reactionLabel(reaction)}
+          style={[styles.reaction, { backgroundColor: theme.backgroundElement, borderColor: theme.background }]}>
+          <ThemedText style={styles.reactionEmoji}>{reaction}</ThemedText>
+        </View>
+      ) : null}
       {failed ? (
         <View style={styles.failedRow}>
           <ThemedText type="small" style={styles.error}>
@@ -1178,6 +1211,20 @@ const styles = StyleSheet.create({
   // maxWidth : un long mot (adresse, chemin) dans ton message passe à la ligne au lieu de sortir de l'écran.
   bubble: { maxWidth: '100%', padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.one },
   bubbleWide: { maxWidth: '100%', flex: 1 },
+  // Pastille de réaction : posée sous le coin de la bulle d'Antoine (marge négative), bordure aux couleurs du fond.
+  reaction: {
+    alignSelf: 'flex-end',
+    marginTop: -Spacing.three,
+    marginRight: Spacing.two,
+    minWidth: 28,
+    height: 28,
+    paddingHorizontal: Spacing.one,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: Radius.large,
+    borderWidth: 2,
+  },
+  reactionEmoji: { fontSize: 15, lineHeight: 20 },
   actions: { flexDirection: 'row', paddingTop: Spacing.one },
   actionsMine: { justifyContent: 'flex-end' },
   actionsHidden: { opacity: 0 },
