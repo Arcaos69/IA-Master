@@ -65,6 +65,26 @@ test('les exemples du contexte sont de vrais blocs : ils passent l’analyse str
   for (const b of blocks) assert.ok(b.ok, `${b.lang} : ${b.ok ? '' : b.error}`);
   const withAfter = blocks.find((b) => b.ok && b.block.kind === 'chantier' && b.block.apres);
   assert.ok(withAfter?.ok && withAfter.block.kind === 'chantier' && withAfter.block.apres === '3f9a1c2b');
+  const fixAfter = blocks.find((b) => b.ok && b.block.kind === 'corriger' && b.block.apres);
+  assert.ok(fixAfter?.ok && fixAfter.block.kind === 'corriger' && fixAfter.block.apres === '53459871');
+});
+
+test('consignes : « corriger » accepte « apres », et le Master ne promet jamais une relance sans elle', () => {
+  const text = buildMasterContext({ project: fixtureProject(), tasks: [] });
+  assert.match(text, /- corriger : .*Clé facultative « apres »/);
+  assert.match(text, /Ne promets jamais de relancer un chantier plus tard : utilise corriger avec "apres"\./);
+});
+
+test('état des chantiers : un chantier relancé « après » un autre l’affiche aussi en file', () => {
+  const relaunched = fixtureTask({
+    id: '1a5a53aa-1111-4222-8333-444455556666',
+    title: 'À corriger',
+    run_state: 'queued',
+    attempt: 1,
+    depends_on: '53459871-1111-4222-8333-444455556666',
+  });
+  const note = buildMasterStateNote({ project: fixtureProject(), chantiers: [relaunched] });
+  assert.match(note, /\[1a5a53aa\] « À corriger » : .* · après \[53459871\] · tentative 1/);
 });
 
 test('les consignes du Master pour poser une question, et son exemple dans la forme attendue', () => {

@@ -143,7 +143,20 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
   };
 }
 
-async function correct(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'corriger' }>): Promise<ActionResult> {
+/** Le chantier `taskId` attend-il (de proche en proche) le chantier `start` ? Alors lui faire attendre `taskId` ferait un cercle. */
+function waitsFor(tasks: readonly Task[], start: Task, taskId: string): boolean {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  let cur: Task | undefined = start;
+  for (let i = 0; cur && i < 60; i++) {
+    if (cur.id === taskId) return true;
+    cur = cur.depends_on ? byId.get(cur.depends_on) : undefined;
+  }
+  return false;
+}
+
+const CYCLE_MESSAGE = '« apres » créerait une attente en cercle entre chantiers (celui-là attend déjà, directement ou non, ce chantier) : choisis un autre chantier à attendre.';
+
+async function correct(deps: ActionDeps, projectId: string, block: Extract<MasterBlock, { kind: 'corriger' }>, run: Run): Promise<ActionResult> {
   const r = await resolve(deps, 'corriger', projectId, block.chantier);
   if ('result' in r) return r.result;
   const task = r.task;
@@ -151,15 +164,39 @@ async function correct(deps: ActionDeps, projectId: string, block: Extract<Maste
     return refused('corriger', `Le chantier ${label(task)} est « ${RUN_STATE_LABELS[task.run_state]} » : je ne peux le corriger que s’il a rendu son rapport ou échoué.`, task.id);
   }
   if (!task.worker_chat_id) return refused('corriger', `Le chantier ${label(task)} n’a pas de session Claude Code à reprendre.`, task.id);
+
+  // « apres » : toutes les vérifications avant d'écrire quoi que ce soit.
+  let after: Task | null = null;
+  if (block.apres) {
+    const tasks = await deps.store.projectTasks(projectId);
+    const a = resolveAfter(block.apres, tasks, run);
+    if ('message' in a) return refused('corriger', a.message, task.id);
+    if (a.task.id === task.id) return refused('corriger', `« apres » : un chantier ne peut pas s’attendre lui-même (${label(task)}).`, task.id);
+    if (waitsFor(tasks, a.task, task.id)) return refused('corriger', CYCLE_MESSAGE, task.id);
+    after = a.task;
+  }
+  const ready = !after || after.run_state === 'merged' || after.run_state === 'closed';
+  // Dépendance déjà fusionnée ou fermée = relance normale ; sans « apres », une ancienne dépendance est effacée.
+  const dependsOn = ready ? null : after!.id;
+
   await deps.store.addMessage(task.worker_chat_id, { role: 'user', content: block.prompt });
-  const row = await deps.store.moveTask(task.id, ['reported', 'failed'], { run_state: 'queued', attention: '' });
+  let row: Task | null;
+  try {
+    row = await deps.store.moveTask(task.id, ['reported', 'failed'], { run_state: 'queued', attention: '', depends_on: dependsOn });
+  } catch (e) {
+    // Garde de la base (code 23514) : dépendance refusée, dite en phrase simple.
+    if (/cycle|d[ée]pend/i.test(e instanceof Error ? e.message : String(e))) return refused('corriger', CYCLE_MESSAGE, task.id);
+    throw e;
+  }
   if (!row) return refused('corriger', `Le chantier ${label(task)} a changé d’état entre-temps : relis l’état des chantiers.`, task.id);
   deps.manager.kick();
   return {
     kind: 'corriger',
     status: 'queued',
     chantier_id: task.id,
-    message: `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : nouveau passage en file.`,
+    message: dependsOn
+      ? `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : le chantier attend la fin de ${label(after!)} (fusionné ou fermé) avant de repartir.`
+      : `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : nouveau passage en file.`,
   };
 }
 
@@ -237,7 +274,7 @@ async function execute(deps: ActionDeps, projectId: string, block: MasterBlock, 
       case 'chantier':
         return await createChantier(deps, projectId, block, run);
       case 'corriger':
-        return await correct(deps, projectId, block);
+        return await correct(deps, projectId, block, run);
       case 'fusionner':
         return await merge(deps, projectId, block);
       case 'fermer':

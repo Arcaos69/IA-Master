@@ -3,6 +3,7 @@
 //   ```chantier   {"titre": "…", "prompt": "…"}              créer un chantier (mis en file tout de suite)
 //                 + "apres": "3f9a1c2b" (ou "precedent")      optionnel : ne démarre qu'une fois ce chantier fusionné
 //   ```corriger   {"chantier": "3f9a1c2b", "prompt": "…"}     relancer le chantier avec un prompt de correction
+//                 + "apres": "53459871" (ou "precedent")      optionnel : la relance ne démarre qu'une fois ce chantier fusionné
 //   ```fusionner  {"chantier": "3f9a1c2b"}                   fusionner la PR (après vérification côté serveur)
 //   ```fermer     {"chantier": "3f9a1c2b", "raison": "…"}     abandonner un chantier
 //   ```note       {"texte": "…"}                              ajouter une « prochaine étape »
@@ -20,7 +21,7 @@ export type BlockKind = (typeof BLOCK_KINDS)[number];
 
 export type MasterBlock =
   | { kind: 'chantier'; titre: string; prompt: string; apres?: string }
-  | { kind: 'corriger'; chantier: string; prompt: string }
+  | { kind: 'corriger'; chantier: string; prompt: string; apres?: string }
   | { kind: 'fusionner'; chantier: string }
   | { kind: 'fermer'; chantier: string; raison: string }
   | { kind: 'note'; texte: string }
@@ -147,9 +148,16 @@ function validate(kind: BlockKind, fields: Fields): MasterBlock {
         ...(apres ? { apres } : {}),
       };
     }
-    case 'corriger':
-      onlyKeys(fields, ['chantier', 'prompt']);
-      return { kind, chantier: text(fields, 'chantier', 6, 36), prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX) };
+    case 'corriger': {
+      onlyKeys(fields, ['chantier', 'prompt', 'apres']);
+      const apres = fields.apres === undefined ? null : afterRef(fields.apres);
+      return {
+        kind,
+        chantier: text(fields, 'chantier', 6, 36),
+        prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX),
+        ...(apres ? { apres } : {}),
+      };
+    }
     case 'fusionner':
       onlyKeys(fields, ['chantier']);
       return { kind, chantier: text(fields, 'chantier', 6, 36) };

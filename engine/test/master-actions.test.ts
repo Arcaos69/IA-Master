@@ -194,6 +194,82 @@ Deno.test('corriger : message dans la session, retour en file ; refusé si le ch
   }
 });
 
+Deno.test('corriger avec « apres » : message tout de suite, chantier en file qui attend ; dépendance déjà fusionnée = relance normale', async () => {
+  const h = harness();
+  try {
+    h.reported(ID1);
+    h.mem.addTask({ id: ID2, project_id: 'p1', title: 'Base', run_state: 'reported', worker_chat_id: 'chat-w2' });
+    const r = (await h.run(block('corriger', { chantier: '3f9a1c', prompt: 'Corrige le test X, puis relance npm test.', apres: '4a0b2d' }))).results[0];
+    assertEquals(r.status, 'queued');
+    assertMatch(r.message, /attend la fin de « Base » \[4a0b2d3c\]/);
+    assertEquals(h.mem.stateOf(ID1), 'queued');
+    assertEquals(h.mem.tasks.get(ID1)!.depends_on, ID2);
+    assertEquals(h.mem.messagesOf('chat-w').map((m) => m.content), ['Corrige le test X, puis relance npm test.']);
+
+    // Sans « apres » : l'ancienne dépendance est effacée.
+    h.mem.tasks.get(ID1)!.run_state = 'reported';
+    assertEquals((await h.run(block('corriger', { chantier: ID1, prompt: 'Relance sans attendre personne, merci.' }))).results[0].status, 'queued');
+    assertEquals(h.mem.tasks.get(ID1)!.depends_on, null);
+
+    // Dépendance déjà fusionnée : relance normale, rien à attendre.
+    h.mem.tasks.get(ID1)!.run_state = 'reported';
+    h.mem.tasks.get(ID2)!.run_state = 'merged';
+    const merged = (await h.run(block('corriger', { chantier: ID1, prompt: 'Corrige encore le test X, merci.', apres: ID2 }))).results[0];
+    assertEquals(merged.status, 'queued');
+    assertMatch(merged.message, /nouveau passage en file/);
+    assertEquals(h.mem.tasks.get(ID1)!.depends_on, null);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('corriger avec « apres » : « precedent » désigne le chantier créé juste avant', async () => {
+  const h = harness();
+  try {
+    h.reported(ID1);
+    const text = `${block('chantier', { titre: 'Écran de connexion', prompt: PROMPT })}\n${block('corriger', { chantier: ID1, prompt: 'Corrige le test X après le nouvel écran.', apres: 'precedent' })}`;
+    const results = (await h.run(text)).results;
+    assertEquals(results.map((r) => r.status), ['done', 'queued']);
+    assertEquals(h.mem.tasks.get(ID1)!.depends_on, results[0].chantier_id);
+
+    // Sans chantier créé avant : refusé.
+    h.mem.tasks.get(ID1)!.run_state = 'reported';
+    const none = (await harness().run(block('corriger', { chantier: ID1, prompt: 'Corrige le test X, merci.', apres: 'precedent' }))).results[0];
+    assertEquals(none.status, 'refused');
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('corriger avec « apres » : refus clairs (soi-même, autre projet, introuvable, ambigu, abandonné, cercle), rien d’écrit', async () => {
+  const h = harness();
+  try {
+    h.reported(ID1);
+    h.mem.addTask({ id: '5b1c3e4d-0000-4000-8000-000000000003', project_id: 'p2', title: 'Ailleurs', run_state: 'reported' });
+    h.mem.addTask({ id: '6c2d4f5e-0000-4000-8000-000000000004', project_id: 'p1', title: 'Annulé', run_state: 'cancelled' });
+    const refuse = async (apres: string) => {
+      const r = (await h.run(block('corriger', { chantier: ID1, prompt: 'Corrige le test X, puis relance npm test.', apres }))).results[0];
+      assertEquals(r.status, 'refused', apres);
+      return r.message;
+    };
+    assertMatch(await refuse('3f9a1c'), /s’attendre lui-même/);
+    assertMatch(await refuse('5b1c3e'), /autre projet/);
+    assertMatch(await refuse('aaaaaa'), /aucun chantier de ce projet/);
+    assertMatch(await refuse('6c2d4f'), /abandonn|annul|fermé|ne peut pas/i);
+    // Ambigu : deux chantiers du projet commencent par « 7d ».
+    h.mem.addTask({ id: '7d2e5a10-0000-4000-8000-000000000005', project_id: 'p1', title: 'Jumeau 1', run_state: 'reported' });
+    h.mem.addTask({ id: '7d2e5a11-0000-4000-8000-000000000006', project_id: 'p1', title: 'Jumeau 2', run_state: 'reported' });
+    assertMatch(await refuse('7d2e5a'), /Plusieurs chantiers/);
+    // Cercle : « Suite » attend déjà ID1.
+    h.mem.addTask({ id: ID2, project_id: 'p1', title: 'Suite', run_state: 'queued', depends_on: ID1, worker_chat_id: 'chat-w2' });
+    assertMatch(await refuse(ID2), /cercle/);
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertEquals(h.mem.messagesOf('chat-w').length, 0, 'aucun message envoyé à la session');
+  } finally {
+    await h.stop();
+  }
+});
+
 Deno.test('fusionner : fait, en attente des tests, refusé par le serveur, refusé si pas de rapport ou fusion automatique coupée', async () => {
   const done = harness();
   try {
