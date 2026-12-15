@@ -25,7 +25,7 @@ import {
   type Task,
 } from '@ia-master/core';
 
-import type { ChantierStore, MasterChat } from './chantier-store.ts';
+import type { ChantierStore, MasterChat, TaskSummary } from './chantier-store.ts';
 import { safeError } from './redact.ts';
 import { runChantier, type WorkerDeps, type WorkerOutcome } from './worker.ts';
 
@@ -314,7 +314,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
    * ou fermé, et ne bloquent pas les suivants. Si X est abandonné ou a échoué, le chantier reste en file avec l'explication
    * et le Master est prévenu une seule fois. Renvoie les chantiers qui peuvent démarrer.
    */
-  async function withoutWaiting(queued: readonly Task[]): Promise<{ ready: Task[]; waiting: Task[]; deps: ReadonlyMap<string, Task | null> }> {
+  async function withoutWaiting(queued: readonly TaskSummary[]): Promise<{ ready: TaskSummary[]; waiting: TaskSummary[]; deps: ReadonlyMap<string, Task | null> }> {
     const ids = [...new Set(queued.map((t) => t.depends_on).filter((id): id is string => !!id))];
     const deps = new Map<string, Task | null>();
     for (const id of ids) deps.set(id, await store.task(id));
@@ -349,7 +349,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
    * rapport : Antoine est prévenu (le texte est posé en « attention » du chantier rapporté, ce qui déclenche la
    * notification « À toi de jouer » existante) et le Master est réveillé une fois. Zéro appel d'IA tant que rien n'est bloqué.
    */
-  async function stalledQueueTick(waiting: readonly Task[], waited: ReadonlyMap<string, Task | null>): Promise<void> {
+  async function stalledQueueTick(waiting: readonly TaskSummary[], waited: ReadonlyMap<string, Task | null>): Promise<void> {
     if (waiting.length === 0 || running.size > 0 || watches.size > 0) return;
     const stallMs = deps.stallMs ?? STALL_MS;
     const pool = [...waiting, ...[...waited.values()].filter((t): t is Task => !!t)].filter(
@@ -389,7 +389,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   }
 
   /** Vrai si une IA capable de faire des chantiers est prête ; sinon les chantiers en file sont expliqués et on s'arrête. */
-  async function workerAvailable(queued: readonly Task[]): Promise<boolean> {
+  async function workerAvailable(queued: readonly TaskSummary[]): Promise<boolean> {
     const chosen = resolveAi('worker', deps.profiles(), await savedAi('worker'));
     if (chosen.ok) {
       blockedTold.clear();
@@ -518,7 +518,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   async function announceMerged(): Promise<void> {
     // Seulement les fusions récentes : les vieux chantiers fusionnés n'ont pas besoin d'un événement tardif.
     const since = now() - MERGED_RECENT_MS;
-    for (const task of await store.myTasks(['merged'])) {
+    for (const task of await store.myTasks(['merged'], new Date(since).toISOString())) {
       if (mergeSeen.has(task.id) || Date.parse(task.updated_at) < since) continue;
       const master = await store.masterChat(task.project_id);
       if (!master) continue;
