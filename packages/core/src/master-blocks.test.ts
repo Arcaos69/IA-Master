@@ -64,6 +64,24 @@ test('la clé « apres » est optionnelle : identifiant, « precedent », ou ref
   assert.match(bad(''), /« apres » doit être l’identifiant/);
 });
 
+test('« corriger » accepte aussi « apres » (identifiant ou « precedent »), avec les mêmes refus', () => {
+  const ok = (o: Record<string, unknown>) => {
+    const r = parseBlock('corriger', JSON.stringify({ chantier: '1a5a53aa', prompt: PROMPT, ...o }));
+    assert.ok(r.ok, JSON.stringify(o));
+    return r.block.kind === 'corriger' ? r.block : null;
+  };
+  assert.equal('apres' in (ok({}) ?? {}), false);
+  assert.equal(ok({ apres: '53459871' })?.apres, '53459871');
+  assert.equal(ok({ apres: 'Precedent' })?.apres, 'precedent');
+  const bad = (apres: unknown) => {
+    const r = parseBlock('corriger', JSON.stringify({ chantier: '1a5a53aa', prompt: PROMPT, apres }));
+    assert.equal(r.ok, false);
+    return r.ok ? '' : r.error;
+  };
+  assert.match(bad(7), /« apres » doit être un texte/);
+  assert.match(bad('abc'), /« apres » doit être l’identifiant/);
+});
+
 test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, champs trop courts ou trop longs', () => {
   const bad = (lang: 'chantier' | 'corriger' | 'fusionner' | 'fermer' | 'note' | 'terminer' | 'question', body: string) => {
     const r = parseBlock(lang, body);

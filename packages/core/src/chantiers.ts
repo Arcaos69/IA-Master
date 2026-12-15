@@ -329,6 +329,64 @@ export function splitByDependency<T extends Pick<Task, 'depends_on'>>(
 }
 
 /**
+ * Après une fusion, le Master a-t-il encore quelque chose à décider dans ce projet ? Oui s'il reste un chantier
+ * « rapporté » ou « échoué », ou un chantier en file bloqué par une dépendance abandonnée. Sinon la fusion n'est qu'une
+ * information : le Master n'est pas réveillé (aucun crédit dépensé). `tasks` = les chantiers du projet.
+ */
+export function hasPendingDecision(
+  tasks: readonly Pick<Task, 'id' | 'run_state' | 'depends_on'>[],
+  mergedId?: string,
+): boolean {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  return tasks.some((t) => {
+    if (t.id === mergedId) return false;
+    if (t.run_state === 'reported' || t.run_state === 'failed') return true;
+    if (t.run_state !== 'queued' || !t.depends_on) return false;
+    const dep = byId.get(t.depends_on);
+    return dependencyStatus(dep ? { title: '', run_state: dep.run_state } : null) === 'abandoned';
+  });
+}
+
+/** Délai sans aucun mouvement au bout duquel une file qui attend un rapport sans décision est dite bloquée. */
+export const STALL_MS = 15 * 60 * 1000;
+
+/** Début du texte d'alerte de file bloquée : sert aussi à la reconnaître après un redémarrage du moteur. */
+export const STALLED_QUEUE_PREFIX = 'La file est arrêtée';
+
+/** « il y a 22 min », « il y a 2 h 05 ». */
+function ago(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  return min < 60 ? `il y a ${min} min` : `il y a ${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`;
+}
+
+/** Texte de l'alerte : le chantier en file, celui qu'il attend, depuis quand, et ce que le Master doit faire. */
+export function stalledQueueMessage(blockedTitle: string, blockerTitle: string, idleMs: number): string {
+  return `${STALLED_QUEUE_PREFIX} : « ${blockedTitle} » attend « ${blockerTitle} », qui a rendu son rapport ${ago(idleMs)} sans décision. Relis le rapport de « ${blockerTitle} » : fusionner, corriger ou fermer.`;
+}
+
+/**
+ * File bloquée : un chantier en file attend (« après ») un chantier « rapporté » inchangé depuis `stallMs`. Renvoie le
+ * couple (chantier rapporté, premier chantier qui l'attend), le plus ancien d'abord, ou null. Ne regarde que les
+ * chantiers donnés : l'appelant vérifie le reste (rien ne tourne, aucune fusion, Master silencieux).
+ */
+export function findStalledQueue<T extends Pick<Task, 'id' | 'title' | 'run_state' | 'depends_on' | 'updated_at' | 'queued_at' | 'created_at'>>(
+  tasks: readonly T[],
+  now: number,
+  stallMs: number,
+): { blocker: T; blocked: T; idleMs: number } | null {
+  const blockers = tasks
+    .filter((t) => t.run_state === 'reported' && now - Date.parse(t.updated_at) >= stallMs)
+    .sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id.localeCompare(b.id));
+  for (const blocker of blockers) {
+    const blocked = tasks
+      .filter((t) => t.run_state === 'queued' && t.depends_on === blocker.id)
+      .sort((a, b) => (a.queued_at ?? a.created_at).localeCompare(b.queued_at ?? b.created_at) || a.id.localeCompare(b.id))[0];
+    if (blocked) return { blocker, blocked, idleMs: now - Date.parse(blocker.updated_at) };
+  }
+  return null;
+}
+
+/**
  * Compte Claude pour un chantier : un compte prêt qui a déjà la session de ce chantier (pour la reprendre), sinon le
  * moins occupé. Jamais Gemini. `busy` = chantiers en cours par compte.
  */

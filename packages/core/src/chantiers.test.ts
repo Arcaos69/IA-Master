@@ -19,6 +19,9 @@ import {
   parseAutoMessage,
   abandonedDependencyMessage,
   dependencyStatus,
+  findStalledQueue,
+  hasPendingDecision,
+  stalledQueueMessage,
   pickToStart,
   splitByDependency,
   pickWorkerProfile,
@@ -428,4 +431,40 @@ test('splitByDependency : les chantiers qui attendent sont écartés sans bloque
   assert.deepEqual(r.abandoned.map((x) => [x.task.id, x.dep.title]), [['d', 'Mort']]);
   // Passée à pickToStart, la file saute le chantier en attente.
   assert.deepEqual(pickToStart(r.ready, 0).map((x) => x.id).length, 1);
+});
+
+test('hasPendingDecision : le Master est réveillé seulement s’il reste une décision dans le projet', () => {
+  const t = (id: string, run_state: RunState, depends_on: string | null = null) => ({ id, run_state, depends_on });
+  assert.equal(hasPendingDecision([t('a', 'merged')], 'a'), false);
+  assert.equal(hasPendingDecision([t('a', 'merged'), t('b', 'running'), t('c', 'queued', 'b')], 'a'), false);
+  assert.equal(hasPendingDecision([t('a', 'merged'), t('b', 'reported')], 'a'), true);
+  assert.equal(hasPendingDecision([t('a', 'merged'), t('b', 'failed')], 'a'), true);
+  assert.equal(hasPendingDecision([t('a', 'merged'), t('b', 'cancelled'), t('c', 'queued', 'b')], 'a'), true, 'file bloquée par une dépendance abandonnée');
+  assert.equal(hasPendingDecision([t('a', 'merged'), t('c', 'queued', 'a')], 'a'), false, 'dépendance fusionnée : prête, pas de décision');
+  assert.equal(hasPendingDecision([t('a', 'reported')], 'a'), false, 'le chantier fusionné lui-même ne compte pas');
+});
+
+test('findStalledQueue : un chantier en file attend un rapport sans décision depuis assez longtemps', () => {
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  const min = (m: number) => new Date(now - m * 60_000).toISOString();
+  const t = (id: string, run_state: RunState, updated: number, depends_on: string | null = null, queued_at: string | null = null) => ({
+    ...fixtureTask({ id, title: `Titre ${id}` }),
+    run_state,
+    depends_on,
+    queued_at,
+    updated_at: min(updated),
+  });
+  const stall = 15 * 60_000;
+  assert.equal(findStalledQueue([t('a', 'reported', 22), t('b', 'queued', 22, 'a')], now, stall)?.blocker.id, 'a');
+  assert.equal(findStalledQueue([t('a', 'reported', 14), t('b', 'queued', 30, 'a')], now, stall), null, 'rapport trop récent');
+  assert.equal(findStalledQueue([t('a', 'reported', 60), t('b', 'queued', 60)], now, stall), null, 'rien n’attend ce rapport');
+  assert.equal(findStalledQueue([t('a', 'running', 60), t('b', 'queued', 60, 'a')], now, stall), null, 'la dépendance travaille encore');
+  const r = findStalledQueue([t('a', 'reported', 22), t('c', 'queued', 5, 'a', '2026-01-02T00:00:00.000Z'), t('b', 'queued', 5, 'a', '2026-01-01T00:00:00.000Z')], now, stall);
+  assert.equal(r?.blocked.id, 'b', 'le plus ancien en file');
+  assert.equal(Math.round((r?.idleMs ?? 0) / 60_000), 22);
+  assert.equal(
+    stalledQueueMessage('B', 'A', 22 * 60_000),
+    'La file est arrêtée : « B » attend « A », qui a rendu son rapport il y a 22 min sans décision. Relis le rapport de « A » : fusionner, corriger ou fermer.',
+  );
+  assert.match(stalledQueueMessage('B', 'A', 125 * 60_000), /il y a 2 h 05 sans/);
 });
