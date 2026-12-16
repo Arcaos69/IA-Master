@@ -12,6 +12,7 @@
 #   mettre-a-jour       applique les nouvelles migrations et fonctions de `main` (fait seul toutes les 10 minutes)
 #   sauvegarder         sauvegarde la base maintenant (faite seule chaque nuit, 7 jours gardés)
 #   statut              état des services
+#   recuperer-ancien    copie les projets, chantiers, notes et conversations d'un ancien Supabase vers ton compte d'ici
 #
 # Options de l'installation (après `installer`) :
 #   --domaine <nom>     ton propre nom de domaine (par défaut : <ip>.sslip.io, gratuit, sans inscription)
@@ -550,6 +551,117 @@ EOF
   echo "  Journal en direct : sudo journalctl -u ia-master -f   (Ctrl+C pour sortir)"
 }
 
+# Tables recopiées depuis un ancien Supabase. Pas les moteurs, appairages, commandes, relevés de quotas, abonnements aux
+# notifications ni connexions GitHub : ils dépendent de l'ancien serveur ou de secrets chiffrés propres à l'ancienne base.
+TABLES_RECUPEREES=(projects tasks runs notes chats chat_messages provider_accounts reprises_programmees ai_choices notification_prefs)
+
+# psql en administrateur sur la nouvelle base (sans déclencheurs ni contrôles de clés pendant la copie).
+psql_admin() {
+  docker exec -i -e PGOPTIONS="-c client_min_messages=warning" supabase-db \
+    psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -X -q "$@"
+}
+
+# psql sur l'ancienne base : l'adresse (avec son mot de passe) passe par l'environnement, jamais par la ligne de commande.
+psql_ancien() {
+  docker exec -i -e ANCIEN="$ANCIEN" -e PGCONNECT_TIMEOUT=30 supabase-db sh -c 'exec psql "$ANCIEN" -v ON_ERROR_STOP=1 -X -q "$@"' psql "$@"
+}
+
+action_recuperer_ancien() {
+  exiger_root
+  [ -f "$PROJET/.env" ] || echec "Supabase n'est pas installé ici."
+  cat << 'EOF'
+
+Copie de tes anciennes données (projets, chantiers, notes, conversations) vers ton compte sur ce serveur.
+Rien n'est supprimé, ni dans l'ancien Supabase ni ici. Tu peux relancer la commande sans risque de doublons.
+
+Colle l'adresse de connexion de l'ancienne base (« Session pooler », avec le mot de passe à la place de
+[YOUR-PASSWORD]), puis Entrée. Elle ne s'affiche pas à l'écran, c'est normal.
+EOF
+  printf 'Adresse : '
+  IFS= read -rs ANCIEN < /dev/tty
+  echo
+  export ANCIEN
+  [[ "$ANCIEN" == postgres://* || "$ANCIEN" == postgresql://* ]] || echec "Ce n'est pas une adresse postgresql://…"
+  [[ "$ANCIEN" != *YOUR-PASSWORD* ]] || echec "Remplace [YOUR-PASSWORD] par le mot de passe de l'ancienne base."
+  printf 'Adresse e-mail de ton compte IA Master : '
+  local email
+  IFS= read -r email < /dev/tty
+  email=$(printf '%s' "$email" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+  [[ "$email" =~ ^[^@\']+@[^@\']+$ ]] || echec "Adresse e-mail invalide."
+
+  info "Connexion à l'ancienne base"
+  local erreur
+  if ! erreur=$(psql_ancien -tAc "select count(*) from public.projects" 2>&1); then
+    echo "$erreur" | grep -v -i 'password\|postgres://\|postgresql://' | tail -3 >&2
+    echec "L'ancienne base ne répond pas. Si elle est bridée (quota dépassé), on réessaie après le 8 janvier."
+  fi
+  ok "Ancienne base joignable : $erreur projet(s)"
+
+  local ancien_id nouveau_id
+  ancien_id=$(psql_ancien -tAc "select id from auth.users where lower(email) = '$email' limit 1")
+  if [ -z "$ancien_id" ] && [ "$(psql_ancien -tAc "select count(*) from auth.users")" = 1 ]; then
+    ancien_id=$(psql_ancien -tAc "select id from auth.users limit 1")
+  fi
+  [ -n "$ancien_id" ] || echec "Aucun compte $email dans l'ancienne base."
+  nouveau_id=$(psql_admin -tAc "select id from auth.users where lower(email) = '$email' limit 1")
+  [ -n "$nouveau_id" ] || echec "Crée d'abord ton compte $email sur le site, puis relance cette commande."
+  ok "Ancien compte trouvé, rattaché à ton compte d'ici"
+
+  info "Copie des tables"
+  psql_admin -c "drop schema if exists ancien cascade; create schema ancien;"
+  local table colonnes_nouvelles colonnes_anciennes colonnes
+  local tables_copiees=()
+  for table in "${TABLES_RECUPEREES[@]}"; do
+    colonnes_nouvelles=$(psql_admin -tAc "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '$table' and is_generated = 'NEVER'")
+    colonnes_anciennes=$(psql_ancien -tAc "select string_agg(column_name, ',') from information_schema.columns where table_schema = 'public' and table_name = '$table'")
+    if [ -z "$colonnes_nouvelles" ] || [ -z "$colonnes_anciennes" ]; then
+      alerte "$table : absente d'un côté, ignorée"
+      continue
+    fi
+    # Colonnes communes, dans l'ordre de la nouvelle table.
+    colonnes=$(tr ',' '\n' <<< "$colonnes_nouvelles" | grep -Fxf <(tr ',' '\n' <<< "$colonnes_anciennes") | paste -sd, -)
+    psql_admin -c "create table ancien.$table (like public.$table including defaults)"
+    psql_ancien -c "\\copy (select $colonnes from public.$table where owner_id = '$ancien_id') to stdout" |
+      psql_admin -c "\\copy ancien.$table ($colonnes) from stdin" || echec "Copie de $table impossible."
+    ok "$table : $(psql_admin -tAc "select count(*) from ancien.$table") ligne(s)"
+    tables_copiees+=("$table:$colonnes")
+  done
+
+  info "Rattachement à ton compte et ajout dans ta base"
+  local sql="set session_replication_role = replica;" entree
+  for entree in "${tables_copiees[@]}"; do
+    table=${entree%%:*}
+    colonnes=${entree#*:}
+    sql+="
+update ancien.$table set owner_id = '$nouveau_id';"
+    # Les anciens moteurs ne sont pas recopiés : on oublie le lien vers eux.
+    if [[ ",$colonnes," == *,engine_id,* ]]; then
+      sql+="
+update ancien.$table set engine_id = null;"
+    fi
+    if [ "$table" = provider_accounts ]; then
+      # Clés d'API chiffrées avec la clé de l'ancienne base : illisibles ici, à ressaisir.
+      sql+="
+update ancien.provider_accounts set secret_id = null, key_hint = null;"
+    fi
+    sql+="
+insert into public.$table ($colonnes) select $colonnes from ancien.$table on conflict do nothing;"
+  done
+  sql+="
+drop schema ancien cascade;"
+  psql_admin --single-transaction -c "$sql" > /dev/null || echec "Ajout refusé : rien n'a été changé dans ta base."
+  for entree in "${tables_copiees[@]}"; do
+    table=${entree%%:*}
+    ok "$table : $(psql_admin -tAc "select count(*) from public.$table where owner_id = '$nouveau_id'") ligne(s) sur ton compte"
+  done
+  unset ANCIEN
+  cat << 'EOF'
+
+Récupération terminée. Recharge IA Master : tes anciens projets sont là.
+À refaire à la main : connexion GitHub, clés d'API éventuelles, notifications. Les pièces jointes (fichiers) ne sont pas recopiées.
+EOF
+}
+
 action_statut() {
   exiger_root
   compose ps --format 'table {{.Name}}\t{{.Status}}'
@@ -574,6 +686,7 @@ case "$action" in
   mettre-a-jour) action_mettre_a_jour "$@" ;;
   sauvegarder) action_sauvegarder ;;
   statut) action_statut ;;
+  recuperer-ancien) action_recuperer_ancien ;;
   aide | -h | --help) action_aide ;;
   *) echec "Action inconnue : $action (sudo ia-master-supabase aide)" ;;
 esac
