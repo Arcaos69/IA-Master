@@ -37,6 +37,8 @@ jobs:
         run: deno task check && deno task test
       - name: Base de données (migrations et règles de sécurité)
         run: supabase/tests/run-local.sh
+      - name: Script du Supabase auto-hébergé (syntaxe)
+        run: bash -n serveur/supabase/ia-master-supabase.sh && shellcheck -S warning serveur/supabase/ia-master-supabase.sh
 
   bout-en-bout:
     # Vraie base Supabase locale (Docker) : app ↔ base ↔ moteur ↔ outils simulés, puis parcours navigateur.
@@ -117,11 +119,21 @@ jobs:
             runner: 'ubuntu-24.04-arm'
     steps:
       - uses: actions/checkout@v4
+      # Le moteur est téléchargé depuis le Supabase du serveur Oracle : sans son adresse (secret), l'essai est sauté.
+      - name: Adresse du Supabase de production
+        env:
+          URL: ${{ secrets.IA_MASTER_SUPABASE_URL }}
+        run: |
+          if [ -z "$URL" ]; then echo "::warning::Secret IA_MASTER_SUPABASE_URL absent : essai du serveur sauté."; echo "SAUTER=1" >> "$GITHUB_ENV"; fi
+          echo "SUPABASE_PROD_URL=${URL%/}" >> "$GITHUB_ENV"
       - uses: denoland/setup-deno@v2
+        if: env.SAUTER != '1'
         with:
           deno-version: v2.x
       - run: deno run --allow-all e2e/cloud-init-extraire.ts /tmp/serveur
+        if: env.SAUTER != '1'
       - name: Préparer puis lancer le moteur dans ${{ matrix.image }} (${{ matrix.platform }})
+        if: env.SAUTER != '1'
         run: |
           docker run --rm --platform ${{ matrix.platform }} -v /tmp/serveur:/serveur -v "$PWD/engine:/moteur:ro" -v "$(command -v deno):/usr/local/bin/deno:ro" ${{ matrix.image }} bash -c '
             set -e

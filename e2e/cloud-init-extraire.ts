@@ -3,8 +3,11 @@ import { buildCloudInit } from '../packages/core/src/server-setup.ts';
 import { parse } from 'jsr:@std/yaml@1';
 
 const out = Deno.args[0] ?? '/tmp/serveur';
+const prodUrl = Deno.env.get('SUPABASE_PROD_URL');
+if (!prodUrl) throw new Error('SUPABASE_PROD_URL manquant (secret IA_MASTER_SUPABASE_URL).');
 const y = buildCloudInit({
-  supabaseUrl: Deno.env.get('SUPABASE_PROD_URL') ?? 'https://cqdollkbaomjqxamtnsg.supabase.co',
+  // Adresse du Supabase de production (serveur Oracle), d'où le script télécharge le moteur.
+  supabaseUrl: prodUrl,
   pairingCode: '0'.repeat(48),
   keyringPassword: 'TrousseauDeTest2345678',
   publishableKey: 'sb_publishable_test_ci_sans_effet',

@@ -37,19 +37,32 @@ Aucune clé dans le dépôt : `.env*` est ignoré, sauf `.env.example` qui ne co
 
 ## Mise en ligne (une seule fois)
 
-1. **Supabase** : créer un projet gratuit sur supabase.com, puis dans le tableau de bord :
-   - *Authentication > OAuth Server* : activer le serveur OAuth 2.1, chemin d'autorisation `/oauth/consent`,
-     inscription dynamique des clients activée ;
-   - *Project Settings > JWT Keys* : passer aux clés de signature asymétriques (ES256 ou RS256) ;
-   - *Authentication > URL Configuration* : Site URL = l'adresse du site web (étape 3).
-2. **GitHub** (*Settings > Secrets and variables > Actions*) : créer `SUPABASE_ACCESS_TOKEN`,
-   `SUPABASE_PROJECT_REF` et `SUPABASE_DB_PASSWORD`. Le workflow « Déployer Supabase » applique alors
-   les migrations et déploie le serveur MCP à chaque mise à jour de `main`.
-3. **Site web** : importer le dépôt sur Vercel (offre gratuite, `vercel.json` déjà prêt) et y définir
-   `EXPO_PUBLIC_SUPABASE_URL` et `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
-4. **Connecteur** : dans Claude.ai, *Paramètres > Connecteurs > Ajouter un connecteur personnalisé*, coller
-   l'adresse affichée dans IA Master > Réglages (`https://<projet>.supabase.co/functions/v1/mcp`).
-   À refaire sur chaque compte Claude, et dans Claude Code ou Gemini CLI si besoin.
+Supabase est **auto-hébergé** (Docker) sur le serveur Oracle « Always Free » qui fait aussi tourner le moteur
+(4 OCPU / 24 Go conseillés). Le script `serveur/supabase/ia-master-supabase.sh` fait tout :
+
+1. **Serveur** (Ubuntu ou Oracle Linux, ports 80 et 443 ouverts dans la console Oracle) :
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Arcaos69/IA-Master/main/serveur/supabase/ia-master-supabase.sh | sudo bash -s installer
+   ```
+   Il installe Docker et Supabase (version figée, clés `sb_publishable_…` / `sb_secret_…` et paire ES256), une adresse
+   HTTPS gratuite `https://<ip>.sslip.io` (Caddy ; `--domaine` pour un vrai nom), le serveur OAuth 2.1 (connecteur MCP,
+   consentement sur `/oauth/consent` du site), les migrations et les 5 fonctions. Il se met ensuite à jour seul depuis
+   `main` toutes les 10 minutes (migrations et fonctions) et sauvegarde la base chaque nuit (7 jours, sur le serveur).
+   `sudo ia-master-supabase infos` réaffiche l'adresse et les clés.
+2. **GitHub** (*Settings > Secrets and variables > Actions*) : `IA_MASTER_SUPABASE_URL`,
+   `IA_MASTER_SUPABASE_PUBLISHABLE_KEY` et `IA_MASTER_SUPABASE_SECRET_KEY` (applications, moteur et son dépôt dans le
+   stockage « moteur »).
+3. **Site web** : sur Vercel, `EXPO_PUBLIC_SUPABASE_URL` et `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, puis redéployer.
+4. **Compte** : créer son compte sur le site, puis `sudo ia-master-supabase fermer-inscriptions`.
+5. **Moteur du serveur** : `sudo ia-master-supabase relier-moteur`, puis coller le script de Réglages > Mon serveur IA
+   (seul le code d'appairage est lu ; les comptes Claude et Gemini déjà connectés sont gardés).
+6. **Connecteur** : dans Claude.ai, *Paramètres > Connecteurs > Ajouter un connecteur personnalisé*, coller
+   `https://<adresse>/functions/v1/mcp`. À refaire sur chaque compte Claude, et dans Claude Code si besoin.
+
+Notes : le routeur des fonctions auto-hébergé ne lit qu'une carte d'imports (`volumes/functions/deno.jsonc`) ; le script
+la construit à partir des `deno.json` de chaque fonction et y copie `packages/core/src` (`@ia-master/core`). Les
+fonctions vérifient elles-mêmes les jetons (`FUNCTIONS_VERIFY_JWT=false`). Pas de serveur de courriel : les comptes sont
+confirmés d'office, d'où la fermeture des inscriptions.
 
 ## Serveur MCP
 
