@@ -20,9 +20,11 @@ concurrency: moteur-serveur
 jobs:
   linux:
     runs-on: ubuntu-latest
+    # Supabase du serveur Oracle : secrets affichés par `sudo ia-master-supabase infos` (voir le README).
     env:
-      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      IA_MASTER_URL_SECRET: ${{ secrets.IA_MASTER_SUPABASE_URL }}
+      PUB: ${{ secrets.IA_MASTER_SUPABASE_PUBLISHABLE_KEY }}
+      SERVICE_KEY: ${{ secrets.IA_MASTER_SUPABASE_SECRET_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: denoland/setup-deno@v2
@@ -33,21 +35,17 @@ jobs:
         run: deno task test
       - name: Clés du projet (publique pour le moteur, secrète pour le dépôt du fichier)
         run: |
-          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$PROJECT_REF" ]; then
-            echo "::error::Secrets Supabase absents."; exit 1
+          if [ -z "$IA_MASTER_URL_SECRET" ] || [ -z "$PUB" ] || [ -z "$SERVICE_KEY" ]; then
+            echo "::error::Secrets IA_MASTER_SUPABASE_URL, IA_MASTER_SUPABASE_PUBLISHABLE_KEY et IA_MASTER_SUPABASE_SECRET_KEY absents."; exit 1
           fi
-          keys=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-            "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys?reveal=true")
-          PUB=$(echo "$keys" | jq -r '([.[] | select(.type == "publishable")][0].api_key) // ([.[] | select(.name == "anon")][0].api_key) // empty')
-          SEC=$(echo "$keys" | jq -r '([.[] | select(.type == "secret")][0].api_key) // ([.[] | select(.name == "service_role")][0].api_key) // empty')
-          if [ -z "$PUB" ] || [ -z "$SEC" ]; then echo "::error::Clés introuvables."; exit 1; fi
           echo "::add-mask::$PUB"
-          echo "::add-mask::$SEC"
-          echo "SERVICE_KEY=$SEC" >> "$GITHUB_ENV"
+          echo "::add-mask::$SERVICE_KEY"
+          SUPABASE_URL="${IA_MASTER_URL_SECRET%/}"
+          echo "SUPABASE_URL=$SUPABASE_URL" >> "$GITHUB_ENV"
           cat > engine/src/build-info.ts <<EOT
           export const BUILD_INFO = {
             version: '1.0.${{ github.run_number }}',
-            supabaseUrl: 'https://$PROJECT_REF.supabase.co',
+            supabaseUrl: '$SUPABASE_URL',
             publishableKey: '$PUB',
           };
           EOT
@@ -65,15 +63,15 @@ jobs:
         run: |
           # Après une fusion, la migration qui crée le stockage tourne en parallèle : on patiente.
           for i in $(seq 1 20); do
-            curl -fsS "https://$PROJECT_REF.supabase.co/storage/v1/bucket/moteur" \
+            curl -fsS "$SUPABASE_URL/storage/v1/bucket/moteur" \
               -H "Authorization: Bearer $SERVICE_KEY" -H "apikey: $SERVICE_KEY" > /dev/null && break
             echo "Stockage « moteur » pas encore créé, nouvel essai dans 30 s ($i/20)"; sleep 30
           done
           for f in ia-master-moteur-linux-x64.xz ia-master-moteur-linux-arm64.xz; do
-            curl -fsS --retry 3 -X POST "https://$PROJECT_REF.supabase.co/storage/v1/object/moteur/$f" \
+            curl -fsS --retry 3 -X POST "$SUPABASE_URL/storage/v1/object/moteur/$f" \
               -H "Authorization: Bearer $SERVICE_KEY" -H "apikey: $SERVICE_KEY" \
               -H "x-upsert: true" -H "cache-control: max-age=60" \
               -H "content-type: application/octet-stream" --data-binary "@engine/dist/$f" > /dev/null
             echo "✓ $f déposé"
           done
-          curl -fsSI "https://$PROJECT_REF.supabase.co/storage/v1/object/public/moteur/ia-master-moteur-linux-arm64.xz" | head -1
+          curl -fsSI "$SUPABASE_URL/storage/v1/object/public/moteur/ia-master-moteur-linux-arm64.xz" | head -1
