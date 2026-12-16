@@ -145,11 +145,20 @@ installer_supabase() {
   else
     local source
     source=$(mktemp -d)
-    git clone -q --depth 1 --branch "$SUPABASE_REF" --filter=blob:none --sparse https://github.com/supabase/supabase "$source/supabase"
+    git -c advice.detachedHead=false clone -q --depth 1 --branch "$SUPABASE_REF" --filter=blob:none --sparse https://github.com/supabase/supabase "$source/supabase"
     git -C "$source/supabase" sparse-checkout set docker
     # Le script officiel installe Docker, copie la configuration et génère tous les secrets (JWT, clés
     # sb_publishable / sb_secret, paire ES256, mot de passe de la base et du tableau de bord).
-    (cd "$RACINE" && sh "$source/supabase/docker/setup.sh" -y --ref "$SUPABASE_REF" --project-dir supabase)
+    # Ses outils affichent chaque secret en clair : sortie gardée dans un journal réservé à root (supprimé si tout va
+    # bien), et seules ses étapes (« ===> ») et ses erreurs s'affichent, sans aucune valeur.
+    local journal="$RACINE/installation-supabase.log" code=0
+    install -m 600 /dev/null "$journal"
+    (cd "$RACINE" && sh "$source/supabase/docker/setup.sh" -y --ref "$SUPABASE_REF" --project-dir supabase) > "$journal" 2>&1 || code=$?
+    grep -E '^(===>|ERROR|WARNING)' "$journal" | grep -v '=.*[A-Za-z0-9_-]\{20,\}' || true
+    if [ "$code" != 0 ]; then
+      echec "L'installation officielle de Supabase a échoué (journal complet, avec les secrets : $journal)."
+    fi
+    rm -f "$journal"
     rm -rf "$source"
     [ -f "$PROJET/.env" ] || echec "L'installation officielle de Supabase n'a pas créé sa configuration."
     ok "Supabase installé dans $PROJET"
