@@ -9,6 +9,7 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 function resolve(pathname) {
   for (const r of rewrites) {
+    if (/^https?:/.test(r.destination)) continue; // relais vers le serveur Supabase : inutile ici.
     const re = new RegExp(`^${r.source.replace(/:[a-zA-Z]+/g, '[^/]+')}$`);
     if (re.test(pathname)) return r.destination;
   }
