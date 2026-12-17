@@ -1,4 +1,11 @@
-import type { AgentPoseId } from '@ia-master/core';
+import {
+  CROWN_ROWS,
+  DEFAULT_MASTER_STYLE,
+  DEFAULT_WORKER_STYLE,
+  resolveAgentLook,
+  type AgentPoseId,
+  type AgentStyle,
+} from '@ia-master/core';
 import { useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -11,7 +18,11 @@ const PALETTE: Record<string, string> = {
   d: '#EA580C', // ombre orange
   w: '#FFFFFF', // blanc pur (tasse, reflets clavier)
   a: '#E2D6BE', // tablier d'atelier
-  k: '#292524', // encre sombre (initiale O/S/H)
+  k: '#292524', // encre sombre (papier, poteau des poses)
+  i: '#292524', // initiale du modèle O/S/H (claire ou foncée selon le tablier)
+  n: '#F97316', // chiffre du compte (couleur du corps, ou encre si illisible)
+  c: '#DC2626', // accessoire : couleur principale
+  q: '#991B1B', // accessoire : contour ou ombre
   g: '#FACC15', // or (couronne, étincelles, sablier)
   y: '#D97706', // ambre (zzz lisible sur fond clair)
   r: '#DC2626', // rouge (croix échec)
@@ -21,8 +32,17 @@ const PALETTE: Record<string, string> = {
   s: '#16A34A', // vert (confettis)
 };
 
-const MASTER_PALETTE: Record<string, string> = { o: '#9CA3AF', d: '#6B7280', a: '#9CA3AF' };
-const GRAY: Record<string, string> = { o: '#78716C', d: '#57534E', a: '#A8A29E', p: '#78716C' };
+// Pose « failed » : tout en gris, accessoire compris ; l'initiale garde l'encre d'origine (le tablier gris est clair).
+const GRAY: Record<string, string> = {
+  o: '#78716C',
+  d: '#57534E',
+  a: '#A8A29E',
+  p: '#78716C',
+  n: '#78716C',
+  i: '#292524',
+  c: '#78716C',
+  q: '#57534E',
+};
 
 const HEAD = [
   '................',
@@ -70,8 +90,8 @@ function stamp(rows: string[], x: number, y: number, glyph: string[], ch: string
 
 function baseRows(digit: string | null, letter: string | null): string[] {
   const rows = [...HEAD, ...BODY, ...LEGS];
-  if (digit) stamp(rows, 4, 9, GLYPHS[digit], 'o');
-  if (letter) stamp(rows, 9, 9, GLYPHS[letter], 'k');
+  if (digit) stamp(rows, 4, 9, GLYPHS[digit], 'n');
+  if (letter) stamp(rows, 9, 9, GLYPHS[letter], 'i');
   return rows;
 }
 
@@ -88,10 +108,7 @@ function compose(base: readonly string[], layer: readonly string[]): string[] {
 }
 
 // Couronne centrée (x=4..11) sans toucher les bords x=0..2 ni x=14..15
-const CROWN = over({
-  0: '....g..gg..g....',
-  1: '....gggggggg....',
-});
+const CROWN = over(CROWN_ROWS);
 
 const LEGS_STEP = {
   14: '..KKK.K..K.KKK..',
@@ -286,34 +303,58 @@ export type PixelAgentProps = {
   master?: boolean;
   animate?: boolean;
   live?: boolean;
+  /** Apparence choisie (corps, tablier, accessoire). Absente : l'apparence d'origine. */
+  style?: AgentStyle;
 };
 
 export function PixelAgent(props: PixelAgentProps) {
   return <PixelAgentPose key={props.pose} {...props} />;
 }
 
-function PixelAgentPose({ pose, px = 4, digit = null, letter = null, band = null, master = false, animate = true, live = true }: PixelAgentProps) {
+function PixelAgentPose({ pose, px = 4, digit = null, letter = null, band = null, master = false, animate = true, live = true, style }: PixelAgentProps) {
   const reduced = useReducedMotion();
   const def = POSES[pose];
   const run = animate && !reduced && (!def.needsLive || live);
   const index = useFrame(def, run);
   const frame = Math.min(index, def.frames.length - 1);
 
+  // Les règles de contraste (tablier, initiale, chiffre) et l'accessoire permis au Master sont appliqués ici.
+  const bodyId = style?.body;
+  const apronId = style?.apron;
+  const accessoryId = style?.accessory;
+  const look = useMemo(() => {
+    const base = master ? DEFAULT_MASTER_STYLE : DEFAULT_WORKER_STYLE;
+    return resolveAgentLook(
+      { body: bodyId ?? base.body, apron: apronId ?? base.apron, accessory: accessoryId ?? base.accessory },
+      master,
+    );
+  }, [master, bodyId, apronId, accessoryId]);
+
   const palette = useMemo(
     () => ({
       ...PALETTE,
-      ...(master ? MASTER_PALETTE : {}),
-      p: band ?? (master ? MASTER_PALETTE.o : PALETTE.o),
+      o: look.body,
+      d: look.shade,
+      a: look.apron,
+      i: look.ink,
+      n: look.digit,
+      c: look.accessory.c,
+      q: look.accessory.q,
+      p: band ?? look.body,
       ...(pose === 'failed' ? GRAY : {}),
     }),
-    [band, master, pose],
+    [band, look, pose],
   );
 
+  // Ordre des calques : tête et corps, couronne, accessoire, puis la pose. L'accessoire reste dans la zone sûre
+  // (x=3..12, lignes 0-1 et 4) : aucun pixel commun avec la couronne ni avec les calques des poses.
+  const accessoryRows = look.accessory.rows;
   const rows = useMemo(() => {
     let grid = baseRows(digit, letter);
     if (master) grid = compose(grid, CROWN);
+    grid = compose(grid, over(accessoryRows));
     return compose(grid, def.frames[frame]);
-  }, [digit, letter, master, def, frame]);
+  }, [digit, letter, master, def, frame, accessoryRows]);
 
   const lift = (def.lift?.[frame] ?? 0) * px;
 
