@@ -472,6 +472,7 @@ action_mettre_a_jour() {
   exiger_root
   [ -f "$PROJET/.env" ] || echec "Supabase n'est pas installé ici."
   local avant apres
+  relier_moteur_auto || alerte "Liaison automatique du moteur impossible pour l'instant."
   avant=$(git -C "$DEPOT" rev-parse HEAD 2> /dev/null || echo aucun)
   recuperer_depot
   apres=$(git -C "$DEPOT" rev-parse HEAD)
@@ -548,6 +549,36 @@ EOF
   systemctl start ia-master.service
   ok "Moteur relancé. Dans une minute, il apparaît « en ligne » dans Réglages > Mon serveur IA."
   echo "  Journal en direct : sudo journalctl -u ia-master -f   (Ctrl+C pour sortir)"
+}
+
+# Liaison sans SSH : si le moteur de ce serveur n'est pas encore relié à ce Supabase, et que le PREMIER compte créé
+# (le propriétaire du serveur) vient de demander un script dans Réglages > Mon serveur IA (code créé il y a moins
+# de 2 h), le serveur crée lui-même un code pour ce compte et relie le moteur. Lancé par la mise à jour automatique
+# (toutes les 10 min). Un autre compte inscrit ne peut pas déclencher la liaison.
+relier_moteur_auto() {
+  local fichier_env=/etc/ia-master/moteur.env adresse proprietaire code
+  [ -f "$fichier_env" ] && [ -f "$PROJET/.env" ] || return 0
+  adresse=$(adresse_publique)
+  [ -n "$adresse" ] || return 0
+  grep -qxF "IA_MASTER_SUPABASE_URL=$adresse" "$fichier_env" && return 0
+  proprietaire=$(psql_base -At << 'SQL'
+select p.owner_id
+  from public.engine_pairings p
+  where p.owner_id = (select id from auth.users order by created_at limit 1)
+    and p.used_at is null
+    and p.expires_at > now()
+    and p.created_at > now() - interval '2 hours'
+  limit 1;
+SQL
+  ) || return 1
+  [[ "$proprietaire" =~ ^[0-9a-f-]{36}$ ]] || return 0
+  code=$(openssl rand -hex 24)
+  psql_base -v code="$code" -v proprietaire="$proprietaire" << 'SQL' || return 1
+insert into public.engine_pairings (owner_id, code_hash)
+  values (:'proprietaire', encode(extensions.digest(:'code', 'sha256'), 'hex'));
+SQL
+  echo "IA Master : liaison automatique du moteur demandée depuis Réglages."
+  action_relier_moteur "$code"
 }
 
 action_statut() {
