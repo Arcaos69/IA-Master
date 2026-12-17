@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
+import { CreditReportToggle } from '@/components/credit-report-toggle';
 import { QuotaGauge } from '@/components/quota-gauge';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -110,6 +111,8 @@ export default function QuotasScreen() {
       })}
 
       <UsageCard />
+
+      <CreditReportToggle />
     </Screen>
   );
 }
