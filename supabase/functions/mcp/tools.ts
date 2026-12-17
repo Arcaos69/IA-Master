@@ -214,4 +214,37 @@ export function registerTools(server: McpServer, db: Db) {
       return json({ projet_id: data.id });
     },
   );
+
+  server.registerTool(
+    'modifier_projet',
+    {
+      title: 'Modifier un projet',
+      description:
+        'Change le nom, l’objectif, le contexte, la couleur ou le dépôt GitHub d’un projet. Seuls les champs donnés sont modifiés (dépôt vide = retiré).',
+      inputSchema: z.object({
+        projet_id: z.uuid(),
+        nom: z.string().min(1).max(120).optional(),
+        objectif: z.string().optional(),
+        contexte: z.string().optional(),
+        couleur: z.enum(['vermillon', 'ocre', 'sauge', 'ardoise', 'prune', 'sable', 'lagon', 'brique']).optional(),
+        depot_github: z
+          .union([z.literal(''), z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/)])
+          .optional(),
+      }),
+      annotations: { readOnlyHint: false },
+    },
+    async ({ projet_id, nom, objectif, contexte, couleur, depot_github }) => {
+      const changes = {
+        ...(nom !== undefined && { name: nom }),
+        ...(objectif !== undefined && { goal: objectif }),
+        ...(contexte !== undefined && { context_summary: contexte }),
+        ...(couleur !== undefined && { color: couleur }),
+        ...(depot_github !== undefined && { repo_url: depot_github }),
+      };
+      if (Object.keys(changes).length === 0) return text('Rien à modifier.');
+      const { error } = await db.from('projects').update(changes).eq('id', projet_id).select('id').single();
+      fail(error);
+      return text('Projet modifié.');
+    },
+  );
 }

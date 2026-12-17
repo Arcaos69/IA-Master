@@ -93,3 +93,10 @@ Deno.test('creer_projet refuse une adresse de dépôt qui n’est pas GitHub', a
   }));
   assert(r.isError === true, JSON.stringify(r));
 });
+
+Deno.test('modifier_projet ne change que les champs donnés', async () => {
+  const db = seed();
+  await call(db, 'modifier_projet', { projet_id: P, couleur: 'lagon' });
+  const p = db.projects[0];
+  assert(p.color === 'lagon' && p.name === 'Site vitrine' && p.goal === 'Lancer le site.', JSON.stringify(p));
+});
