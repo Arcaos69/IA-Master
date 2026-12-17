@@ -21,6 +21,7 @@ import { SignInScreen } from '@/components/sign-in-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { UpdateBanner } from '@/components/update-banner';
+import { AgentStylesProvider } from '@/hooks/use-agent-styles';
 import { ThemePreferenceProvider, useColorScheme } from '@/hooks/use-color-scheme';
 import { useKeyboardViewport } from '@/hooks/use-keyboard-viewport';
 import { AuthProvider, useAuth } from '@/lib/auth';
@@ -52,7 +53,9 @@ export default function RootLayout() {
   // Le choix d'apparence (Automatique, Clair, Sombre) vaut pour toute l'application.
   return (
     <ThemePreferenceProvider>
-      <RootContent />
+      <AgentStylesProvider>
+        <RootContent />
+      </AgentStylesProvider>
     </ThemePreferenceProvider>
   );
 }

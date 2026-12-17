@@ -1,7 +1,7 @@
 import { batterySlots, buildCards, summarizeCapacity, waitingCards } from '@ia-master/core';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { ChantierSheet } from '@/components/agents-parts';
 import { AgentsEstimate } from '@/components/agents-estimate';
@@ -10,7 +10,7 @@ import { AgentsWaiting } from '@/components/agents-waiting';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
-import { Accent, Spacing } from '@/constants/theme';
+import { Accent, Spacing, Tap } from '@/constants/theme';
 import { useAgents } from '@/hooks/use-agents';
 import { useEngines } from '@/hooks/use-engines';
 import { useEstimate } from '@/hooks/use-estimate';
@@ -25,6 +25,7 @@ export default function AgentsScreen() {
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const beside = width >= BESIDE_MIN;
+  const router = useRouter();
   const { data, projects, error, loading, now } = useAgents();
   const { readings, now: quotaNow } = useQuotas();
   const { targets } = useEngines();
@@ -86,6 +87,12 @@ export default function AgentsScreen() {
         où ils en sont. L’écran se met à jour tout seul.
       </ThemedText>
 
+      <Pressable role="link" aria-label="Personnaliser les agents (ouvre les Réglages)" onPress={() => router.push('/reglages')} style={styles.customize}>
+        <ThemedText type="small" themeColor="textSecondary">
+          Personnaliser les agents →
+        </ThemedText>
+      </Pressable>
+
       {projects.length > 1 && (
         <View style={styles.chips} role="radiogroup" aria-label="Filtrer par projet">
           <Chip label="Tous les projets" selected={filter === null} onPress={() => setProjectId(null)} />
@@ -140,6 +147,7 @@ export default function AgentsScreen() {
 }
 
 const styles = StyleSheet.create({
+  customize: { ...Tap, alignSelf: 'flex-start' },
   layout: { gap: Spacing.three },
   layoutBeside: { flexDirection: 'row', alignItems: 'flex-start' },
   stageBeside: { flex: 1, minWidth: 0, gap: Spacing.three },

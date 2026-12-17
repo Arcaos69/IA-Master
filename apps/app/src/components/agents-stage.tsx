@@ -17,6 +17,7 @@ import {
   fusionWall,
   masterLine,
   stationGroups,
+  styleForLetter,
   tokenTier,
   topSmoker,
   wallTopBrick,
@@ -51,6 +52,7 @@ import { GridBackdrop } from '@/components/agents-parts';
 import { HistoryLink } from '@/components/history-link';
 import { PixelAgent } from '@/components/pixel-agent';
 import { ThemedText } from '@/components/themed-text';
+import { useAgentStyles } from '@/hooks/use-agent-styles';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { Accent, Fonts, projectColor, Spacing, Touch } from '@/constants/theme';
 
@@ -551,6 +553,7 @@ const LEGEND ='Un trait vermillon : le Master agit. La boucle : les corrections.
 
 export function AgentsStage(props: AgentsStageProps) {
   const { pal, styles } = useStage();
+  const { styles: agentStyles } = useAgentStyles();
   const { cards, capacity, readings, quotaNow, now, slots, projects, multi, filterKey, loading, wide: windowWide, historyCount, historyProjectId, onOpen } = props;
   const reduced = useReducedMotion() ?? false;
   const focused = useIsFocused();
@@ -671,7 +674,7 @@ export function AgentsStage(props: AgentsStageProps) {
                   }}
                   aria-label={line.idle ? 'Le Master se repose' : `Le Master : ${bubbleText}`}
                   accessible>
-                  <PixelAgent master px={5} pose={masterPose} animate={focused} />
+                  <PixelAgent master px={5} pose={masterPose} animate={focused} style={agentStyles.master} />
                 </View>
               );
               const bat = (i: 0 | 1) => <Battery label={slots[i].label} view={batteryViews[i]} working={lit[i]} animate={focused} />;
@@ -982,6 +985,7 @@ function CharacterButton({
   const { styles } = useStage();
   const ref = useRef<ViewEl>(null);
   const badge = badgeOf(ch.card);
+  const { styles: agentStyles } = useAgentStyles();
   const failed = ch.card.state === 'failed';
   const label = `${ch.card.name}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
   return (
@@ -996,7 +1000,7 @@ function CharacterButton({
       onBlur={() => onHover(null, false)}
       style={styles.character}>
       <View>
-        <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} />
+        <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} style={styleForLetter(agentStyles, badge.letter)} />
         {smoker && !walking && <Pipe animate={animate} />}
       </View>
       <ThemedText style={[styles.small, styles.nameText]} numberOfLines={2}>
