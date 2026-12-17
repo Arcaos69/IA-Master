@@ -245,7 +245,7 @@ export function Composer({ inputRef, ...p }: Props) {
               </View>
             </View>
             <View style={styles.actions}>
-              {isWeb && (
+              {(isWeb || dictation.supported) && (
                 <Pressable
                   role="button"
                   aria-label="Dicter un message"
