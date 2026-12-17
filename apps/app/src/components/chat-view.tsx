@@ -64,6 +64,7 @@ import { CodeBlock } from '@/components/code-block';
 import { ConversationBackdrop, textZoneProps } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
 import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
+import { VoiceConversation } from '@/components/voice-conversation';
 import { MessageAttachments } from '@/components/message-attachments';
 import { MessageEntrance } from '@/components/message-entrance';
 import { CopyButton } from '@/components/copy-button';
@@ -210,6 +211,10 @@ export function ChatView({
   const known = useRef<Set<string>>(new Set());
   const loaded = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  // Conversation vocale : écran plein écran, fermé dès qu'on change de discussion.
+  const [voiceChat, setVoiceChat] = useState<string | null>(null);
+  const voiceOpen = voiceChat === chatId;
+  const closeVoice = useCallback(() => setVoiceChat(null), []);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -952,6 +957,7 @@ export function ChatView({
               canAddAi={!pilot}
               // Question en attente : les raccourcis laissent la place (et n'y répondent pas par mégarde).
               quickActions={pinned ? undefined : quickActions}
+              onVoice={() => setVoiceChat(chatId)}
               onQuickAction={(a) => {
                 if (a.send) send(a.send);
                 else if (a.prefill !== undefined) {
@@ -961,6 +967,14 @@ export function ChatView({
               }}
             />
           </View>
+        )}
+        {voiceOpen && !readOnly && (
+          <VoiceConversation
+            messages={messages}
+            onSend={(t) => send(t)}
+            sendError={error}
+            onClose={closeVoice}
+          />
         )}
         {dragging && (
           <View

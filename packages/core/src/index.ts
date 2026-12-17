@@ -38,4 +38,6 @@ export * from './markdown.ts';
 export * from './android-update.ts';
 export * from './dictation.ts';
 export * from './theme.ts';
+export * from './speech-text.ts';
+export * from './voice-mode.ts';
 export * from './agent-style.ts';

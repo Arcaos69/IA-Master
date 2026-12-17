@@ -27,12 +27,14 @@ import { AiPicker } from '@/components/ai-picker';
 import { ComposerAttachments } from '@/components/composer-attachments';
 import { DictationStatus, DictationWave, MicIcon } from '@/components/dictation-parts';
 import { ThemedText } from '@/components/themed-text';
+import { VoiceIcon } from '@/components/voice-parts';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Fonts, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { PickedFile } from '@/lib/chat';
 import { useDictation } from '@/lib/dictation';
 import { errorMessage } from '@/lib/errors';
+import { speechOutputAvailable } from '@/lib/voice-speech';
 import { useFilePaste } from '@/lib/web-files';
 
 const isWeb = Platform.OS === 'web';
@@ -85,6 +87,8 @@ type Props = {
   canAddAi?: boolean;
   quickActions?: readonly QuickAction[];
   onQuickAction: (action: QuickAction) => void;
+  /** Ouvre la conversation vocale (le bouton n'apparaît que si l'appareil sait écouter et parler). */
+  onVoice?: () => void;
 };
 
 export function Composer({ inputRef, ...p }: Props) {
@@ -252,6 +256,15 @@ export function Composer({ inputRef, ...p }: Props) {
                   onPress={dictation.start}
                   style={({ pressed }) => [styles.touch, !dictation.supported && styles.off, pressed && styles.pressed]}>
                   <MicIcon color={theme.textSecondary} />
+                </Pressable>
+              )}
+              {p.onVoice && dictation.supported && speechOutputAvailable() && (
+                <Pressable
+                  role="button"
+                  aria-label="Conversation vocale"
+                  onPress={p.onVoice}
+                  style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+                  <VoiceIcon color={theme.textSecondary} />
                 </Pressable>
               )}
               {p.active && (
