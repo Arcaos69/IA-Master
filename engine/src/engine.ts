@@ -10,6 +10,7 @@ import { createGit } from './git.ts';
 import { type ChatInfo, type JobStore, processJob, type ToolRunner } from './job.ts';
 import { type ClaudeUsage, createClaudeUsage } from './claude-usage.ts';
 import { createClaudeWake } from './claude-wake.ts';
+import { createFocusSource } from './focus.ts';
 import { runMasterActions } from './master-actions.ts';
 import type { QuotaWrite } from './quotas.ts';
 import { createRelaunch, startResumes, supabaseResumeStore } from './resumes.ts';
@@ -159,6 +160,18 @@ export function startEngine(o: {
     weekPace.observe(data ?? []);
     return data ?? [];
   };
+  // Mode focus : lu dans ai_choices (cache de 30 s) ; une erreur de lecture = pas de focus.
+  const focusSource = createFocusSource({
+    read: async () => {
+      const { data, error } = await db.from('ai_choices').select('owner_id, focus_profile_id, focus_until').limit(1);
+      if (error) throw new Error(error.message);
+      return data?.[0] ?? null;
+    },
+    clear: async (ownerId) => {
+      const { error } = await db.from('ai_choices').update({ focus_profile_id: null, focus_until: null }).eq('owner_id', ownerId);
+      if (error) throw new Error(error.message);
+    },
+  });
   const refreshQuotas = async (profileId: string) => void (await usage?.refresh(profileId));
   const resumeStore = supabaseResumeStore(db, engineId);
   const github = githubCaller(db);
@@ -186,6 +199,8 @@ export function startEngine(o: {
     refreshQuotas,
     switchSettings,
     scheduleResume: resumeStore.schedule,
+    focus: focusSource.get,
+    endFocus: focusSource.end,
   });
   const actionDeps = { store: chantierStore, manager, github, engineId, log };
   const masterNote = async (chat: ChatInfo): Promise<string | null> => {
@@ -225,6 +240,8 @@ export function startEngine(o: {
             refreshQuotas,
             switchSettings,
             scheduleResume: resumeStore.schedule,
+            focus: focusSource.get,
+            endFocus: focusSource.end,
             workspace: (c) => workspaceDir(c.project_id ?? c.id),
             pilotCode: (chat, profile, cwd) => preparePilotCode({ chat, profile, cwd, github, loadRepoUrl, log }),
             masterNote,

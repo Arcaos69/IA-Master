@@ -1,9 +1,10 @@
-import { bestClaudeAccount, formatDuration, formatParisClock, isApiTool, shortProfileLabel } from '@ia-master/core';
+import { bestClaudeAccount, focusFromChoice, formatDuration, formatParisClock, isApiTool, shortProfileLabel } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
 import { CreditReportToggle } from '@/components/credit-report-toggle';
+import { FocusCard } from '@/components/focus-card';
 import { QuotaGauge } from '@/components/quota-gauge';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
@@ -14,6 +15,7 @@ import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiChoice } from '@/lib/ai-choices';
 
 /** Ce qu'il reste sur chaque compte, d'après les outils officiels uniquement. */
 export default function QuotasScreen() {
@@ -30,7 +32,9 @@ export default function QuotasScreen() {
   const label = (id: string) =>
     shortProfileLabel(targets.find((t) => t.profile.id === id)?.profile.label ?? (id === 'antigravity' ? 'Gemini' : id));
   const claudeIds = ids.filter((id) => id !== 'antigravity');
-  const best = bestClaudeAccount(readings, claudeIds, now);
+  const aiChoice = useAiChoice();
+  const focus = focusFromChoice(aiChoice.data);
+  const best = bestClaudeAccount(readings, claudeIds, now, focus);
 
   return (
     <Screen title="Quotas">
@@ -39,10 +43,19 @@ export default function QuotasScreen() {
         Chiffres lus dans Claude Code et Antigravity eux-mêmes : pour Claude après chaque réponse, au hello de 6 h et
         toutes les 5 min ; pour Gemini toutes les 15 min. Quand un outil ne donne pas de pourcentage, seul l’état
         s’affiche. Quand un compte Claude a 10 % ou moins de marge, la tâche passe sur l’autre compte, ou reprend toute
-        seule à la remise à zéro.
+        seule à la remise à zéro. Le mode focus force un seul compte Claude jusqu’à 100 % de sa semaine.
       </ThemedText>
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+
+      <FocusCard
+        claudeIds={claudeIds}
+        label={label}
+        focus={focus}
+        readings={readings}
+        now={now}
+        onChanged={aiChoice.reload}
+      />
 
       {best && (
         <View style={[styles.best, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>

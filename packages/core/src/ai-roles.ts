@@ -7,7 +7,7 @@ import { defaultChoice, shortProfileLabel, steerClaudeChoice, type ChatTarget, t
 import type { AiChoice, EngineProfile, QuotaReading } from './database.ts';
 import type { EngineTool } from './domain.ts';
 import { MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
-import { CLAUDE_SWITCH_SETTINGS, claudeFullestWindow, formatDuration, switchThreshold, viewQuota } from './quotas.ts';
+import { CLAUDE_SWITCH_SETTINGS, claudeFullestWindow, type ClaudeFocus, formatDuration, switchThreshold, viewQuota } from './quotas.ts';
 
 export const AI_ROLES = ['master', 'worker'] as const;
 export type AiRole = (typeof AI_ROLES)[number];
@@ -231,6 +231,7 @@ export function masterInitialChoice(
   saved: SavedAi | null,
   readings: QuotaReading[] | null | undefined,
   now: number = Date.now(),
+  focus?: ClaudeFocus | null,
 ): TargetChoice | null {
   const claude = targets.filter((t) => t.profile.tool === 'claude');
   const fresh = !chat.profile_id;
@@ -238,7 +239,7 @@ export function masterInitialChoice(
     const d = defaultChoice(claude, { engineId: chat.engine_id, profileId: chat.profile_id }, undefined);
     if (!d) return null;
     const model = d.target.profile.models.some((m) => m.id === MASTER_MODEL) ? MASTER_MODEL : d.model;
-    return steerClaudeChoice(claude, { target: d.target, model }, readings, fresh, now);
+    return steerClaudeChoice(claude, { target: d.target, model }, readings, fresh, now, focus);
   }
   const r = resolveAi('master', targets.map((t) => t.profile), saved);
   const resolved = r.ok ? targets.find((x) => x.profile.id === r.profile.id) : undefined;
@@ -250,7 +251,7 @@ export function masterInitialChoice(
     : undefined;
   const start = own ?? resolved;
   const model = start.profile.models.some((m) => m.id === r.model) ? r.model : (start.profile.models[0]?.id ?? '');
-  return steerClaudeChoice(claude, { target: start, model }, readings, fresh, now);
+  return steerClaudeChoice(claude, { target: start, model }, readings, fresh, now, focus);
 }
 
 /**

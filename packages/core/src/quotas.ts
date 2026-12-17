@@ -148,10 +148,72 @@ export function claudeFullestWindow(
   return best;
 }
 
+/**
+ * Mode focus : tout le travail Claude passe sur UN compte jusqu'à 100 % de sa semaine. `until` : fin du focus en
+ * millisecondes (null = sans date de fin).
+ */
+export type ClaudeFocus = { profileId: string; until: number | null };
+
+/** La semaine du compte est pleine (100 % ou limite refusée) : une mesure dont la remise à zéro est passée ne compte pas. */
+function weekFull(readings: QuotaReading[], id: string, now: number): boolean {
+  return readings.some((r) => r.profile_id === id && r.tool === 'claude' && r.window === 'seven_day' && viewQuota(r, now).state === 'full');
+}
+
+/** Le focus est réglé, pas expiré, et son compte est prêt (que sa semaine soit pleine ou non). */
+function focusConfigured(focus: ClaudeFocus | null | undefined, profileIds: readonly string[], now: number): focus is ClaudeFocus {
+  return Boolean(focus && profileIds.includes(focus.profileId) && (focus.until === null || now < focus.until));
+}
+
+/**
+ * Focus actif : compte prêt, pas expiré, et sa semaine n'est pas pleine. Sinon null : tout se comporte comme sans focus
+ * (un compte dont la semaine est pleine ne compte plus comme focus, même si la base n'a pas pu être remise à zéro).
+ */
+export function activeClaudeFocus(
+  focus: ClaudeFocus | null | undefined,
+  readings: QuotaReading[] | null | undefined,
+  profileIds: readonly string[],
+  now: number = Date.now(),
+): ClaudeFocus | null {
+  if (!focusConfigured(focus, profileIds, now)) return null;
+  return weekFull(readings ?? [], focus.profileId, now) ? null : focus;
+}
+
+/** Le focus était réglé mais vient de se terminer parce que la semaine du compte est pleine. */
+export function claudeFocusEnded(
+  focus: ClaudeFocus | null | undefined,
+  readings: QuotaReading[] | null | undefined,
+  profileIds: readonly string[],
+  now: number = Date.now(),
+): boolean {
+  return focusConfigured(focus, profileIds, now) && weekFull(readings ?? [], focus.profileId, now);
+}
+
+/** Ligne de la table ai_choices, pour les colonnes du focus. */
+export type FocusChoice = { focus_profile_id?: string | null; focus_until?: string | null } | null | undefined;
+
+/** Les colonnes de ai_choices en focus (null : pas de focus, ou date de fin illisible traitée comme « sans fin »). */
+export function focusFromChoice(choice: FocusChoice): ClaudeFocus | null {
+  if (!choice?.focus_profile_id) return null;
+  const until = choice.focus_until ? Date.parse(choice.focus_until) : NaN;
+  return { profileId: choice.focus_profile_id, until: Number.isFinite(until) ? until : null };
+}
+
+/** Faut-il utiliser le mode focus maintenant ? (compte Claude prêt, pas expiré, semaine pas pleine). */
+export function isFocusActive(
+  choice: FocusChoice,
+  readings: QuotaReading[] | null | undefined,
+  profiles: readonly { id: string; tool: string; ready: boolean }[],
+  now: number = Date.now(),
+): boolean {
+  const ids = profiles.filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
+  return activeClaudeFocus(focusFromChoice(choice), readings, ids, now) !== null;
+}
+
+/** `focus: true` : décision prise à cause du mode focus (le message à l'écran l'explique autrement). */
 export type ClaudeDecision =
   | { action: 'continuer' }
-  | { action: 'basculer'; vers: string }
-  | { action: 'programmer'; compte: string; a: Date };
+  | { action: 'basculer'; vers: string; focus?: true }
+  | { action: 'programmer'; compte: string; a: Date; focus?: true };
 
 type AccountState = {
   /** Le compte n'a aucune mesure Claude valable. */
@@ -197,6 +259,9 @@ function accountState(readings: QuotaReading[], id: string, now: number, setting
  *    Un autre compte SANS mesure (jeton illisible) compte comme libre : mieux vaut le tenter que programmer une attente ;
  *  - sinon (tous les comptes sont bloqués) on programme la reprise sur le compte qui se remet à zéro le premier.
  * `profileIds` = comptes Claude prêts. `now` en millisecondes.
+ * Mode focus actif sur F (`focus`) : tout part sur F ; la semaine ne la fait quitter qu'à 100 % ou sur refus (le focus
+ * est alors terminé et le comportement ci-dessus reprend) ; une fenêtre de 5 h pleine programme la reprise sur F à sa
+ * remise à zéro, sans jamais basculer sur l'autre compte.
  */
 export function decideClaudeAccount(
   readings: QuotaReading[],
@@ -204,7 +269,16 @@ export function decideClaudeAccount(
   currentId: string,
   now: number = Date.now(),
   settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+  focus?: ClaudeFocus | null,
 ): ClaudeDecision {
+  const on = activeClaudeFocus(focus, readings, profileIds, now);
+  if (on) {
+    if (currentId !== on.profileId) return { action: 'basculer', vers: on.profileId, focus: true };
+    // Semaine à 100 % au lieu de 95 % / 99 % : seules les autres limites (5 h, refus) bloquent F.
+    const state = accountState(readings, on.profileId, now, { ...settings, weekSwitchAtUsedPct: 100, weekEndSwitchAtUsedPct: 100 });
+    if (!state.blocked || state.freeInMs === null) return { action: 'continuer' };
+    return { action: 'programmer', compte: on.profileId, a: new Date(now + state.freeInMs + settings.resumeMarginMinutes * 60_000), focus: true };
+  }
   const current = accountState(readings, currentId, now, settings);
   if (!current.blocked) return { action: 'continuer' };
   const marginMs = settings.resumeMarginMinutes * 60_000;
@@ -327,8 +401,15 @@ export function adviseClaudeAccount(
   label: (id: string) => string,
   now: number = Date.now(),
   settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+  focus?: ClaudeFocus | null,
 ): ClaudeAccountAdvice | null {
   if (profileIds.length === 0) return null;
+  const on = activeClaudeFocus(focus, readings, profileIds, now);
+  if (on) {
+    if (!chosen || chosen === on.profileId) return { best: on.profileId, reason: null, explain: null };
+    const reason = `Mode focus : tout le travail Claude passe sur ${label(on.profileId)} jusqu'à 100 % de sa semaine.`;
+    return { best: on.profileId, reason, explain: reason };
+  }
   const measured = profileIds.some((id) => readings.some((r) => r.profile_id === id && r.tool === 'claude'));
   if (!measured) return chosen ? { best: chosen, reason: null, explain: null } : null;
   const ranks = profileIds.map((id) => rankAccount(readings, id, now, settings));
@@ -385,9 +466,14 @@ export function steerClaudeAccount<P extends { id: string; tool: string; ready: 
   readings: QuotaReading[] | null | undefined,
   now: number = Date.now(),
   settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+  focus?: ClaudeFocus | null,
 ): P | null {
-  if (!picked || picked.tool !== 'claude' || !readings || readings.length === 0) return picked;
+  if (!picked || picked.tool !== 'claude') return picked;
   const ids = profiles.filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
+  // Mode focus : le compte du focus, même sans aucune mesure et même si un autre serait conseillé.
+  const on = activeClaudeFocus(focus, readings, ids, now);
+  if (on) return profiles.find((p) => p.id === on.profileId) ?? picked;
+  if (!readings || readings.length === 0) return picked;
   const d = decideClaudeAccount(readings, ids, picked.id, now, settings);
   if (d.action === 'basculer') return profiles.find((p) => p.id === d.vers) ?? picked;
   if (d.action === 'programmer') return picked;
@@ -414,13 +500,31 @@ export function resumeNotice(account: string, at: Date): string {
   return `Reprise programmée à ${formatParisClock(at)} sur ${account}`;
 }
 
+/** « Mode focus : Claude 1 a rempli sa fenêtre de 5 h, reprise programmée à 14 h 32 sur Claude 1 ». */
+export function focusResumeNotice(account: string, at: Date): string {
+  return `Mode focus : ${account} a rempli sa fenêtre de 5 h, reprise programmée à ${formatParisClock(at)} sur ${account}`;
+}
+
+/** « Mode focus : je continue sur Claude 1 » (le travail revient sur le compte du focus). */
+export function focusSwitchNotice(to: string): string {
+  return `Mode focus : je continue sur ${to}`;
+}
+
+/** « Mode focus terminé : Claude 1 a utilisé 100 % de sa semaine, je continue sur Claude 2 ». */
+export function focusEndNotice(from: string, to: string): string {
+  return `Mode focus terminé : ${from} a utilisé 100 % de sa semaine, je continue sur ${to}`;
+}
+
 const RANK: Record<QuotaState, number> = { reset: 0, ok: 1, unknown: 2, warning: 3, full: 4 };
 
 /**
  * Compte Claude à utiliser maintenant : aucun bloqué, puis le moins chargé (jauge la plus remplie, 5 h ou semaine).
  * Seuls les comptes Claude sont proposés (Gemini reste un secours manuel). Null sans mesure.
  */
-export function bestClaudeAccount(readings: QuotaReading[], profileIds: string[], now = Date.now()): string | null {
+export function bestClaudeAccount(readings: QuotaReading[], profileIds: string[], now = Date.now(), focus?: ClaudeFocus | null): string | null {
+  // Mode focus : le compte du focus, même sans mesure.
+  const on = activeClaudeFocus(focus, readings, profileIds, now);
+  if (on) return on.profileId;
   const scored = profileIds.map((id) => {
     const own = readings.filter((r) => r.profile_id === id && r.tool === 'claude');
     const views = own.map((r) => ({ r, v: viewQuota(r, now) }));

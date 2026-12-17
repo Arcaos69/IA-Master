@@ -21,6 +21,7 @@ import {
   savedChoice,
   splitByDependency,
   steerClaudeAccount,
+  type ClaudeFocus,
   type ClaudeSwitchSettings,
   type Task,
 } from '@ia-master/core';
@@ -85,10 +86,11 @@ export function pickMasterProfile(
   readings?: QuotaReading[] | null,
   now: number = Date.now(),
   settings?: ClaudeSwitchSettings,
+  focus?: ClaudeFocus | null,
 ): EngineProfile | null {
   const ready = profiles.filter((p) => p.tool === 'claude' && p.ready);
   const picked = ready.find((p) => p.id === preferred) ?? ready[0] ?? null;
-  return steerClaudeAccount(ready, picked, readings, now, settings);
+  return steerClaudeAccount(ready, picked, readings, now, settings, focus);
 }
 
 const RETRY_MS = 60_000;
@@ -180,7 +182,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     // Claude : on garde la bascule entre comptes (compte habituel, sinon un autre prêt, sinon celui qui a le plus de marge).
     const profile =
       chosen.profile.tool === 'claude'
-        ? (pickMasterProfile(profiles, saved?.tool === 'claude' ? (saved.profileId ?? master.profile_id) : master.profile_id, readings, Date.now(), deps.switchSettings?.()) ?? chosen.profile)
+        ? (pickMasterProfile(profiles, saved?.tool === 'claude' ? (saved.profileId ?? master.profile_id) : master.profile_id, readings, Date.now(), deps.switchSettings?.(), (await deps.focus?.()) ?? null) ?? chosen.profile)
         : chosen.profile;
     // Réaction sans message d'Antoine : Sonnet si le choix est Claude Opus (économie de crédits), sinon la même IA.
     const replyId = await store.requestMasterReply(master.id, deps.engineId, profile.id, masterAutoModelFor(profile.tool, chosen.model));

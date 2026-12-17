@@ -1,4 +1,4 @@
-import { ideaProposalMessage, masterInitialChoice, noteText, savedChoice, type Note } from '@ia-master/core';
+import { focusFromChoice, ideaProposalMessage, masterInitialChoice, noteText, savedChoice, type Note } from '@ia-master/core';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
@@ -58,7 +58,7 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
     await run(async () => {
       if (enginesLoading || aiChoice.loading) throw new Error('Les IA se chargent, réessaie dans un instant.');
       const chat = await getOrCreateMasterChat(projectId);
-      const picked = masterInitialChoice(targets, chat, savedChoice(aiChoice.data, 'master'), readings, now);
+      const picked = masterInitialChoice(targets, chat, savedChoice(aiChoice.data, 'master'), readings, now, focusFromChoice(aiChoice.data));
       if (!picked) throw new Error('Aucune IA prête : le Master ne peut pas recevoir l’idée pour l’instant.');
       await sendMessage({
         chat,

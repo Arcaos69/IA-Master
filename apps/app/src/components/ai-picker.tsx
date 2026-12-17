@@ -3,6 +3,7 @@ import {
   claudeAccountNote,
   claudeFullestWindow,
   claudeUsageLine,
+  focusFromChoice,
   profileDetail,
   shortModelLabel,
   shortProfileLabel,
@@ -20,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useQuotas } from '@/hooks/use-quotas';
+import { useAiChoice } from '@/lib/ai-choices';
 import { useTheme } from '@/hooks/use-theme';
 
 export const targetKey = (t: ChatTarget) => `${t.engineId}/${t.profile.id}`;
@@ -54,6 +56,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
     : 'Choisir une IA';
 
   const { readings, now } = useQuotas();
+  const focus = focusFromChoice(useAiChoice().data);
   // Une phrase quand le compte Claude affiché est gardé alors qu'il est très rempli, ou parce qu'un autre est presque au bout.
   const accountNote =
     current?.profile.tool === 'claude'
@@ -73,7 +76,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
       const claude = targets.filter((x) => x.profile.tool === 'claude' && x.online);
       const ids = [...new Set(claude.map((x) => x.profile.id))];
       const label = (id: string) => shortProfileLabel(claude.find((x) => x.profile.id === id)?.profile.label ?? id);
-      const advice = adviseClaudeAccount(readings, ids, t.profile.id, label, now);
+      const advice = adviseClaudeAccount(readings, ids, t.profile.id, label, now, undefined, focus);
       // Tout choix autre que le compte conseillé est expliqué (Antoine peut quand même le garder).
       const best = advice?.explain
         ? (claude.find((x) => x.profile.id === advice.best && x.engineId === t.engineId) ?? claude.find((x) => x.profile.id === advice.best))

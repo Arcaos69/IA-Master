@@ -3,16 +3,24 @@ import { test } from 'node:test';
 
 import type { QuotaReading } from './database.ts';
 import {
+  activeClaudeFocus,
   adviseClaudeAccount,
   bestClaudeAccount,
   CLAUDE_SWITCH_SETTINGS,
   claudeFiveHourPct,
+  type ClaudeFocus,
+  claudeFocusEnded,
   claudeFullestWindow,
   createWeekPace,
   claudeUsageLine,
   decideClaudeAccount,
+  focusEndNotice,
+  focusFromChoice,
+  focusResumeNotice,
+  focusSwitchNotice,
   formatDuration,
   formatParisClock,
+  isFocusActive,
   resumeNotice,
   steerClaudeAccount,
   summarizeUsage,
@@ -317,4 +325,105 @@ test('claudeUsageLine : les % valables d’un compte Claude, rien d’inventé',
   assert.equal(claudeUsageLine([], 'claude-1', now), null);
   // Bornées entre 0 et 100.
   assert.equal(claudeUsageLine([reading({ used_pct: 130 }), week({ used_pct: -5 })], 'claude-1', now), '5 h : 100 % · 7 j : 0 %');
+});
+
+// --- Mode focus ---------------------------------------------------------------------------------------------------
+
+const FIDS = ['claude-1', 'claude-2'];
+const focus1: ClaudeFocus = { profileId: 'claude-1', until: null };
+const wk = (p: Partial<QuotaReading>) => reading({ window: 'seven_day', label: 'Semaine', resets_at: at(3 * 24 * 60), ...p });
+
+test('focus : colonnes de la base → focus, date de fin illisible = sans fin', () => {
+  assert.equal(focusFromChoice(null), null);
+  assert.equal(focusFromChoice({ focus_profile_id: null, focus_until: null }), null);
+  assert.deepEqual(focusFromChoice({ focus_profile_id: 'claude-1', focus_until: null }), { profileId: 'claude-1', until: null });
+  assert.deepEqual(focusFromChoice({ focus_profile_id: 'claude-1', focus_until: at(60) }), { profileId: 'claude-1', until: now + 60 * 60000 });
+  assert.deepEqual(focusFromChoice({ focus_profile_id: 'claude-1', focus_until: 'n’importe quoi' }), { profileId: 'claude-1', until: null });
+});
+
+test('focus actif : compte prêt, pas expiré, semaine pas pleine', () => {
+  const profiles = [
+    { id: 'claude-1', tool: 'claude', ready: true },
+    { id: 'claude-2', tool: 'claude', ready: false },
+  ];
+  const choice = { focus_profile_id: 'claude-1', focus_until: null };
+  assert.equal(isFocusActive(choice, [], profiles, now), true);
+  assert.equal(isFocusActive({ focus_profile_id: 'claude-1', focus_until: at(-1) }, [], profiles, now), false, 'expiré');
+  assert.equal(isFocusActive({ focus_profile_id: 'claude-1', focus_until: at(5) }, [], profiles, now), true);
+  assert.equal(isFocusActive({ focus_profile_id: 'claude-2', focus_until: null }, [], profiles, now), false, 'compte pas prêt');
+  assert.equal(isFocusActive({ focus_profile_id: null, focus_until: null }, [], profiles, now), false);
+  assert.equal(isFocusActive(choice, [wk({ used_pct: 100 })], profiles, now), false, 'semaine pleine');
+});
+
+test('focus : sans focus, la décision est identique', () => {
+  const readings = [reading({ used_pct: 92 }), reading({ profile_id: 'claude-2', used_pct: 20 })];
+  assert.deepEqual(decideClaudeAccount(readings, FIDS, 'claude-1', now, undefined, null), decideClaudeAccount(readings, FIDS, 'claude-1', now));
+  assert.equal(decideClaudeAccount(readings, FIDS, 'claude-1', now).action, 'basculer');
+});
+
+test('focus : tout le travail part sur le compte du focus, même sans mesure', () => {
+  assert.deepEqual(decideClaudeAccount([], FIDS, 'claude-2', now, undefined, focus1), { action: 'basculer', vers: 'claude-1', focus: true });
+  assert.deepEqual(decideClaudeAccount([], FIDS, 'claude-1', now, undefined, focus1), { action: 'continuer' });
+});
+
+test('focus : la semaine ne fait quitter le compte qu’à 100 %', () => {
+  const readings = [wk({ used_pct: 97 }), reading({ used_pct: 30 }), reading({ profile_id: 'claude-2', used_pct: 5 })];
+  assert.deepEqual(decideClaudeAccount(readings, FIDS, 'claude-1', now, undefined, focus1), { action: 'continuer' });
+  // Sans focus, 97 % de semaine fait basculer.
+  assert.equal(decideClaudeAccount(readings, FIDS, 'claude-1', now).action, 'basculer');
+});
+
+test('focus : fenêtre de 5 h pleine → reprise programmée sur le même compte, jamais de bascule', () => {
+  const readings = [reading({ used_pct: 95, resets_at: at(20) }), reading({ profile_id: 'claude-2', used_pct: 10 })];
+  const d = decideClaudeAccount(readings, FIDS, 'claude-1', now, undefined, focus1);
+  assert.ok(d.action === 'programmer' && d.compte === 'claude-1' && d.focus === true);
+  assert.ok(d.action === 'programmer' && d.a.getTime() >= now + 20 * 60000);
+  // Un refus sur la fenêtre de 5 h donne la même chose.
+  const refused = [reading({ status: 'rejected', used_pct: null, resets_at: at(30) })];
+  const r = decideClaudeAccount(refused, FIDS, 'claude-1', now, undefined, focus1);
+  assert.ok(r.action === 'programmer' && r.compte === 'claude-1');
+});
+
+test('focus : semaine pleine ou refusée → focus terminé, le comportement normal reprend', () => {
+  for (const full of [wk({ used_pct: 100 }), wk({ status: 'rejected', used_pct: null })]) {
+    const readings = [full, reading({ used_pct: 10 }), reading({ profile_id: 'claude-2', used_pct: 20 })];
+    assert.equal(claudeFocusEnded(focus1, readings, FIDS, now), true);
+    assert.equal(activeClaudeFocus(focus1, readings, FIDS, now), null);
+    assert.deepEqual(decideClaudeAccount(readings, FIDS, 'claude-1', now, undefined, focus1), { action: 'basculer', vers: 'claude-2' });
+  }
+  assert.equal(claudeFocusEnded(focus1, [wk({ used_pct: 60 })], FIDS, now), false);
+  assert.equal(claudeFocusEnded(null, [wk({ used_pct: 100 })], FIDS, now), false);
+  // Semaine remise à zéro depuis : la vieille mesure ne compte plus.
+  assert.equal(claudeFocusEnded(focus1, [wk({ used_pct: 100, resets_at: at(-1) })], FIDS, now), false);
+});
+
+test('focus expiré ou compte inconnu : comme sans focus', () => {
+  const readings = [reading({ used_pct: 92 }), reading({ profile_id: 'claude-2', used_pct: 20 })];
+  const expired: ClaudeFocus = { profileId: 'claude-2', until: now - 1 };
+  assert.deepEqual(decideClaudeAccount(readings, FIDS, 'claude-1', now, undefined, expired), decideClaudeAccount(readings, FIDS, 'claude-1', now));
+  assert.equal(activeClaudeFocus({ profileId: 'claude-9', until: null }, readings, FIDS, now), null);
+});
+
+test('focus : conseil, compte conseillé et orientation suivent le compte du focus', () => {
+  const readings = [reading({ used_pct: 80 }), reading({ profile_id: 'claude-2', used_pct: 5 })];
+  assert.equal(bestClaudeAccount(readings, FIDS, now), 'claude-2');
+  assert.equal(bestClaudeAccount(readings, FIDS, now, focus1), 'claude-1');
+  assert.equal(bestClaudeAccount([], FIDS, now, focus1), 'claude-1');
+  const advice = adviseClaudeAccount(readings, FIDS, 'claude-2', (id) => id, now, undefined, focus1);
+  assert.equal(advice?.best, 'claude-1');
+  assert.ok(advice?.reason?.startsWith('Mode focus'));
+  assert.equal(adviseClaudeAccount(readings, FIDS, 'claude-1', (id) => id, now, undefined, focus1)?.reason, null);
+  const profiles = FIDS.map((id) => ({ id, tool: 'claude', ready: true }));
+  assert.equal(steerClaudeAccount(profiles, profiles[1], readings, now, undefined, focus1)?.id, 'claude-1');
+  assert.equal(steerClaudeAccount(profiles, profiles[1], [], now, undefined, focus1)?.id, 'claude-1');
+});
+
+test('focus : les avis', () => {
+  assert.equal(focusSwitchNotice('Claude 1'), 'Mode focus : je continue sur Claude 1');
+  // 14:32 UTC = 15 h 32 à Paris (hiver).
+  assert.equal(
+    focusResumeNotice('Claude 1', new Date(now + 4 * 3600000 + 32 * 60000)),
+    'Mode focus : Claude 1 a rempli sa fenêtre de 5 h, reprise programmée à 15 h 32 sur Claude 1',
+  );
+  assert.equal(focusEndNotice('Claude 1', 'Claude 2'), 'Mode focus terminé : Claude 1 a utilisé 100 % de sa semaine, je continue sur Claude 2');
 });

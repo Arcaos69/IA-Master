@@ -73,6 +73,9 @@ export type WorkerDeps = {
   refreshQuotas?: JobDeps['refreshQuotas'];
   switchSettings?: JobDeps['switchSettings'];
   scheduleResume?: JobDeps['scheduleResume'];
+  /** Mode focus : lecture et fin (voir focus.ts). */
+  focus?: JobDeps['focus'];
+  endFocus?: JobDeps['endFocus'];
 };
 
 export type WorkerOutcome =
@@ -292,7 +295,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
     // Le compte choisi est presque au bout (5 h ou semaine) et un autre est libre : on prend l'autre dès le départ.
     try {
       await deps.refreshQuotas?.(profile.id);
-      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), Date.now(), deps.switchSettings?.()) ?? profile;
+      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), Date.now(), deps.switchSettings?.(), (await deps.focus?.()) ?? null) ?? profile;
     } catch {
       // Sans mesure lisible, le compte choisi par la charge reste le bon.
     }
@@ -331,6 +334,8 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       refreshQuotas: deps.refreshQuotas,
       switchSettings: deps.switchSettings,
       scheduleResume: deps.scheduleResume,
+      focus: deps.focus,
+      endFocus: deps.endFocus,
     },
     signal,
   );

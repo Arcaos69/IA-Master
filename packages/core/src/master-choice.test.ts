@@ -67,6 +67,15 @@ test('Master : sans mesure → compte enregistré ; un seul compte en ligne → 
   assert.equal(masterInitialChoice(one, {}, savedC1, r, T0)?.target.profile.id, 'claude-1');
 });
 
+test('Master : mode focus sur Claude 2 → Claude 2, même sans mesure ; Groq n’est pas touché', () => {
+  const focus2 = { profileId: 'claude-2', until: null };
+  assert.equal(masterInitialChoice(both, onC1, savedC1, [], T0, focus2)?.target.profile.id, 'claude-2');
+  const r = [q('claude-1', 'seven_day', 10, 100), q('claude-2', 'seven_day', 60, 100)];
+  assert.equal(masterInitialChoice(both, onC1, savedC1, r, T0, focus2)?.target.profile.id, 'claude-2');
+  const saved = { tool: 'groq' as const, profileId: 'groq', model: 'gpt-oss' };
+  assert.deepEqual(pick(masterInitialChoice(both, onC1, saved, r, T0, focus2)), ['groq', 'gpt-oss']);
+});
+
 test('Master : choix enregistré Groq → Groq, sans changement de compte', () => {
   const r = [q('claude-1', 'seven_day', 99, 72), q('claude-2', 'seven_day', 17, 100)];
   const saved = { tool: 'groq' as const, profileId: 'groq', model: 'gpt-oss' };
