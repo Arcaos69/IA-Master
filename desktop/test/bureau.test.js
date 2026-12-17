@@ -59,6 +59,8 @@ test('impossible de sortir du dossier de l’export', () => {
 test('une règle de vercel.json inconnue arrête le build', () => {
   assert.throws(() => routingConfig({ rewrites: [{ source: '/(.*)', destination: '/index' }] }));
   assert.throws(() => routingConfig({ redirects: [{ source: '/a/:b*', destination: '/c' }] }));
+  assert.throws(() => routingConfig({ rewrites: [{ source: '/a/:b', destination: 'https://ailleurs.example/:b' }] }));
+  assert.deepEqual(config.rewrites.filter((r) => r.source.startsWith('/supabase/')), []);
 });
 
 test('types MIME', () => {

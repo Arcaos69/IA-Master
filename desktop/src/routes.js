@@ -33,7 +33,9 @@ function routingConfig(vercel) {
   const config = {
     cleanUrls: vercel.cleanUrls === true,
     redirects: vercel.redirects ?? [],
-    rewrites: vercel.rewrites ?? [],
+    // Le relais /supabase/* vers le serveur (réseaux qui bloquent son adresse) ne sert qu'au site sur vercel.app :
+    // l'application PC appelle le serveur directement.
+    rewrites: (vercel.rewrites ?? []).filter((rule) => !rule.source.startsWith('/supabase/')),
   };
   for (const rule of [...config.redirects, ...config.rewrites]) {
     // Seuls les segments entiers « :nom » sont gérés.
