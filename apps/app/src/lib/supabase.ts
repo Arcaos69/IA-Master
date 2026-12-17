@@ -5,6 +5,8 @@ import type { Database } from '@ia-master/core';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { AppState, Platform } from 'react-native';
 
+import { fetchAvecRelais } from './relais-web';
+
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
@@ -22,6 +24,7 @@ export const supabase: SupabaseClient<Database> | null = isSupabaseConfigured
         persistSession: canPersist,
         detectSessionInUrl: false,
       },
+      global: Platform.OS === 'web' ? { fetch: fetchAvecRelais(url!) } : undefined,
     })
   : null;
 

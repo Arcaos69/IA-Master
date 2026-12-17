@@ -7,6 +7,10 @@
   "cleanUrls": true,
   "rewrites": [
     {
+      "source": "/supabase/:path*",
+      "destination": "https://141-145-205-47.sslip.io/:path*"
+    },
+    {
       "source": "/atelier/discussions/:id",
       "destination": "/atelier/discussions/[id]"
     },
