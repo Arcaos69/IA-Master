@@ -28,6 +28,13 @@ export async function saveAiChoice(role: AiRole, choice: SavedAi | null): Promis
   if (error) throw error;
 }
 
+/** Règle (ou arrête, avec `null`) le mode focus. N'écrit que les deux colonnes du focus : le reste de la ligne n'est pas touché. */
+export async function saveFocus(profileId: string | null, until: Date | null): Promise<void> {
+  const columns = { focus_profile_id: profileId, focus_until: profileId && until ? until.toISOString() : null };
+  const { error } = await client().from('ai_choices').upsert(columns, { onConflict: 'owner_id' });
+  if (error) throw error;
+}
+
 /** Mon choix d'IA, relu à la demande. `enabled` faux : rien n'est chargé (écrans qui n'en ont pas besoin). */
 export function useAiChoice(enabled = true) {
   const load = useCallback(() => (enabled ? getAiChoice() : Promise.resolve(null)), [enabled]);

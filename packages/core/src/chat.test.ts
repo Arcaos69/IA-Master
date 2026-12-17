@@ -143,6 +143,20 @@ test('compte Claude conseillé : neuve → le meilleur ; existante → gardée s
   assert.equal(steerClaudeChoice(targets, g, r, true, now).target.profile.id, 'antigravity');
 });
 
+test('mode focus : discussion neuve ou existante, le compte du focus l’emporte (même sans mesure)', () => {
+  const targets = listTargets([engine('pc', 10, [claude('claude-1'), claude('claude-2'), gemini])], now);
+  const c1 = defaultChoice(targets, undefined)!;
+  const focus2 = { profileId: 'claude-2', until: null };
+  assert.equal(steerClaudeChoice(targets, c1, [], true, now, focus2).target.profile.id, 'claude-2');
+  assert.equal(steerClaudeChoice(targets, c1, [], false, now, focus2).target.profile.id, 'claude-2');
+  // Sans focus ou focus expiré : rien ne change.
+  assert.equal(steerClaudeChoice(targets, c1, [], true, now, null).target.profile.id, 'claude-1');
+  assert.equal(steerClaudeChoice(targets, c1, [], true, now, { profileId: 'claude-2', until: now - 1 }).target.profile.id, 'claude-1');
+  // Un choix Gemini n'est pas touché.
+  const g = { target: targets.find((t) => t.profile.id === 'antigravity')!, model: '' };
+  assert.equal(steerClaudeChoice(targets, g, [], true, now, focus2).target.profile.id, 'antigravity');
+});
+
 test('titre tiré du premier message', () => {
   assert.equal(chatTitleFrom('  Salut   toi \n ça va ? '), 'Salut toi ça va ?');
   assert.equal(chatTitleFrom(''), 'Nouvelle discussion');

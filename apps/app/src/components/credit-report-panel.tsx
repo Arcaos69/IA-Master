@@ -9,6 +9,7 @@ import {
   masterMessage,
   MASTER_SUMMARY_MAX_CHARS,
   masterInitialChoice,
+  focusFromChoice,
   REASON_LABELS,
   savedChoice,
   snapshotOf,
@@ -431,7 +432,7 @@ function AskMasterForm({
       const report = buildCreditReport(input);
       const text = masterMessage(report, since ?? weeks, project.name);
       const chat = await getOrCreateMasterChat(project.id);
-      const choice = masterInitialChoice(engines.targets, chat, savedChoice(ai.data, 'master'), quotas.readings, quotas.now);
+      const choice = masterInitialChoice(engines.targets, chat, savedChoice(ai.data, 'master'), quotas.readings, quotas.now, focusFromChoice(ai.data));
       if (!choice) throw new Error('Aucune IA du Master n’est prête (moteur hors ligne ?).');
       await sendMessage({
         chat,

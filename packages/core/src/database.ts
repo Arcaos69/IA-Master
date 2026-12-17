@@ -440,6 +440,10 @@ export type AiChoice = {
   worker_tool: EngineTool | null;
   worker_profile_id: string | null;
   worker_model: string | null;
+  /** Mode focus (migration 20261217100000_mode_focus.sql) : compte Claude à finir avant l'autre ; null = pas de focus. */
+  focus_profile_id: string | null;
+  /** Fin du focus (en général la remise à zéro de la semaine du compte) ; null = sans date de fin. */
+  focus_until: string | null;
   updated_at: string;
 };
 

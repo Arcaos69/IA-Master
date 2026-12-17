@@ -5,10 +5,15 @@ import {
   CLAUDE_SWITCH_SETTINGS,
   type ClaudeSwitchSettings,
   type ChatMessage,
+  activeClaudeFocus,
   type ClaudeDecision,
+  claudeFocusEnded,
   claudeFullestWindow,
   decideClaudeAccount,
   type EngineProfile,
+  focusEndNotice,
+  focusResumeNotice,
+  focusSwitchNotice,
   isApiTool,
   MASTER_CACHE_WARM_MS,
   MASTER_COLD_CONTEXT_MAX_TOKENS,
@@ -28,6 +33,7 @@ import {
 } from '@ia-master/core';
 
 import type { ToolEvent, Usage } from './events.ts';
+import type { FocusSource } from './focus.ts';
 import { convertOffice, isOfficeFile } from './office.ts';
 import { createQuotaSpan, type QuotaWrite, quotaFromLimit } from './quotas.ts';
 import { isClaudeLimitError } from './tools/claude.ts';
@@ -124,6 +130,9 @@ export type JobDeps = {
   quotas?: () => Promise<QuotaReading[]>;
   /** Seuils de bascule (fin de semaine mesurée par le moteur). Absent = réglages par défaut. */
   switchSettings?: () => ClaudeSwitchSettings;
+  /** Mode focus (un seul compte Claude jusqu'à 100 % de sa semaine) et sa fin ; absent = pas de focus. Voir focus.ts. */
+  focus?: FocusSource['get'];
+  endFocus?: FocusSource['end'];
   /** Relève le pourcentage d'un compte Claude juste avant un lancement (cache de 60 s côté moteur). Ne lève pas d'erreur. */
   refreshQuotas?: (profileId: string) => Promise<void>;
   /** Programme une reprise ; renvoie false si elle n'a pas pu l'être (alors on continue comme avant, sans attendre). */
@@ -447,7 +456,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     who: EngineProfile,
     live: QuotaWrite | null,
     refresh: boolean,
-  ): Promise<{ decision: ClaudeDecision; usedPct: number | null; window: string | null } | null> => {
+  ): Promise<{ decision: ClaudeDecision; usedPct: number | null; window: string | null; focusEnded: boolean } | null> => {
     if (!deps.quotas || who.tool !== 'claude') return null;
     try {
       if (refresh) await deps.refreshQuotas?.(who.id);
@@ -459,14 +468,28 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       }
       const ids = deps.profiles().filter((p) => p.tool === 'claude' && p.ready).map((p) => p.id);
       const fullest = claudeFullestWindow(readings, who.id, now(), settingsNow());
+      const focus = (await deps.focus?.()) ?? null;
+      // La semaine du compte du focus est pleine : le focus est terminé, la bascule normale reprend (et la base est remise à zéro).
+      const focusEnded = claudeFocusEnded(focus, readings, ids, now());
+      if (focusEnded) void deps.endFocus?.();
       return {
-        decision: decideClaudeAccount(readings, ids, who.id, now(), settingsNow()),
+        decision: decideClaudeAccount(readings, ids, who.id, now(), settingsNow(), focus),
         usedPct: fullest?.usedPct ?? null,
         window: fullest?.name ?? null,
+        focusEnded,
       };
     } catch {
       return null;
     }
+  };
+
+  type Decided = NonNullable<Awaited<ReturnType<typeof decideFor>>>;
+
+  /** Avis d'un changement de compte : celui du focus (retour sur son compte, ou fin) ou la bascule habituelle. */
+  const switchText = (from: EngineProfile, to: EngineProfile, decided: Decided): string => {
+    if (decided.decision.action === 'basculer' && decided.decision.focus) return focusSwitchNotice(shortProfileLabel(to.label));
+    if (decided.focusEnded) return focusEndNotice(shortProfileLabel(from.label), shortProfileLabel(to.label));
+    return switchNotice(shortProfileLabel(from.label), shortProfileLabel(to.label), decided.usedPct, decided.window);
   };
 
   const readyProfile = (id: string) => deps.profiles().find((p) => p.id === id && p.tool === 'claude' && p.ready) ?? null;
@@ -482,7 +505,9 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         task_id: chat.task_id ?? null,
         profile_id: target.id,
         prevue_a: d.a.toISOString(),
-        raison: `${shortProfileLabel(from.label)} presque au bout${pct} : reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`,
+        raison: d.focus
+          ? `Mode focus : ${shortProfileLabel(from.label)} a rempli sa fenêtre de 5 h, reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`
+          : `${shortProfileLabel(from.label)} presque au bout${pct} : reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`,
       });
     } catch {
       return false;
@@ -490,9 +515,9 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   };
 
   /** Termine la demande sans réponse : la reprise est programmée, le message le dit. */
-  const finishScheduled = async (target: EngineProfile, at: Date): Promise<JobOutcome> => {
+  const finishScheduled = async (target: EngineProfile, at: Date, focus = false): Promise<JobOutcome> => {
     await flushing;
-    const text = resumeNotice(shortProfileLabel(target.label), at);
+    const text = focus ? focusResumeNotice(shortProfileLabel(target.label), at) : resumeNotice(shortProfileLabel(target.label), at);
     await store.updateMessage(job.id, {
       status: 'done',
       content: content ? `${content}\n\n${text}` : text,
@@ -529,7 +554,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     if (decided && first?.action === 'basculer') {
       const other = readyProfile(first.vers);
       if (other) {
-        const notice = switchNotice(shortProfileLabel(profile.label), shortProfileLabel(other.label), decided.usedPct, decided.window);
+        const notice = switchText(profile, other, decided);
         try {
           await store.updateMessage(job.id, { profile_id: other.id, notice });
           current = other;
@@ -541,7 +566,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       }
     } else if (decided && first?.action === 'programmer') {
       const target = readyProfile(first.compte);
-      if (target && (await scheduleFor(profile, first, decided.usedPct))) return await finishScheduled(target, first.a);
+      if (target && (await scheduleFor(profile, first, decided.usedPct))) return await finishScheduled(target, first.a, first.focus === true);
     }
   }
 
@@ -549,7 +574,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
    * Décisions prises PENDANT la réponse (une mesure arrive) : la session du compte actuel est alors arrêtée proprement.
    * Un objet (et non des variables) : elles sont écrites depuis des fonctions appelées plus tard.
    */
-  const mid: { to: EngineProfile | null; notice: string; scheduled: { target: EngineProfile; at: Date } | null; once: boolean } = {
+  const mid: { to: EngineProfile | null; notice: string; scheduled: { target: EngineProfile; at: Date; focus: boolean } | null; once: boolean } = {
     to: null,
     notice: '',
     scheduled: null,
@@ -600,11 +625,11 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             const to = readyProfile(d.vers);
             if (!to) return;
             mid.to = to;
-            mid.notice = switchNotice(shortProfileLabel(who.label), shortProfileLabel(to.label), decided.usedPct, decided.window);
+            mid.notice = switchText(who, to, decided);
           } else if (d.action === 'programmer') {
             const target = readyProfile(d.compte);
             if (!target || !(await scheduleFor(who, d, decided.usedPct)) || !running) return;
-            mid.scheduled = { target, at: d.a };
+            mid.scheduled = { target, at: d.a, focus: d.focus === true };
           } else {
             return;
           }
@@ -738,7 +763,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     await attempt(current, resumeId, { watch: true });
     if (mid.scheduled && !signal.aborted) {
       // Le compte était presque au bout et sa limite revient bientôt : la session est arrêtée, la reprise est programmée.
-      return await finishScheduled(mid.scheduled.target, mid.scheduled.at);
+      return await finishScheduled(mid.scheduled.target, mid.scheduled.at, mid.scheduled.focus);
     }
     if (mid.to && !signal.aborted) {
       // Une mesure est arrivée pendant la réponse : on continue sur l'autre compte, avec l'historique et une consigne.
@@ -756,6 +781,15 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     }
     if (finalError && !signal.aborted && (limitRejected || isClaudeLimitError(finalError))) {
       const rejected = lastRejected;
+      // Mode focus : une fenêtre de 5 h pleine ne fait pas changer de compte, la reprise est programmée sur le même.
+      if (deps.focus) {
+        const fd = await decideFor(current, rejected, false);
+        const dd = fd?.decision;
+        const ft = dd?.action === 'programmer' && dd.focus ? readyProfile(dd.compte) : null;
+        if (dd?.action === 'programmer' && ft && (await scheduleFor(current, dd, fd?.usedPct ?? null))) {
+          return await finishScheduled(ft, dd.a, true);
+        }
+      }
       const switched = await failover();
       if (switched) {
         answeredBy = switched;

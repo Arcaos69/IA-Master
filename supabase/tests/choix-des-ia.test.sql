@@ -47,6 +47,29 @@ begin
   exception when check_violation then null;
   end;
 
+  -- Mode focus : pas de focus par défaut, écriture d'un compte et d'une date de fin sans toucher aux autres colonnes.
+  assert v_row.focus_profile_id is null and v_row.focus_until is null, 'pas de focus par défaut';
+  update public.ai_choices set focus_profile_id = 'claude-1', focus_until = '2026-12-20 08:00:00+00';
+  select * into v_row from public.ai_choices;
+  assert v_row.focus_profile_id = 'claude-1', 'focus enregistré';
+  assert v_row.focus_until = '2026-12-20 08:00:00+00'::timestamptz, 'fin du focus enregistrée';
+  assert v_row.master_tool = 'openrouter' and v_row.worker_tool = 'groq', 'le focus ne touche pas les autres choix';
+  -- Un focus sans date de fin est permis ; un compte vide est refusé.
+  update public.ai_choices set focus_until = null;
+  assert (select focus_until from public.ai_choices) is null, 'focus sans date de fin';
+  begin
+    update public.ai_choices set focus_profile_id = '';
+    raise exception 'un compte de focus vide aurait dû être refusé';
+  exception when check_violation then null;
+  end;
+  -- Arrêter le focus : les deux colonnes reviennent à null.
+  update public.ai_choices set focus_profile_id = 'claude-1', focus_until = now() + interval '1 day';
+  update public.ai_choices set focus_profile_id = null, focus_until = null;
+  select * into v_row from public.ai_choices;
+  assert v_row.focus_profile_id is null and v_row.focus_until is null, 'focus arrêté';
+  assert v_row.master_tool = 'openrouter', 'arrêter le focus garde les autres choix';
+  update public.ai_choices set focus_profile_id = 'claude-2';
+
   -- L'API ne supprime jamais la ligne.
   begin
     delete from public.ai_choices;
@@ -72,6 +95,7 @@ begin
   insert into public.ai_choices (master_tool) values ('antigravity');
   select count(*) into v_n from public.ai_choices; assert v_n = 1, 'B voit seulement sa ligne';
   assert (select owner_id from public.ai_choices) = '00000000-0000-0000-0000-0000000000e2', 'ligne de B à B';
+  assert (select focus_profile_id from public.ai_choices) is null, 'le focus de A est invisible pour B';
 end;
 $$;
 
@@ -81,6 +105,7 @@ do $$
 begin
   assert (select count(*) from public.ai_choices) = 1, 'A ne voit que sa ligne';
   assert (select master_tool from public.ai_choices) = 'openrouter', 'ligne de A inchangée par B';
+  assert (select focus_profile_id from public.ai_choices) = 'claude-2', 'focus de A inchangé par B';
 end;
 $$;
 
