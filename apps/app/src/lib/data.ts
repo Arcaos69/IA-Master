@@ -1,6 +1,7 @@
 import {
   TASK_STATUSES,
   sortChantiers,
+  sortProjectsByLastChat,
   type AiProvider,
   type Note,
   type NoteKind,
@@ -29,13 +30,29 @@ export type ProjectWithCounts = Project & {
 
 export async function listProjects(): Promise<ProjectWithCounts[]> {
   const db = client();
-  const [projects, tasks] = await Promise.all([
-    db.from('projects').select('*').neq('status', 'archived').order('updated_at', { ascending: false }),
+  // Une seule requête pour les discussions : le dernier message de chacune (hors sessions internes « worker »).
+  const [projects, tasks, chats] = await Promise.all([
+    db.from('projects').select('*').neq('status', 'archived'),
     db.from('tasks').select('project_id, status'),
+    db
+      .from('chats')
+      .select('project_id, updated_at, chat_messages(created_at)')
+      .neq('kind', 'worker')
+      .not('project_id', 'is', null)
+      .order('created_at', { referencedTable: 'chat_messages', ascending: false })
+      .limit(1, { referencedTable: 'chat_messages' }),
   ]);
   if (projects.error) throw projects.error;
   if (tasks.error) throw tasks.error;
-  return projects.data.map((project) => {
+  if (chats.error) throw chats.error;
+  const lastChat = new Map<string, string>();
+  for (const chat of chats.data) {
+    if (!chat.project_id) continue;
+    const at = chat.chat_messages[0]?.created_at ?? chat.updated_at;
+    const known = lastChat.get(chat.project_id);
+    if (!known || Date.parse(at) > Date.parse(known)) lastChat.set(chat.project_id, at);
+  }
+  return sortProjectsByLastChat(projects.data, lastChat).map((project) => {
     const own = tasks.data.filter((t) => t.project_id === project.id);
     return {
       ...project,
