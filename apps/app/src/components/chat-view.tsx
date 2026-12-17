@@ -93,6 +93,7 @@ import {
 } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 import { useOpenQuestions } from '@/lib/open-questions';
+import { relaisActif } from '@/lib/relais-web';
 import { useFileDrop } from '@/lib/web-files';
 
 export type { QuickAction };
@@ -479,10 +480,12 @@ export function ChatView({
     scroll.current?.scrollToEnd({ animated });
   }
 
-  // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit.
+  // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit. Derrière le relais Vercel
+  // (réseau qui bloque le serveur), il n'y a pas de temps réel du tout : relecture chaque seconde, et toutes les 5 s
+  // hors réponse pour voir arriver les nouveaux messages.
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => readLatest().catch(() => {}), 4000);
+    if (!active && !relaisActif()) return;
+    const timer = setInterval(() => readLatest().catch(() => {}), !active ? 5000 : relaisActif() ? 1000 : 4000);
     return () => clearInterval(timer);
   }, [active, readLatest]);
 

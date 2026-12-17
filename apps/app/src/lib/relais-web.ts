@@ -16,6 +16,11 @@ try {
   // sessionStorage absent (rendu statique) : appel direct.
 }
 
+/** Vrai quand ce navigateur passe par le relais (donc sans temps réel). */
+export function relaisActif(): boolean {
+  return parRelais;
+}
+
 /** fetch qui bascule sur le relais Vercel quand l'adresse du serveur est injoignable depuis ce réseau. */
 export function fetchAvecRelais(base: string): typeof fetch {
   const racine = base.replace(/\/+$/, '');
