@@ -1,6 +1,7 @@
 import {
   TASK_STATUSES,
   sortChantiers,
+  sortProjectsByLastChat,
   type AiProvider,
   type Note,
   type NoteKind,
@@ -29,13 +30,23 @@ export type ProjectWithCounts = Project & {
 
 export async function listProjects(): Promise<ProjectWithCounts[]> {
   const db = client();
-  const [projects, tasks] = await Promise.all([
-    db.from('projects').select('*').neq('status', 'archived').order('updated_at', { ascending: false }),
+  // Une seule requête pour les discussions visibles (hors sessions internes « worker »).
+  // chats.updated_at est mis à jour par le trigger à chaque envoi de message (le RPC fait un update sur chats).
+  const [projects, tasks, chats] = await Promise.all([
+    db.from('projects').select('*').neq('status', 'archived'),
     db.from('tasks').select('project_id, status'),
+    db.from('chats').select('project_id, updated_at').neq('kind', 'worker').not('project_id', 'is', null),
   ]);
   if (projects.error) throw projects.error;
   if (tasks.error) throw tasks.error;
-  return projects.data.map((project) => {
+  if (chats.error) throw chats.error;
+  const lastChat = new Map<string, string>();
+  for (const chat of chats.data) {
+    if (!chat.project_id) continue;
+    const known = lastChat.get(chat.project_id);
+    if (!known || Date.parse(chat.updated_at) > Date.parse(known)) lastChat.set(chat.project_id, chat.updated_at);
+  }
+  return sortProjectsByLastChat(projects.data, lastChat).map((project) => {
     const own = tasks.data.filter((t) => t.project_id === project.id);
     return {
       ...project,
