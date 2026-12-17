@@ -5,11 +5,38 @@ import {
   DICTATION_MAX_SAMPLES,
   concatSamples,
   dictationFailureText,
+  isNoSpeechCode,
   isSilentAudio,
   micFailureKind,
   resampleTo16k,
+  speechErrorFailure,
   transcribingText,
 } from './dictation.ts';
+
+test('dictée du téléphone : chaque erreur a un texte clair en français', () => {
+  assert.match(dictationFailureText('denied-phone'), /réglages Android.*Micro/);
+  assert.match(dictationFailureText('no-service'), /application Google/);
+  assert.match(dictationFailureText('network'), /connexion/);
+});
+
+test('dictée du téléphone : classement des codes d’erreur natifs', () => {
+  assert.equal(speechErrorFailure('not-allowed'), 'denied-phone');
+  assert.equal(speechErrorFailure('service-not-allowed'), 'no-service');
+  assert.equal(speechErrorFailure('language-not-supported'), 'no-service');
+  assert.equal(speechErrorFailure('network'), 'network');
+  assert.equal(speechErrorFailure('audio-capture'), 'no-mic');
+  assert.equal(speechErrorFailure('busy'), 'transcribe');
+  assert.equal(speechErrorFailure('aborted'), null);
+  assert.equal(speechErrorFailure('no-speech'), null);
+  assert.equal(speechErrorFailure(undefined), null);
+});
+
+test('dictée du téléphone : « rien entendu »', () => {
+  assert.equal(isNoSpeechCode('no-speech'), true);
+  assert.equal(isNoSpeechCode('speech-timeout'), true);
+  assert.equal(isNoSpeechCode('network'), false);
+  assert.equal(isNoSpeechCode(undefined), false);
+});
 
 test('rééchantillonne 48 kHz vers 16 kHz : un échantillon sur trois', () => {
   const src = Float32Array.from({ length: 48 }, (_, i) => i);

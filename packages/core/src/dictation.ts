@@ -54,7 +54,16 @@ export function transcribingText(percent: number | null): string {
   return `Téléchargement du modèle de dictée (une seule fois) : ${p} %`;
 }
 
-export type DictationFailure = 'denied' | 'no-mic' | 'download' | 'transcribe' | 'silence' | 'unavailable';
+export type DictationFailure =
+  | 'denied'
+  | 'no-mic'
+  | 'download'
+  | 'transcribe'
+  | 'silence'
+  | 'unavailable'
+  | 'denied-phone'
+  | 'no-service'
+  | 'network';
 
 /** Message d'erreur clair en français. */
 export function dictationFailureText(kind: DictationFailure): string {
@@ -71,7 +80,44 @@ export function dictationFailureText(kind: DictationFailure): string {
       return "Je n'ai rien entendu.";
     case 'unavailable':
       return "La dictée n'est pas disponible sur cet ordinateur.";
+    case 'denied-phone':
+      return "Micro refusé. Ouvre les réglages Android, puis Applications, IA Master, Autorisations, Micro, et choisis « Autoriser ». Reviens ensuite et réessaie.";
+    case 'no-service':
+      return "Aucun service de reconnaissance vocale sur ce téléphone. Installe ou active l'application Google (ou Services vocaux Google) dans le Play Store, puis réessaie.";
+    case 'network':
+      return "La dictée n'a pas pu joindre le service de reconnaissance vocale. Vérifie ta connexion à Internet, puis réessaie.";
   }
+}
+
+/**
+ * Classe un code d'erreur de la reconnaissance vocale du téléphone (expo-speech-recognition, mêmes codes que le web).
+ * `null` : rien à signaler (rien entendu, arrêt volontaire). « rien entendu » est géré à part, selon qu'un texte a déjà été dicté.
+ */
+export function speechErrorFailure(code: string | undefined): DictationFailure | null {
+  switch (code) {
+    case 'not-allowed':
+      return 'denied-phone';
+    case 'service-not-allowed':
+    case 'language-not-supported':
+    case 'bad-grammar':
+      return 'no-service';
+    case 'network':
+      return 'network';
+    case 'audio-capture':
+      return 'no-mic';
+    case 'busy':
+    case 'too-many-requests':
+    case 'client':
+    case 'unknown':
+      return 'transcribe'; // « La transcription a échoué. Réessaie. »
+    default:
+      return null; // no-speech, speech-timeout, aborted, interrupted…
+  }
+}
+
+/** Vrai pour les codes « rien entendu » (silence prolongé). */
+export function isNoSpeechCode(code: string | undefined): boolean {
+  return code === 'no-speech' || code === 'speech-timeout';
 }
 
 /** Classe l'erreur d'un getUserMedia refusé ou impossible. */

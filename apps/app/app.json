@@ -32,6 +32,13 @@
       "expo-router",
       "expo-notifications",
       [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "IA Master utilise le micro pour dicter tes messages.",
+          "speechRecognitionPermission": "IA Master utilise la reconnaissance vocale pour transformer ta voix en texte."
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "backgroundColor": "#16140F",
