@@ -5,9 +5,11 @@ import type { Database } from '@ia-master/core';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { AppState, Platform } from 'react-native';
 
-import { fetchAvecRelais } from './relais-web';
+import { adresseSupabase, fetchAvecRelais } from './relais-web';
 
-const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
+const direct = process.env.EXPO_PUBLIC_SUPABASE_URL;
+// Sur un réseau qui bloque le serveur, le relais Cloudflare retenu pour ce navigateur (voir relais-web.ts).
+const url = direct && Platform.OS === 'web' ? adresseSupabase(direct) : direct;
 const publishableKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 // Pendant le rendu statique du web (Node), il n'y a ni fenêtre ni localStorage : pas de session.
@@ -20,11 +22,13 @@ export const supabase: SupabaseClient<Database> | null = isSupabaseConfigured
   ? createClient<Database>(url!, publishableKey!, {
       auth: {
         storage: canPersist ? localStorage : undefined,
+        // Même clé que l'adresse directe : passer par le relais ne déconnecte pas.
+        storageKey: `sb-${new URL(direct!).hostname.split('.')[0]}-auth-token`,
         autoRefreshToken: canPersist,
         persistSession: canPersist,
         detectSessionInUrl: false,
       },
-      global: Platform.OS === 'web' ? { fetch: fetchAvecRelais(url!) } : undefined,
+      global: Platform.OS === 'web' ? { fetch: fetchAvecRelais(url!, direct!) } : undefined,
     })
   : null;
 
