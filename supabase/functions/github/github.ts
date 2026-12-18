@@ -51,6 +51,10 @@ export type GithubDeps = {
   now?: () => number;
   /** Cache court en mémoire (une instance de la fonction) : il ne contient que des réponses de GitHub, par utilisateur. */
   cache?: Map<string, { at: number; value: unknown }>;
+  /** Attente entre deux relectures du jeton (remplaçable dans les tests). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Interne : jeton que GitHub vient de refuser (401) alors qu'il semblait valable ; force un rafraîchissement. */
+  rejectedToken?: string;
 };
 
 export type GithubRequest = { userId: string; body: unknown };
@@ -58,6 +62,8 @@ export type GithubResponse = { status: number; body: Record<string, unknown> };
 
 /** Erreur prévue : elle part telle quelle vers l'app, avec un code lisible par le programme et un message en français. */
 class GhError extends Error {
+  /** Jeton refusé par un appel à l'API (401) : sert à retenter une fois après un rafraîchissement. Jamais envoyé ni journalisé. */
+  rejected?: string;
   constructor(
     readonly status: number,
     readonly code: string,
@@ -77,6 +83,12 @@ const MAX_CI_REPOS = 8;
 
 function fail(error: { message: string } | null): asserts error is null {
   if (error) throw new Error(error.message);
+}
+
+function rejectedBy(token: string): GhError {
+  const e = new GhError(401, 'reconnect', 'GitHub a refusé la connexion : reconnecte GitHub dans Réglages.');
+  e.rejected = token;
+  return e;
 }
 
 const clock = (deps: GithubDeps) => (deps.now ?? Date.now)();
@@ -113,9 +125,7 @@ async function api(
   const res = await send(deps, `${API}${path}`, { headers: apiHeaders(token), redirect: init.redirect ?? 'follow' });
   if (res.ok || (init.redirect === 'manual' && res.status >= 300 && res.status < 400)) return res;
   await res.body?.cancel();
-  if (res.status === 401) {
-    throw new GhError(401, 'reconnect', 'GitHub a refusé la connexion : reconnecte GitHub dans Réglages.');
-  }
+  if (res.status === 401) throw rejectedBy(token);
   if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
     throw new GhError(429, 'rate_limited', 'GitHub limite le nombre de demandes. Réessaie dans quelques minutes.');
   }
@@ -200,41 +210,110 @@ const notConnected = () =>
 const reconnect = () =>
   new GhError(401, 'reconnect', 'La connexion à GitHub a expiré : reconnecte GitHub dans Réglages.');
 
+/** On rafraîchit un peu AVANT l'expiration, pour qu'un chantier ne tombe pas pile dessus. */
+const REFRESH_MARGIN_MS = 10 * 60_000;
+/** Durée du verrou de rafraîchissement (il expire seul si l'appel est interrompu). */
+const REFRESH_LOCK_S = 15;
+/** Attente d'un rafraîchissement fait par un autre appel : 10 relectures espacées de 500 ms (~5 s). */
+const REFRESH_WAITS = 10;
+const REFRESH_WAIT_MS = 500;
+/** Réponses de GitHub qui sont une panne passagère, pas un jeton de rafraîchissement mort. */
+const TRANSIENT_OAUTH_ERRORS = new Set(['temporarily_unavailable', 'server_error']);
+
+/** Date d'expiration proche ou dépassée (jeton sans date : il n'expire pas). */
+const nearExpiry = (c: Credentials, now: number) =>
+  c.expires_at !== null && Date.parse(c.expires_at) - REFRESH_MARGIN_MS <= now;
+
+/** Journal sans secret : seulement le code d'erreur de GitHub et sa description, jamais un jeton. */
+function logRefreshFailure(json: Record<string, unknown>): void {
+  const clean = (v: unknown, max: number) => str(v, max).replace(/[^\p{L}\p{N} .,:;'’()_/-]/gu, '?');
+  console.error(
+    `[github] rafraîchissement du jeton refusé : error=${clean(json.error, 60) || '(aucun)'} ` +
+      `description=${clean(json.error_description, 200) || '(aucune)'}`,
+  );
+}
+
 /**
- * Jeton valide de l'utilisateur. S'il a une date d'expiration dépassée, on tente le rafraîchissement
- * (grant_type=refresh_token avec le seul client_id : la doc GitHub n'exige pas de client_secret pour un jeton
- * obtenu par Device Flow) ; sinon, ou si GitHub refuse, l'utilisateur doit se reconnecter.
+ * Jeton valide de l'utilisateur. Rafraîchi (grant_type=refresh_token avec le seul client_id : la doc GitHub n'exige pas
+ * de client_secret pour un jeton obtenu par Device Flow) quand il expire dans moins de 10 minutes, ou quand GitHub vient
+ * de le refuser (deps.rejectedToken). Le jeton de rafraîchissement ne sert qu'une fois : un seul appel à la fois
+ * rafraîchit (verrou en base, claim_github_refresh), les autres attendent puis relisent le jeton neuf.
  */
 async function accessToken(deps: GithubDeps, userId: string): Promise<string> {
-  const cred = await readCredentials(deps, userId);
-  if (!cred) throw notConnected();
-  const now = clock(deps);
-  const expired = (c: Credentials) => c.expires_at !== null && Date.parse(c.expires_at) - 60_000 <= now;
-  if (!expired(cred)) return cred.token;
-  if (!cred.refresh_token) throw reconnect();
+  const rejected = deps.rejectedToken;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const usable = (c: Credentials) => c.token !== rejected && !nearExpiry(c, clock(deps));
+  const read = async (): Promise<Credentials> => {
+    const cred = await readCredentials(deps, userId);
+    if (!cred) throw notConnected();
+    return cred;
+  };
 
-  const json = await oauthPost(deps, '/oauth/access_token', {
-    client_id: GITHUB_CLIENT_ID,
-    grant_type: 'refresh_token',
-    refresh_token: cred.refresh_token,
-  });
-  const token = str(json.access_token, 500);
-  if (!token) {
-    // Un autre appel vient peut-être de rafraîchir (les jetons de rafraîchissement ne servent qu'une fois).
-    const again = await readCredentials(deps, userId);
-    if (again && again.token !== cred.token && !expired(again)) return again.token;
-    throw reconnect();
+  let cred = await read();
+  for (let waited = 0;; waited++) {
+    if (usable(cred)) return cred.token;
+    if (!cred.refresh_token) throw reconnect();
+    const claim = await deps.db.rpc('claim_github_refresh', { p_owner: userId, p_hold_s: REFRESH_LOCK_S });
+    fail(claim.error);
+    if (claim.data === true) return await refreshLocked(deps, userId, usable);
+    // Un autre appel rafraîchit : on attend son résultat au lieu de brûler le même jeton de rafraîchissement.
+    if (waited >= REFRESH_WAITS) {
+      throw new GhError(503, 'refresh_busy', 'La connexion à GitHub se renouvelle déjà. Réessaie dans un instant.');
+    }
+    await sleep(REFRESH_WAIT_MS);
+    cred = await read();
   }
-  const expiresIn = typeof json.expires_in === 'number' ? json.expires_in : 0;
-  const { error } = await deps.db.rpc('update_github_token', {
-    p_owner: userId,
-    p_token: token,
-    p_refresh: str(json.refresh_token, 500) || null,
-    p_expires_at: expiresIn > 0 ? new Date(now + expiresIn * 1000).toISOString() : null,
-  });
-  fail(error);
-  forget(deps, userId);
-  return token;
+}
+
+/** Rafraîchissement proprement dit, verrou pris : il est toujours rendu (update_github_token le lève aussi). */
+async function refreshLocked(deps: GithubDeps, userId: string, usable: (c: Credentials) => boolean): Promise<string> {
+  const release = async () => {
+    await deps.db.rpc('release_github_refresh', { p_owner: userId });
+  };
+  try {
+    // Relecture APRÈS la prise du verrou : un autre appel a pu finir juste avant.
+    const cred = await readCredentials(deps, userId);
+    if (!cred) throw notConnected();
+    if (usable(cred)) {
+      await release();
+      return cred.token;
+    }
+    if (!cred.refresh_token) throw reconnect();
+
+    const json = await oauthPost(deps, '/oauth/access_token', {
+      client_id: GITHUB_CLIENT_ID,
+      grant_type: 'refresh_token',
+      refresh_token: cred.refresh_token,
+    });
+    const token = str(json.access_token, 500);
+    if (!token) {
+      logRefreshFailure(json);
+      const code = str(json.error, 60);
+      if (!code || TRANSIENT_OAUTH_ERRORS.has(code)) {
+        throw new GhError(502, 'github_error', 'GitHub n’a pas renouvelé la connexion. Réessaie dans un instant.');
+      }
+      throw reconnect();
+    }
+    // Un jeton qui expirait continue d'expirer (8 h par défaut) si GitHub ne donne pas expires_in.
+    const expiresIn = typeof json.expires_in === 'number' && json.expires_in > 0
+      ? json.expires_in
+      : cred.expires_at !== null
+      ? 28_800
+      : 0;
+    const { error } = await deps.db.rpc('update_github_token', {
+      p_owner: userId,
+      p_token: token,
+      // Pas de nouveau jeton de rafraîchissement dans la réponse : on garde l'ancien, jamais null.
+      p_refresh: str(json.refresh_token, 500) || cred.refresh_token,
+      p_expires_at: expiresIn > 0 ? new Date(clock(deps) + expiresIn * 1000).toISOString() : null,
+    });
+    fail(error);
+    forget(deps, userId);
+    return token;
+  } catch (e) {
+    await release().catch(() => undefined);
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -429,13 +508,14 @@ async function status(deps: GithubDeps, userId: string): Promise<GithubResponse>
   const connection = await readConnection(deps, userId);
   if (!connection) return { status: 200, body: { connected: false } };
   let expired = false;
-  if (connection.expires_at && Date.parse(connection.expires_at) - 60_000 <= clock(deps)) {
+  if (connection.expires_at && Date.parse(connection.expires_at) - REFRESH_MARGIN_MS <= clock(deps)) {
     // Jeton daté et périmé : un rafraîchissement le remet d'aplomb, sinon il faut se reconnecter.
     try {
       await accessToken(deps, userId);
     } catch (e) {
-      if (!(e instanceof GhError) || e.code !== 'reconnect') throw e;
-      expired = true;
+      // Rafraîchissement en cours ailleurs (refresh_busy) : la connexion n'est pas perdue pour autant.
+      if (!(e instanceof GhError) || !['reconnect', 'refresh_busy'].includes(e.code)) throw e;
+      expired = e.code === 'reconnect';
     }
   }
   return {
@@ -686,9 +766,7 @@ async function apiWrite(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = asObject(await res.json().catch(() => null));
-  if (res.status === 401) {
-    throw new GhError(401, 'reconnect', 'GitHub a refusé la connexion : reconnecte GitHub dans Réglages.');
-  }
+  if (res.status === 401) throw rejectedBy(token);
   if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
     throw new GhError(429, 'rate_limited', 'GitHub limite le nombre de demandes. Réessaie dans quelques minutes.');
   }
@@ -1109,9 +1187,24 @@ async function closePr(deps: GithubDeps, userId: string, body: unknown): Promise
 // ---------------------------------------------------------------------------
 
 export async function handleGithub(deps: GithubDeps, request: GithubRequest): Promise<GithubResponse> {
+  try {
+    try {
+      return await dispatch(deps, request);
+    } catch (e) {
+      // GitHub a refusé (401) un jeton qui n'était pas encore expiré : on le rafraîchit de force, une seule fois.
+      if (!(e instanceof GhError) || !e.rejected) throw e;
+      return await dispatch({ ...deps, rejectedToken: e.rejected }, request);
+    }
+  } catch (e) {
+    if (e instanceof GhError) return { status: e.status, body: { error: e.message, code: e.code } };
+    throw e;
+  }
+}
+
+async function dispatch(deps: GithubDeps, request: GithubRequest): Promise<GithubResponse> {
   const { userId, body } = request;
   const action = (body as { action?: unknown } | null)?.action;
-  try {
+  {
     switch (action) {
       case 'start':
         return await start(deps, userId);
@@ -1140,8 +1233,5 @@ export async function handleGithub(deps: GithubDeps, request: GithubRequest): Pr
       default:
         return { status: 400, body: { error: 'Action inconnue.', code: 'unknown_action' } };
     }
-  } catch (e) {
-    if (e instanceof GhError) return { status: e.status, body: { error: e.message, code: e.code } };
-    throw e;
   }
 }

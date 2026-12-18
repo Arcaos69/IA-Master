@@ -38,6 +38,8 @@ function setup(
   const creds = new Map<string, Creds>();
   const saved: Row[] = [];
   const rpcLog: string[] = [];
+  const locks = new Set<string>();
+  const updates: Row[] = [];
   const tables: Record<string, Row[]> = { github_device_flows: [], github_connections: [], ...options.tables };
   if (options.connected !== false) {
     creds.set(ME, { token: TOKEN, refresh_token: null, expires_at: null, ...options.connected });
@@ -74,10 +76,24 @@ function setup(
       });
       return null;
     },
+    // Verrou de rafraîchissement : comme en SQL, un seul appel le prend tant qu'il n'est ni rendu ni levé.
+    claim_github_refresh: (a: Row) => {
+      rpcLog.push('claim_github_refresh');
+      if (locks.has(a.p_owner as string)) return false;
+      locks.add(a.p_owner as string);
+      return true;
+    },
+    release_github_refresh: (a: Row) => {
+      rpcLog.push('release_github_refresh');
+      locks.delete(a.p_owner as string);
+      return null;
+    },
     update_github_token: (a: Row) => {
       rpcLog.push('update_github_token');
+      locks.delete(a.p_owner as string);
       const c = creds.get(a.p_owner as string);
       if (!c) return false;
+      updates.push(a);
       creds.set(a.p_owner as string, {
         token: a.p_token as string,
         refresh_token: (a.p_refresh as string | null) ?? c.refresh_token,
@@ -119,10 +135,13 @@ function setup(
     rpcs,
   );
   const cache = new Map<string, { at: number; value: unknown }>();
-  const deps = { db: db as never, fetch: options.fetch ?? fetcher, now: () => now, cache };
+  const sleep = () => new Promise<void>((r) => setTimeout(r, 1));
+  const deps = { db: db as never, fetch: options.fetch ?? fetcher, now: () => now, cache, sleep };
   return {
     tables,
     creds,
+    locks,
+    updates,
     saved,
     rpcLog,
     calls,
@@ -579,6 +598,101 @@ Deno.test('rafraîchissement refusé par GitHub : « reconnecte GitHub »', asyn
   assertEquals(res.body.code, 'reconnect');
   assertMatch(String(res.body.error), /reconnecte GitHub/);
   assertEquals((await t.call({ action: 'status' })).body.expired, true);
+});
+
+const OLD_FAKE = 'jeton-factice-1';
+const OLD_REFRESH_FAKE = 'refresh-factice-1';
+const NEW_FAKE = 'jeton-factice-2';
+const userRepos = (reply: (call: Call) => Response): Handler => (c) =>
+  c.url.startsWith('https://api.github.com/user/repos') ? reply(c) : undefined;
+
+Deno.test('rafraîchissements simultanés : un seul appel à GitHub, tous obtiennent le nouveau jeton', async () => {
+  const t = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW - 60_000).toISOString() },
+    handlers: [accessToken({ access_token: NEW_FAKE, expires_in: 28800, refresh_token: 'refresh-factice-2' }), userRepos(() => json([]))],
+  });
+  const results = await Promise.all([t.call({ action: 'repos' }), t.call({ action: 'repos' }), t.call({ action: 'status' })]);
+  for (const r of results) assertEquals(r.status, 200);
+  assertEquals(t.calls.filter((c) => c.url.endsWith('/oauth/access_token')).length, 1, 'un seul rafraîchissement');
+  assertEquals(t.rpcLog.filter((n) => n === 'update_github_token').length, 1);
+  for (const c of t.github('/user/repos')) assertEquals(c.headers.authorization, `Bearer ${NEW_FAKE}`);
+  assertEquals(t.creds.get(ME)?.refresh_token, 'refresh-factice-2');
+  assertEquals(t.locks.size, 0, 'verrou levé');
+});
+
+Deno.test('rafraîchissement sans nouveau refresh_token : l’ancien est gardé, jamais null', async () => {
+  const t = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW - 60_000).toISOString() },
+    handlers: [accessToken({ access_token: NEW_FAKE, expires_in: 28800 }), userRepos(() => json([]))],
+  });
+  assertEquals((await t.call({ action: 'repos' })).status, 200);
+  assertEquals(t.updates.length, 1);
+  assertEquals(t.updates[0].p_refresh, OLD_REFRESH_FAKE);
+  assertEquals(t.updates[0].p_expires_at, new Date(NOW + 28_800_000).toISOString());
+  assertEquals(t.creds.get(ME)?.refresh_token, OLD_REFRESH_FAKE);
+});
+
+Deno.test('rafraîchissement anticipé : 10 minutes avant l’expiration', async () => {
+  const soon = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW + 5 * 60_000).toISOString() },
+    handlers: [accessToken({ access_token: NEW_FAKE, expires_in: 28800 }), userRepos(() => json([]))],
+  });
+  assertEquals((await soon.call({ action: 'repos' })).status, 200);
+  assertEquals(soon.github('/user/repos')[0].headers.authorization, `Bearer ${NEW_FAKE}`);
+  const later = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW + 30 * 60_000).toISOString() },
+    handlers: [userRepos(() => json([]))],
+  });
+  assertEquals((await later.call({ action: 'repos' })).status, 200);
+  assertEquals(later.calls.filter((c) => c.url.endsWith('/oauth/access_token')).length, 0);
+});
+
+Deno.test('401 sur un jeton pas encore expiré : un rafraîchissement forcé, une seule fois', async () => {
+  const t = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW + 3600_000).toISOString() },
+    handlers: [
+      accessToken({ access_token: NEW_FAKE, expires_in: 28800, refresh_token: 'refresh-factice-2' }),
+      userRepos((c) => c.headers.authorization === `Bearer ${OLD_FAKE}` ? json({ message: 'Bad credentials' }, 401) : json([])),
+    ],
+  });
+  const res = await t.call({ action: 'repos' });
+  assertEquals(res.status, 200);
+  assertEquals(t.calls.filter((c) => c.url.endsWith('/oauth/access_token')).length, 1);
+  assertEquals(t.creds.get(ME)?.token, NEW_FAKE);
+
+  // Le nouveau jeton est refusé lui aussi : « reconnect », sans boucle.
+  const dead = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW + 3600_000).toISOString() },
+    handlers: [
+      accessToken({ access_token: NEW_FAKE, expires_in: 28800, refresh_token: 'refresh-factice-2' }),
+      userRepos(() => json({ message: 'Bad credentials' }, 401)),
+    ],
+  });
+  const refused = await dead.call({ action: 'repos' });
+  assertEquals(refused.body.code, 'reconnect');
+  assertEquals(dead.calls.filter((c) => c.url.endsWith('/oauth/access_token')).length, 1);
+});
+
+Deno.test('rafraîchissement refusé pour de bon : reconnect, journal sans secret, verrou rendu', async () => {
+  const t = setup({
+    connected: { token: OLD_FAKE, refresh_token: OLD_REFRESH_FAKE, expires_at: new Date(NOW - 60_000).toISOString() },
+    handlers: [accessToken({ error: 'bad_refresh_token', error_description: 'The refresh token passed is incorrect or expired.' })],
+  });
+  const logs: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
+  let res;
+  try {
+    res = await t.call({ action: 'repos' });
+  } finally {
+    console.error = original;
+  }
+  assertEquals(res.body.code, 'reconnect');
+  const text = logs.join('\n');
+  assertMatch(text, /bad_refresh_token/);
+  assertMatch(text, /incorrect or expired/);
+  assertFalse(text.includes(OLD_FAKE) || text.includes(OLD_REFRESH_FAKE), 'aucun jeton dans le journal');
+  assertEquals(t.locks.size, 0);
 });
 
 Deno.test('disconnect : supprime la connexion et vide le cache', async () => {
