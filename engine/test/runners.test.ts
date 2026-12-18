@@ -5,6 +5,7 @@ import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { detectAntigravity, detectClaude } from '../src/detect.ts';
 import type { ToolEvent } from '../src/events.ts';
 import { createToolRunner, runOfficialTool } from '../src/runners.ts';
+import { antigravityReadOnlyArgs } from '../src/tools/antigravity.ts';
 
 const here = new URL('.', import.meta.url).pathname;
 const home = Deno.makeTempDirSync();
@@ -100,6 +101,18 @@ Deno.test('Antigravity : long message passé par un fichier', async () => {
   assertStringIncludes(log, '--conversation conv-9');
   assertStringIncludes(log, `FILE:`);
   assertEquals(log.includes('--model'), false);
+});
+
+Deno.test('Antigravity : options de lecture seule du serveur ajoutées au lancement, absentes si non configurées', async () => {
+  assertEquals(antigravityReadOnlyArgs(undefined), []);
+  assertEquals(antigravityReadOnlyArgs('  --approval-mode   plan '), ['--approval-mode', 'plan']);
+  Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', '--approval-mode plan');
+  try {
+    assertStringIncludes((await run(agy)).log, '--approval-mode plan');
+  } finally {
+    Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+  }
+  assertEquals((await run(agy)).log.includes('--approval-mode'), false);
 });
 
 Deno.test('Détection : comptes connectés ou non', async () => {
