@@ -10,7 +10,7 @@ import { runMasterActions } from '../src/master-actions.ts';
 import { memoryStore } from './fake-store.ts';
 import { makeRemote } from './helpers.ts';
 
-const TOKEN = 'gho_SENTINELPAUSE0123456789abcdefABCDEF';
+const TOKEN = 'jeton-factice';
 const claude1: EngineProfile = { id: 'claude-1', tool: 'claude', label: 'Claude 1', ready: true, models: [] };
 const ID1 = '3f9a1c2b-0000-4000-8000-000000000001';
 const ID2 = '4a0b2d3c-0000-4000-8000-000000000002';
