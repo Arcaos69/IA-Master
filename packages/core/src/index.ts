@@ -11,6 +11,7 @@ export * from './layout.ts';
 export * from './keyboard.ts';
 export * from './server-setup.ts';
 export * from './attachments.ts';
+export * from './message-edit.ts';
 export * from './message-media.ts';
 export * from './composer.ts';
 export * from './send-queue.ts';

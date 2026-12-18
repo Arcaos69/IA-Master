@@ -233,6 +233,8 @@ export type ChatMessage = {
   chantier_id: string | null;
   /** Résultat de chaque bloc d'action de la réponse du Master, dans l'ordre (écrit par le moteur). */
   actions: ActionResult[];
+  /** Date de la dernière modification par Antoine (message modifié après son envoi), ou null. */
+  edited_at?: string | null;
 } & Timestamps;
 
 export const MESSAGE_KINDS = ['text', 'report', 'event'] as const;
@@ -516,6 +518,17 @@ export type Database = {
           p_profile_id: string | null;
           p_model: string | null;
           p_attachments?: Attachment[];
+        };
+        Returns: string;
+      };
+      /** Remplace le texte d'un message d'Antoine, retire ce qui suit, oublie les sessions ; renvoie l'id de la nouvelle réponse en attente. */
+      edit_chat_message: {
+        Args: {
+          p_message_id: string;
+          p_content: string;
+          p_engine_id: string | null;
+          p_profile_id: string | null;
+          p_model: string | null;
         };
         Returns: string;
       };

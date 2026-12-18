@@ -239,6 +239,27 @@ export async function sendMessage(input: {
   }
 }
 
+/**
+ * Modifie un message d'Antoine : le nouveau texte remplace l'ancien, tout ce qui suivait est retiré et l'IA répond de
+ * nouveau (même IA et même compte que l'envoi normal : ils sont passés par l'appelant). Les pièces jointes restent.
+ */
+export async function editMessage(input: {
+  messageId: string;
+  content: string;
+  engineId: string;
+  profileId: string;
+  model: string;
+}): Promise<void> {
+  const { error } = await client().rpc('edit_chat_message', {
+    p_message_id: input.messageId,
+    p_content: input.content,
+    p_engine_id: input.engineId,
+    p_profile_id: input.profileId,
+    p_model: input.model,
+  });
+  if (error) throw error;
+}
+
 /** Arrête une réponse : directement si le moteur ne l'a pas commencée ou s'il est hors ligne. */
 export async function stopReply(message: ChatMessage, engineOnline: boolean): Promise<void> {
   const status = message.status === 'running' && engineOnline ? 'cancel_requested' : 'cancelled';
@@ -251,7 +272,12 @@ export async function stopReply(message: ChatMessage, engineOnline: boolean): Pr
 }
 
 /** Suit en temps réel une discussion (réponses qui s'écrivent) ; renvoie la fonction d'arrêt. */
-export function watchChat(chatId: string, onChange: (message: ChatMessage) => void): () => void {
+export function watchChat(
+  chatId: string,
+  onChange: (message: ChatMessage) => void,
+  /** Message supprimé (modification d'un message plus haut dans la discussion). */
+  onDelete?: (messageId: string) => void,
+): () => void {
   const db = client();
   const channel = db
     .channel(`discussion-${chatId}-${Math.random().toString(36).slice(2)}`)
@@ -259,7 +285,10 @@ export function watchChat(chatId: string, onChange: (message: ChatMessage) => vo
       'postgres_changes',
       { event: '*', schema: 'public', table: 'chat_messages', filter: `chat_id=eq.${chatId}` },
       (payload) => {
-        if (payload.new && 'id' in payload.new) onChange(payload.new as ChatMessage);
+        if (payload.eventType === 'DELETE') {
+          const id = (payload.old as { id?: string } | undefined)?.id;
+          if (id) onDelete?.(id);
+        } else if (payload.new && 'id' in payload.new) onChange(payload.new as ChatMessage);
       },
     )
     .subscribe();
