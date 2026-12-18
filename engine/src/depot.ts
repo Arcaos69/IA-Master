@@ -257,7 +257,7 @@ export type PilotCodeDeps = {
   now?: () => Date;
 };
 
-const NOT_CONNECTED = new Set(['not_connected', 'reconnect']);
+export const NOT_CONNECTED = new Set(['not_connected', 'reconnect']);
 
 /**
  * Prépare le code du dépôt pour la conversation de pilotage et renvoie la note à joindre au message :

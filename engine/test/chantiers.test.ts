@@ -399,9 +399,10 @@ Deno.test('Claude Code s’arrête en erreur : chantier « en échec » avec le 
   }
 });
 
-Deno.test('GitHub non connecté : échec clair, aucun lancement de Claude Code', async () => {
+// Les codes not_connected et reconnect ne font plus échouer : voir chantiers-github-off.test.ts. Les autres erreurs, si.
+Deno.test('autre erreur GitHub au démarrage : échec clair, aucun lancement de Claude Code', async () => {
   const h = await harness({
-    github: { pushToken: () => Promise.resolve({ ok: false, code: 'not_connected', message: 'GitHub n’est pas connecté. Connecte-le dans Réglages.' }) },
+    github: { pushToken: () => Promise.resolve({ ok: false, code: 'github_error', message: 'GitHub n’est pas connecté. Connecte-le dans Réglages.' }) },
   });
   try {
     h.queue(ID1, 'Sans GitHub');
