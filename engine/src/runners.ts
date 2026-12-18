@@ -8,7 +8,7 @@ import { GIT_EMAIL, GIT_USER } from './git.ts';
 import type { ToolRequest, ToolRunner } from './job.ts';
 import { type Browser, browser as serverBrowser } from './navigateur.ts';
 import { IS_WINDOWS, passthroughEnv, resolveCommand, runTool } from './process.ts';
-import { antigravityArgs, parseAntigravityLine } from './tools/antigravity.ts';
+import { antigravityArgs, antigravityReadOnlyArgs, parseAntigravityLine } from './tools/antigravity.ts';
 import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
 import { runOpenAi } from './tools/openai.ts';
 
@@ -143,7 +143,7 @@ async function runAntigravity(req: ToolRequest): Promise<{ error?: string }> {
   try {
     const r = await runTool({
       tool,
-      args: antigravityArgs({ prompt, model: req.model, conversation: req.resume }),
+      args: antigravityArgs({ prompt, model: req.model, conversation: req.resume, readOnlyArgs: antigravityReadOnlyArgs() }),
       cwd: req.cwd,
       signal: req.signal,
       timeoutMs: TIMEOUT_MS,

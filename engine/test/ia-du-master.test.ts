@@ -75,7 +75,7 @@ Deno.test('Master sur Groq : accepté, historique et contexte transmis, aucun ni
       workspace: () => '/tmp/x',
       flushEveryMs: 0,
       masterNote: () => Promise.resolve('[État automatique] Chantiers ouverts (0)'),
-      pilotCode: (_chat, profile) => Promise.resolve(profile.tool === 'claude' ? null : MASTER_NO_CODE_ACCESS_NOTE),
+      pilotCode: (_chat, profile) => Promise.resolve(profile.tool === 'claude' || profile.tool === 'antigravity' ? null : MASTER_NO_CODE_ACCESS_NOTE),
       // Comme le moteur : les blocs sont lus dans le texte de la réponse, quelle que soit l'IA.
       afterReply: (_chat, _job, text) => {
         for (const b of parseMasterBlocks(text)) if (b.ok) acted.push(b.block.kind);
@@ -121,6 +121,45 @@ Deno.test('Master sur Gemini : accepté aussi, sans niveau de réflexion', async
   assertEquals(outcome, 'done');
   assertEquals(calls[0].effort, null);
 });
+
+Deno.test('Master sur Gemini : la note du dossier depot/ en lecture seule est jointe au message (options du serveur définies)', async () => {
+  Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', '--option-de-test');
+  try {
+    await masterGeminiReadsCode();
+  } finally {
+    Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+  }
+});
+
+async function masterGeminiReadsCode() {
+  const { job, store } = masterJob(gemini, '');
+  const calls: ToolRequest[] = [];
+  const outcome = await processJob(
+    job,
+    {
+      store,
+      profiles: () => [gemini],
+      runTool: (req) => (calls.push(req), req.onEvent({ kind: 'final', text: 'ok' }), Promise.resolve({})),
+      workspace: () => '/tmp/x',
+      pilotCode: (chat, profile, cwd) =>
+        preparePilotCode({
+          chat,
+          profile,
+          cwd,
+          github: (body) => Promise.resolve(body.action === 'activity' ? { ok: true, data: {} } : { ok: true, data: { url: 'https://x/a.tgz', branch: 'main' } }),
+          loadRepoUrl: () => Promise.resolve('https://github.com/a/b'),
+          log: () => {},
+          sync: () => Promise.resolve({ ok: true, syncedAt: Date.now(), reused: true }),
+        }),
+    },
+    new AbortController().signal,
+  );
+  assertEquals(outcome, 'done');
+  const sent = `${calls[0].systemContext ?? ''}\n${calls[0].prompt}`;
+  assertStringIncludes(sent, 'dossier depot/');
+  assertStringIncludes(sent, 'n’invente jamais son contenu');
+  assertEquals(sent.includes('Tu ne peux PAS lire'), false);
+}
 
 Deno.test('chantiers et ancien pilotage : toujours refusés aux IA gratuites', async () => {
   for (const kind of ['worker', 'pilot']) {
@@ -258,8 +297,8 @@ Deno.test('aucune IA prête : message d’erreur clair dans la conversation, une
 
 // --- Dossier du code ----------------------------------------------------------------------------------------------
 
-Deno.test('Groq, OpenRouter et Gemini en Master : pas de dossier du code, une phrase le leur dit', async () => {
-  for (const profile of [groq, gemini, { ...groq, id: 'openrouter', tool: 'openrouter' as const }]) {
+Deno.test('Groq et OpenRouter en Master : pas de dossier du code, une phrase le leur dit', async () => {
+  for (const profile of [groq, { ...groq, id: 'openrouter', tool: 'openrouter' as const }]) {
     const chat: ChatInfo = { id: 'c', project_id: 'p', system_context: '', sessions: {}, kind: 'master' };
     const note = await preparePilotCode({
       chat,

@@ -8,7 +8,9 @@ import {
   checkArchiveUrl,
   type GithubCall,
   githubCaller,
+  GEMINI_CODE_READING_NOTE,
   preparePilotCode,
+  MASTER_NO_CODE_ACCESS_NOTE,
   MASTER_NO_REPO_NOTE,
   sanitizeTree,
   type SyncDeps,
@@ -471,13 +473,74 @@ Deno.test('pilotage : rien à dire hors pilotage, hors Claude Code, ou sans dép
   const github: GithubCall = () => Promise.reject(new Error('ne doit pas être appelé'));
   assertEquals(await preparePilotCode({ ...pilotSetup(github).deps, chat: { ...pilotChat, kind: 'free' } }), null);
   assertEquals(await preparePilotCode({ ...pilotSetup(github).deps, chat: { ...pilotChat, kind: undefined } }), null);
-  // Gemini a d'autres outils que la lecture : il ne reçoit pas le code.
-  assertEquals(await preparePilotCode({ ...pilotSetup(github).deps, profile: gemini }), null);
+  // Groq et OpenRouter n'ont aucun accès aux fichiers : rien en discussion de pilotage.
+  assertEquals(await preparePilotCode({ ...pilotSetup(github).deps, profile: { ...gemini, id: 'groq', tool: 'groq' } }), null);
   assertEquals(await preparePilotCode({ ...pilotSetup(github).deps, chat: { ...pilotChat, project_id: null } }), null);
   for (const url of ['', 'https://gitlab.com/a/b', 'https://github.com/a', 'https://github.com/a/..']) {
     assertEquals(await preparePilotCode(pilotSetup(github, url).deps), null, url);
   }
 });
+
+/** Exécute `fn` avec (ou sans) les options de lecture seule d'Antigravity définies sur le serveur. */
+async function withAgyReadOnly<T>(value: string | null, fn: () => Promise<T>): Promise<T> {
+  const before = Deno.env.get('IA_MASTER_AGY_READONLY_ARGS');
+  if (value === null) Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+  else Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', value);
+  try {
+    return await fn();
+  } finally {
+    if (before === undefined) Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+    else Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', before);
+  }
+}
+
+Deno.test('Gemini sans options de lecture seule du serveur : pas de code, comme avant (défaut sûr)', async () => {
+  for (const value of [null, '', '   ']) {
+    await withAgyReadOnly(value, async () => {
+      const github: GithubCall = () => Promise.reject(new Error('ne doit pas être appelé'));
+      const base = pilotSetup(github).deps;
+      assertEquals(await preparePilotCode({ ...base, chat: { ...pilotChat, kind: 'master' }, profile: gemini }), MASTER_NO_CODE_ACCESS_NOTE);
+      assertEquals(await preparePilotCode({ ...base, profile: gemini }), null);
+    });
+  }
+});
+
+Deno.test('Gemini en Master : même dossier depot/ en lecture seule que Claude, avec la consigne de lecture', () =>
+  withAgyReadOnly('--option-de-test', async () => {
+  const synced: unknown[] = [];
+  const github: GithubCall = (body) =>
+    Promise.resolve(
+      body.action === 'activity'
+        ? { ok: true, data: { activity } }
+        : { ok: true, data: { url: ARCHIVE_URL, branch: 'main', expires_in: 300 } },
+    );
+  const sync = (workspace: string, repo: string) => {
+    synced.push([workspace, repo]);
+    return Promise.resolve({ ok: true as const, syncedAt: Date.parse('2026-12-09T09:58:00Z'), reused: false });
+  };
+  const base = { ...pilotSetup(github).deps, chat: { ...pilotChat, kind: 'master' as const }, sync };
+  const forClaude = await preparePilotCode(base);
+  const forGemini = await preparePilotCode({ ...base, profile: gemini });
+  assert(forClaude && forGemini);
+  assertEquals(synced, [['/tmp/espace', 'a/b'], ['/tmp/espace', 'a/b']]);
+  assertStringIncludes(forGemini, 'dossier depot/');
+  assertStringIncludes(forGemini, 'lecture seule');
+  assertStringIncludes(forGemini, 'chantiers que tu lances');
+  assertStringIncludes(forGemini, GEMINI_CODE_READING_NOTE);
+  assertStringIncludes(forGemini, 'n’invente jamais');
+  assertFalse(forGemini.includes('Tu ne peux PAS lire'));
+  assertEquals(forGemini, `${forClaude}\n${GEMINI_CODE_READING_NOTE}`);
+  assertFalse(forClaude.includes(GEMINI_CODE_READING_NOTE));
+  // Discussion avec accès au dépôt : Gemini reçoit aussi le code.
+  assertStringIncludes((await preparePilotCode({ ...base, chat: pilotChat, profile: gemini })) ?? '', GEMINI_CODE_READING_NOTE);
+  // Sans dossier à lire (GitHub non connecté), pas de consigne de lecture.
+  const off = await preparePilotCode({
+    ...base,
+    profile: gemini,
+    github: () => Promise.resolve({ ok: false, code: 'not_connected', message: 'GitHub n’est pas connecté.' }),
+  });
+  assertFalse((off ?? '').includes(GEMINI_CODE_READING_NOTE));
+}));
 
 Deno.test('Master sans dépôt relié : il le sait et sait quoi demander à Antoine', async () => {
   const github: GithubCall = () => Promise.reject(new Error('ne doit pas être appelé'));

@@ -1,5 +1,6 @@
 // Code du dépôt GitHub pour la conversation de pilotage : une copie en LECTURE dans le dossier « depot/ » du dossier
 // de travail du projet. Claude Code la lit avec Read, Grep et Glob (il n'a ni Bash, ni Edit, ni Write : voir tools/claude.ts).
+// Gemini (Antigravity) la lit seulement si le serveur lui impose des options de lecture seule (voir tools/antigravity.ts).
 //
 // Comment le jeton reste protégé :
 //   - le moteur ne reçoit JAMAIS le jeton GitHub d'Antoine. Il reste dans Vault, côté fonction « github » ;
@@ -20,6 +21,7 @@ import {
 import { join } from './config.ts';
 import type { ChatInfo } from './job.ts';
 import { resolveCommand } from './process.ts';
+import { antigravityReadOnlyArgs } from './tools/antigravity.ts';
 import { redact, safeError } from './redact.ts';
 import type { Db } from './supabase.ts';
 
@@ -271,7 +273,7 @@ export const MASTER_NO_REPO_NOTE =
   'dans Réglages si ce n’est pas fait.';
 
 /**
- * Note du Master quand son IA ne peut pas lire le dossier du code (Groq, OpenRouter, Gemini) : il écrit quand même des
+ * Note du Master quand son IA ne peut pas lire le dossier du code (Groq, OpenRouter, et Gemini sans options de lecture seule) : il écrit quand même des
  * prompts de chantier complets, à partir de la conversation et de l'état des chantiers. Elle remplace la phrase du
  * contexte qui parle du dossier depot/.
  */
@@ -283,24 +285,45 @@ export const MASTER_NO_CODE_ACCESS_NOTE =
   'Claude Code de commencer par lire lui-même le code concerné pour trouver les bons fichiers. Si une information sur le ' +
   'code te manque et que ça compte, demande-la à Antoine.';
 
+/**
+ * Outils qui lisent le dossier depot/ : Claude Code (Read, Grep, Glob : aucune écriture possible) et Gemini SEULEMENT si
+ * le serveur lui impose des options de lecture seule (IA_MASTER_AGY_READONLY_ARGS non vide). Sans elles, Antigravity
+ * pourrait écrire ou lancer des commandes à partir de texte venu du dépôt : il garde alors le comportement d'avant.
+ */
+export function readsPilotCode(tool: string, geminiReadOnlyArgs: string[] = antigravityReadOnlyArgs()): boolean {
+  return tool === 'claude' || (tool === 'antigravity' && geminiReadOnlyArgs.length > 0);
+}
+
+/** Consigne ajoutée à la note de Gemini : lire pour de vrai, sans rien modifier ni inventer. */
+export const GEMINI_CODE_READING_NOTE =
+  'Tu lis le code avec tes outils de lecture (lister un dossier, ouvrir un fichier, chercher dans les fichiers), uniquement ' +
+  'dans le dossier depot/ du dossier courant. Ouvre le fichier avant d’en parler : n’invente jamais son contenu, et si tu ' +
+  'ne l’as pas lu ou ne le trouves pas, dis-le. Tu ne modifies, ne crées et ne supprimes aucun fichier, tu ne lances aucune ' +
+  'commande : depot/ est une copie en lecture seule.';
+
 export async function preparePilotCode(o: PilotCodeDeps): Promise<string | null> {
   const master = o.chat.kind === 'master';
-  // Seul Claude Code reçoit le code : ses outils sont limités à la lecture (Read, Grep, Glob). Les autres IA du Master
-  // (Groq, OpenRouter, et Gemini : Antigravity n'a pas de mode « lecture seule ») ne le reçoivent pas, et le savent.
-  if (master && o.profile.tool !== 'claude') return MASTER_NO_CODE_ACCESS_NOTE;
-  if ((o.chat.kind !== 'pilot' && !master) || o.profile.tool !== 'claude' || !o.chat.project_id) return null;
+  // Claude Code (Read, Grep, Glob) et Gemini (options de lecture seule du lanceur) reçoivent le code. Les autres IA du
+  // Master (Groq, OpenRouter) ne le reçoivent pas, et le savent.
+  if (master && !readsPilotCode(o.profile.tool)) return MASTER_NO_CODE_ACCESS_NOTE;
+  if ((o.chat.kind !== 'pilot' && !master) || !readsPilotCode(o.profile.tool) || !o.chat.project_id) return null;
   const ref = parseRepoUrl(await o.loadRepoUrl(o.chat.project_id).catch(() => ''));
   // Le Master doit savoir pourquoi il n'a pas le code, pour le dire à Antoine au lieu de chercher ailleurs.
   if (!ref) return master ? MASTER_NO_REPO_NOTE : null;
   const repo = repoFullName(ref);
   const now = o.now?.() ?? new Date();
-  const note = (state: PilotCodeState) =>
-    buildPilotCodeNote(
+  const gemini = o.profile.tool === 'antigravity';
+  const note = (state: PilotCodeState) => {
+    const text = buildPilotCodeNote(
       repo,
       state,
       now,
       master ? 'Le code ne se change que par les chantiers que tu lances (bloc « chantier » ou « corriger »), jamais directement.' : undefined,
     );
+    // Gemini lit avec ses propres outils : la consigne n'a de sens que s'il y a un dossier depot/ à lire.
+    const hasCode = state.kind === 'ready' || (state.kind === 'no_code' && state.staleCopy);
+    return gemini && hasCode ? `${text}\n${GEMINI_CODE_READING_NOTE}` : text;
+  };
 
   const reply = await o.github({ action: 'activity', repo });
   if (!reply.ok) {

@@ -3,8 +3,19 @@
 // (vérifiée le 08/12/2026). Usage décompté de l'abonnement, comme en mode interactif.
 import { num, parseJsonLine, str, type ToolEvent } from '../events.ts';
 
-export function antigravityArgs(o: { prompt: string; model?: string | null; conversation?: string | null }) {
-  const args = ['-p', o.prompt, '--output-format', 'stream-json', '--print-timeout', '15m'];
+/**
+ * Options de lecture seule données à Gemini quand il lit le code du projet (Master, discussion avec accès au dépôt).
+ * Elles viennent de la variable IA_MASTER_AGY_READONLY_ARGS du serveur (à choisir dans `agy --help` du serveur), car elles dépendent
+ * de la version d'Antigravity CLI installée : une option inconnue ferait échouer chaque réponse. Vide par défaut : dans ce
+ * cas Gemini ne reçoit PAS le code du projet (voir readsPilotCode dans depot.ts).
+ * Découpage simple par espaces (pas de guillemets).
+ */
+export function antigravityReadOnlyArgs(raw: string | undefined = Deno.env.get('IA_MASTER_AGY_READONLY_ARGS')): string[] {
+  return (raw ?? '').split(/\s+/).filter(Boolean);
+}
+
+export function antigravityArgs(o: { prompt: string; model?: string | null; conversation?: string | null; readOnlyArgs?: string[] }) {
+  const args = ['-p', o.prompt, '--output-format', 'stream-json', '--print-timeout', '15m', ...(o.readOnlyArgs ?? [])];
   if (o.model) args.push('--model', o.model);
   if (o.conversation) args.push('--conversation', o.conversation);
   return args;
