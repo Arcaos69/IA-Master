@@ -17,6 +17,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 
 import { ChantierRow } from '@/components/chantier-parts';
+import { DeleteProject } from '@/components/delete-project';
 import { HistoryLink } from '@/components/history-link';
 import { Ideas } from '@/components/ideas';
 import { NextSteps } from '@/components/next-steps';
@@ -54,7 +55,7 @@ export function ProjectPanel({
   return (
     <View style={styles.panel}>
       {editing ? (
-        <EditProject project={project} onClose={() => setEditing(false)} onSaved={onProjectChanged} />
+        <EditProject project={project} tasks={tasks} onClose={() => setEditing(false)} onSaved={onProjectChanged} />
       ) : (
         <ProjectHeader project={project} tasks={tasks} onEdit={() => setEditing(true)} />
       )}
@@ -240,7 +241,17 @@ function CopyKitButton() {
   );
 }
 
-function EditProject({ project, onClose, onSaved }: { project: Project; onClose: () => void; onSaved: () => void }) {
+function EditProject({
+  project,
+  tasks,
+  onClose,
+  onSaved,
+}: {
+  project: Project;
+  tasks: Task[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [goal, setGoal] = useState(project.goal);
   const [context, setContext] = useState(project.context_summary);
   const [color, setColor] = useState(project.color);
@@ -299,6 +310,7 @@ function EditProject({ project, onClose, onSaved }: { project: Project; onClose:
         <Button variant="secondary" label="Annuler" onPress={onClose} />
         <Button label="Enregistrer" onPress={save} loading={saving} />
       </View>
+      <DeleteProject project={project} tasks={tasks} />
     </ThemedView>
   );
 }

@@ -81,6 +81,33 @@ export async function updateProject(
   if (error) throw error;
 }
 
+/**
+ * Supprime le projet. La base efface en cascade ses chantiers, notes (étapes, idées) et la conversation Master ;
+ * les discussions libres restent, sans projet. Le dépôt GitHub n'est jamais touché.
+ */
+export async function deleteProject(id: string): Promise<void> {
+  // select() renvoie les lignes supprimées : 0 ligne = rien n'a été effacé (déjà supprimé ou droit refusé par la RLS).
+  const { data, error } = await client().from('projects').delete().eq('id', id).select('id');
+  if (error) throw new Error(`Le projet n’a pas pu être supprimé : ${error.message}`);
+  if (!data || data.length === 0) throw new Error('Le projet n’a pas pu être supprimé : il est introuvable ou déjà supprimé.');
+}
+
+/** Nombre d'étapes (écrites par le Master) et d'idées (d'Antoine) d'un projet, pour la confirmation de suppression. */
+export async function countProjectNotes(projectId: string): Promise<{ steps: number; ideas: number }> {
+  const db = client();
+  const count = async (kind: NoteKind) => {
+    const { count: n, error } = await db
+      .from('notes')
+      .select('id', { count: 'exact', head: true })
+      .eq('project_id', projectId)
+      .eq('kind', kind);
+    if (error) throw error;
+    return n ?? 0;
+  };
+  const [steps, ideas] = await Promise.all([count('step'), count('idea')]);
+  return { steps, ideas };
+}
+
 /** Chantiers d'un projet (la table s'appelle toujours « tasks »), dans l'ordre d'affichage : ce qui attend Antoine d'abord. */
 export async function listTasks(projectId: string): Promise<Task[]> {
   const { data, error } = await client()
