@@ -28,8 +28,9 @@ const BADGES: Record<AiLevel, string> = {
 };
 
 /**
- * Gemini (Antigravity) lit-il le dossier du code du projet comme Claude ? Oui : le moteur lui prépare le même dossier depot/
- * en lecture seule et le lance avec les options de lecture seule du serveur (voir engine/src/tools/antigravity.ts).
+ * Gemini (Antigravity) peut-il lire le dossier du code du projet ? Oui, mais seulement si le serveur le lance avec des
+ * options de lecture seule (variable IA_MASTER_AGY_READONLY_ARGS, voir engine/src/tools/antigravity.ts) : sans elles, le
+ * moteur ne lui donne pas le code. L'écran ne peut pas le savoir : la mention dit donc « à activer sur le serveur ».
  */
 export const GEMINI_READS_CODE = true;
 
@@ -52,7 +53,7 @@ function advice(level: AiLevel, text: string, rank: number, selectable = true): 
   return { level, badge: BADGES[level], text, selectable, rank };
 }
 
-const CODE_LINE = GEMINI_READS_CODE ? 'lit le code du projet en lecture seule' : 'ne lit pas encore le code du projet';
+const CODE_LINE = GEMINI_READS_CODE ? 'lit le code du projet en lecture seule (à activer sur le serveur)' : 'ne lit pas encore le code du projet';
 
 /** Conseil sur une IA (outil + modèle) pour un rôle. Un modèle inconnu est jugé comme les autres modèles de son outil. */
 export function adviceFor(role: AiRole, tool: EngineTool | string, model?: string | null): AiAdvice {

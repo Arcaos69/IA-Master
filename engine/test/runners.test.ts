@@ -105,14 +105,14 @@ Deno.test('Antigravity : long message passé par un fichier', async () => {
 
 Deno.test('Antigravity : options de lecture seule du serveur ajoutées au lancement, absentes si non configurées', async () => {
   assertEquals(antigravityReadOnlyArgs(undefined), []);
-  assertEquals(antigravityReadOnlyArgs('  --approval-mode   plan '), ['--approval-mode', 'plan']);
-  Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', '--approval-mode plan');
+  assertEquals(antigravityReadOnlyArgs('  --option-a   b '), ['--option-a', 'b']);
+  Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', '--option-a b');
   try {
-    assertStringIncludes((await run(agy)).log, '--approval-mode plan');
+    assertStringIncludes((await run(agy)).log, '--option-a b');
   } finally {
     Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
   }
-  assertEquals((await run(agy)).log.includes('--approval-mode'), false);
+  assertEquals((await run(agy)).log.includes('--option-a'), false);
 });
 
 Deno.test('Détection : comptes connectés ou non', async () => {

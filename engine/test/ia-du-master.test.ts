@@ -122,7 +122,16 @@ Deno.test('Master sur Gemini : accepté aussi, sans niveau de réflexion', async
   assertEquals(calls[0].effort, null);
 });
 
-Deno.test('Master sur Gemini : la note du dossier depot/ en lecture seule est jointe au message', async () => {
+Deno.test('Master sur Gemini : la note du dossier depot/ en lecture seule est jointe au message (options du serveur définies)', async () => {
+  Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', '--option-de-test');
+  try {
+    await masterGeminiReadsCode();
+  } finally {
+    Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+  }
+});
+
+async function masterGeminiReadsCode() {
   const { job, store } = masterJob(gemini, '');
   const calls: ToolRequest[] = [];
   const outcome = await processJob(
@@ -150,7 +159,7 @@ Deno.test('Master sur Gemini : la note du dossier depot/ en lecture seule est jo
   assertStringIncludes(sent, 'dossier depot/');
   assertStringIncludes(sent, 'n’invente jamais son contenu');
   assertEquals(sent.includes('Tu ne peux PAS lire'), false);
-});
+}
 
 Deno.test('chantiers et ancien pilotage : toujours refusés aux IA gratuites', async () => {
   for (const kind of ['worker', 'pilot']) {

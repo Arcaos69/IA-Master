@@ -45,11 +45,11 @@ test('conseils du Master : Opus conseillé, Sonnet bien, Gemini correct, Groq et
   assert.ok(adviceFor('master', 'antigravity').rank > adviceFor('master', 'groq').rank);
 });
 
-test('Gemini en Master : lit le code du projet en lecture seule, plus de « ne lit pas encore »', () => {
+test('Gemini en Master : peut lire le code en lecture seule, mention « à activer sur le serveur » (vraie dans les deux cas)', () => {
   const text = adviceFor('master', 'antigravity').text;
   assert.equal(GEMINI_READS_CODE, true);
   assert.match(text, /suit moins bien les consignes/);
-  assert.match(text, /lit le code du projet en lecture seule/);
+  assert.match(text, /lit le code du projet en lecture seule \(à activer sur le serveur\)/);
   assert.doesNotMatch(text, /ne lit pas encore/);
   // Groq et OpenRouter, eux, ne lisent toujours pas le code.
   assert.match(adviceFor('master', 'groq').text, /ne lit pas le code du projet/);

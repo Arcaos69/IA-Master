@@ -5,8 +5,9 @@ import { num, parseJsonLine, str, type ToolEvent } from '../events.ts';
 
 /**
  * Options de lecture seule données à Gemini quand il lit le code du projet (Master, discussion avec accès au dépôt).
- * Elles viennent de la variable IA_MASTER_AGY_READONLY_ARGS du serveur (ex. « --approval-mode plan »), car elles dépendent
- * de la version d'Antigravity CLI installée : une option inconnue ferait échouer chaque réponse. Vide par défaut.
+ * Elles viennent de la variable IA_MASTER_AGY_READONLY_ARGS du serveur (à choisir dans `agy --help` du serveur), car elles dépendent
+ * de la version d'Antigravity CLI installée : une option inconnue ferait échouer chaque réponse. Vide par défaut : dans ce
+ * cas Gemini ne reçoit PAS le code du projet (voir readsPilotCode dans depot.ts).
  * Découpage simple par espaces (pas de guillemets).
  */
 export function antigravityReadOnlyArgs(raw: string | undefined = Deno.env.get('IA_MASTER_AGY_READONLY_ARGS')): string[] {

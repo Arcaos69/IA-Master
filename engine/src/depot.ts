@@ -1,6 +1,6 @@
 // Code du dépôt GitHub pour la conversation de pilotage : une copie en LECTURE dans le dossier « depot/ » du dossier
 // de travail du projet. Claude Code la lit avec Read, Grep et Glob (il n'a ni Bash, ni Edit, ni Write : voir tools/claude.ts).
-// Gemini (Antigravity) la lit avec ses outils de lecture, lancé avec les options de lecture seule (voir tools/antigravity.ts).
+// Gemini (Antigravity) la lit seulement si le serveur lui impose des options de lecture seule (voir tools/antigravity.ts).
 //
 // Comment le jeton reste protégé :
 //   - le moteur ne reçoit JAMAIS le jeton GitHub d'Antoine. Il reste dans Vault, côté fonction « github » ;
@@ -11,7 +11,6 @@
 import {
   buildPilotCodeNote,
   type EngineProfile,
-  GEMINI_READS_CODE,
   type GithubActivity,
   parseRepoUrl,
   PILOT_CODE_DIR,
@@ -22,6 +21,7 @@ import {
 import { join } from './config.ts';
 import type { ChatInfo } from './job.ts';
 import { resolveCommand } from './process.ts';
+import { antigravityReadOnlyArgs } from './tools/antigravity.ts';
 import { redact, safeError } from './redact.ts';
 import type { Db } from './supabase.ts';
 
@@ -273,7 +273,7 @@ export const MASTER_NO_REPO_NOTE =
   'dans Réglages si ce n’est pas fait.';
 
 /**
- * Note du Master quand son IA ne peut pas lire le dossier du code (Groq, OpenRouter) : il écrit quand même des
+ * Note du Master quand son IA ne peut pas lire le dossier du code (Groq, OpenRouter, et Gemini sans options de lecture seule) : il écrit quand même des
  * prompts de chantier complets, à partir de la conversation et de l'état des chantiers. Elle remplace la phrase du
  * contexte qui parle du dossier depot/.
  */
@@ -285,9 +285,13 @@ export const MASTER_NO_CODE_ACCESS_NOTE =
   'Claude Code de commencer par lire lui-même le code concerné pour trouver les bons fichiers. Si une information sur le ' +
   'code te manque et que ça compte, demande-la à Antoine.';
 
-/** Outils qui lisent le dossier depot/ : Claude Code (Read, Grep, Glob) et Gemini (outils de lecture d'Antigravity). */
-export function readsPilotCode(tool: string): boolean {
-  return tool === 'claude' || (GEMINI_READS_CODE && tool === 'antigravity');
+/**
+ * Outils qui lisent le dossier depot/ : Claude Code (Read, Grep, Glob : aucune écriture possible) et Gemini SEULEMENT si
+ * le serveur lui impose des options de lecture seule (IA_MASTER_AGY_READONLY_ARGS non vide). Sans elles, Antigravity
+ * pourrait écrire ou lancer des commandes à partir de texte venu du dépôt : il garde alors le comportement d'avant.
+ */
+export function readsPilotCode(tool: string, geminiReadOnlyArgs: string[] = antigravityReadOnlyArgs()): boolean {
+  return tool === 'claude' || (tool === 'antigravity' && geminiReadOnlyArgs.length > 0);
 }
 
 /** Consigne ajoutée à la note de Gemini : lire pour de vrai, sans rien modifier ni inventer. */

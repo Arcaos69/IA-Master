@@ -10,6 +10,7 @@ import {
   githubCaller,
   GEMINI_CODE_READING_NOTE,
   preparePilotCode,
+  MASTER_NO_CODE_ACCESS_NOTE,
   MASTER_NO_REPO_NOTE,
   sanitizeTree,
   type SyncDeps,
@@ -480,7 +481,32 @@ Deno.test('pilotage : rien à dire hors pilotage, hors Claude Code, ou sans dép
   }
 });
 
-Deno.test('Gemini en Master : même dossier depot/ en lecture seule que Claude, avec la consigne de lecture', async () => {
+/** Exécute `fn` avec (ou sans) les options de lecture seule d'Antigravity définies sur le serveur. */
+async function withAgyReadOnly<T>(value: string | null, fn: () => Promise<T>): Promise<T> {
+  const before = Deno.env.get('IA_MASTER_AGY_READONLY_ARGS');
+  if (value === null) Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+  else Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', value);
+  try {
+    return await fn();
+  } finally {
+    if (before === undefined) Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+    else Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', before);
+  }
+}
+
+Deno.test('Gemini sans options de lecture seule du serveur : pas de code, comme avant (défaut sûr)', async () => {
+  for (const value of [null, '', '   ']) {
+    await withAgyReadOnly(value, async () => {
+      const github: GithubCall = () => Promise.reject(new Error('ne doit pas être appelé'));
+      const base = pilotSetup(github).deps;
+      assertEquals(await preparePilotCode({ ...base, chat: { ...pilotChat, kind: 'master' }, profile: gemini }), MASTER_NO_CODE_ACCESS_NOTE);
+      assertEquals(await preparePilotCode({ ...base, profile: gemini }), null);
+    });
+  }
+});
+
+Deno.test('Gemini en Master : même dossier depot/ en lecture seule que Claude, avec la consigne de lecture', () =>
+  withAgyReadOnly('--option-de-test', async () => {
   const synced: unknown[] = [];
   const github: GithubCall = (body) =>
     Promise.resolve(
@@ -514,7 +540,7 @@ Deno.test('Gemini en Master : même dossier depot/ en lecture seule que Claude, 
     github: () => Promise.resolve({ ok: false, code: 'not_connected', message: 'GitHub n’est pas connecté.' }),
   });
   assertFalse((off ?? '').includes(GEMINI_CODE_READING_NOTE));
-});
+}));
 
 Deno.test('Master sans dépôt relié : il le sait et sait quoi demander à Antoine', async () => {
   const github: GithubCall = () => Promise.reject(new Error('ne doit pas être appelé'));
