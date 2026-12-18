@@ -28,7 +28,7 @@ import {
 
 import type { ChantierStore } from './chantier-store.ts';
 import { join } from './config.ts';
-import type { GithubCall } from './depot.ts';
+import { type GithubCall, NOT_CONNECTED } from './depot.ts';
 import {
   cloneForChantier,
   commitAll,
@@ -85,7 +85,12 @@ export type WorkerOutcome =
   /** Le compte était presque au bout : une reprise est programmée, le chantier attend. */
   | { kind: 'paused' }
   /** Aucune IA capable de modifier le code n'est prête : le chantier reste en file avec cette explication. */
-  | { kind: 'blocked'; message: string };
+  | { kind: 'blocked'; message: string }
+  /** GitHub n'est plus connecté (not_connected / reconnect) : le chantier attend, sans échec ni tentative comptée. */
+  | { kind: 'github_off'; message: string };
+
+/** Texte donné au Master et posé sur le chantier tant que GitHub est déconnecté. */
+export const GITHUB_OFF_MESSAGE = 'GitHub est déconnecté : reconnecte GitHub dans Réglages, le chantier repartira tout seul.';
 
 const failed = (message: string): WorkerOutcome => ({ kind: 'failed', message });
 
@@ -218,7 +223,12 @@ async function fetchWithRetry(deps: WorkerDeps, code: string, defaultBranch: str
 // Un passage complet
 // ---------------------------------------------------------------------------
 
-export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSignal): Promise<WorkerOutcome> {
+export async function runChantier(
+  deps: WorkerDeps,
+  task: Task,
+  signal: AbortSignal,
+  opts: { afterGithubOff?: boolean } = {},
+): Promise<WorkerOutcome> {
   const { store, git, github } = deps;
   const project = await store.project(task.project_id);
   const repo = project ? parseRepoUrl(project.repo_url) : null;
@@ -234,7 +244,10 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   let fetchState: FetchState | null = null;
   {
     const credentials = await github({ action: 'push_token', task_id: task.id });
-    if (!credentials.ok) return failed(`GitHub : ${credentials.message}`);
+    if (!credentials.ok) {
+      if (NOT_CONNECTED.has(credentials.code)) return { kind: 'github_off', message: GITHUB_OFF_MESSAGE };
+      return failed(`GitHub : ${credentials.message}`);
+    }
     const token = String(credentials.data.token ?? '');
     defaultBranch = String(credentials.data.default_branch ?? '');
     if (!token || !defaultBranch) return failed('GitHub n’a pas donné les accès nécessaires au chantier.');
@@ -265,10 +278,28 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   }
   if (signal.aborted) return { kind: 'cancelled' };
 
+  // Reprise après une poussée finale refusée faute de GitHub : le travail de Claude Code est fini (et committé),
+  // inutile de le relancer : on repart de son dernier résumé.
+  const knownProject = project;
+  let summary = '';
+  let resumed = false;
+  if (opts.afterGithubOff && task.worker_chat_id) {
+    const prev = await store.lastMessage(task.worker_chat_id);
+    if (prev?.role === 'assistant' && prev.status === 'done') {
+      summary = redact(prev.content ?? '');
+      resumed = true;
+    }
+  }
+  if (!resumed) {
+    const outcome = await claudePass();
+    if (outcome) return outcome;
+  }
+
+  async function claudePass(): Promise<WorkerOutcome | null> {
   // 2. Le kit Claude Code d'Antoine (s'il est activé pour ce projet) et les fichiers qui ne partent jamais dans la PR.
   try {
     await excludeLocally(code, ALWAYS_EXCLUDED);
-    if (project.claude_kit) await installKit(code);
+    if (knownProject.claude_kit) await installKit(code);
   } catch (e) {
     deps.log(`↳ Kit non installé : ${safeError(e, 160)}`);
   }
@@ -284,7 +315,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   const chosen = resolveAi('worker', deps.profiles(), saved);
   if (!chosen.ok) return { kind: 'blocked', message: chosen.message };
   if (chosen.notice) deps.log(`↳ ${chosen.notice}`);
-  const chatId = await ensureWorkerChat(deps, task, project, chosen.model);
+  const chatId = await ensureWorkerChat(deps, task, knownProject, chosen.model);
   const last = await store.lastMessage(chatId);
   if (!last || last.role !== 'user') await store.addMessage(chatId, { role: 'user', content: WORKER_CONTINUE_PROMPT });
   const chat = await deps.jobStore.loadChat(chatId);
@@ -343,7 +374,9 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
   if (outcome === 'scheduled' && !signal.aborted) return { kind: 'paused' };
   if (signal.aborted || seen.status === 'cancelled') return { kind: 'cancelled' };
   if (seen.status !== 'done') return failed(`Claude Code s’est arrêté : ${redact(seen.error ?? 'raison inconnue')}`);
-  const summary = redact(seen.content);
+  summary = redact(seen.content);
+  return null;
+  }
 
   // 4. Committer, vérifier, pousser, ouvrir la PR.
   const problems: string[] = [];
@@ -380,6 +413,7 @@ export async function runChantier(deps: WorkerDeps, task: Task, signal: AbortSig
       } else {
         diff = redact(diff);
         const pushed = await pushAndOpenPr(deps, task, code, summary);
+        if (pushed.githubOff) return { kind: 'github_off', message: GITHUB_OFF_MESSAGE };
         problems.push(...pushed.problems);
         prNumber = pushed.number;
         prUrl = pushed.url;
@@ -410,10 +444,14 @@ async function pushAndOpenPr(
   task: Task,
   code: string,
   summary: string,
-): Promise<{ problems: string[]; number: number | null; url: string }> {
-  const out = { problems: [] as string[], number: null as number | null, url: '' };
+): Promise<{ problems: string[]; number: number | null; url: string; githubOff?: boolean }> {
+  const out = { problems: [] as string[], number: null as number | null, url: '', githubOff: false };
   const credentials = await deps.github({ action: 'push_token', task_id: task.id });
   if (!credentials.ok) {
+    if (NOT_CONNECTED.has(credentials.code)) {
+      out.githubOff = true;
+      return out;
+    }
     out.problems.push(`Poussée impossible : ${credentials.message}`);
     return out;
   }

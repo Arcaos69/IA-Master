@@ -589,6 +589,10 @@ export type Database = {
         Args: { p_owner: string; p_token: string; p_refresh: string | null; p_expires_at: string | null };
         Returns: boolean;
       };
+      /** Réservé au service_role : réserve le rafraîchissement du jeton (vrai pour un seul appel à la fois). */
+      claim_github_refresh: { Args: { p_owner: string; p_hold_s: number }; Returns: boolean };
+      /** Réservé au service_role : rend le verrou de rafraîchissement après un échec. */
+      release_github_refresh: { Args: { p_owner: string }; Returns: undefined };
       /** Réservé au service_role : déconnecte GitHub (ligne, secrets Vault, demande en cours). */
       delete_github_connection: { Args: { p_owner: string }; Returns: boolean };
     };

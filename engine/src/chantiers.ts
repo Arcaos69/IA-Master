@@ -39,6 +39,8 @@ export type ManagerDeps = Omit<WorkerDeps, 'busyProfiles' | 'onProfile'> & {
   mergeRetryMs?: number;
   /** Au bout de ce délai sans tests terminés, la fusion est abandonnée (le Master est prévenu). */
   mergeGiveUpMs?: number;
+  /** Délai entre deux vérifications de GitHub pour un chantier qui l'attend (5 min par défaut). */
+  githubRetryMs?: number;
   pollMs?: number;
   now?: () => number;
   /** Délai sans aucun mouvement au bout duquel une file qui attend une décision est dite bloquée (15 min par défaut). */
@@ -95,6 +97,7 @@ export function pickMasterProfile(
 }
 
 const RETRY_MS = 60_000;
+const GITHUB_RETRY_MS = 5 * 60_000;
 const GIVE_UP_MS = 45 * 60_000;
 const MERGED_RECENT_MS = 3 * 24 * 3_600_000;
 const POLL_MS = 10_000;
@@ -230,6 +233,13 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     if (row) log(`⏸ Chantier « ${task.title} » arrêté : travail gardé, il reprendra quand Antoine le reprendra.`);
   }
 
+  /** Chantiers qui attendent GitHub : id → heure (ms) de la prochaine vérification (push_token au lancement). */
+  const githubWait = new Map<string, number>();
+  /** Ceux dont la poussée finale a été refusée : à la reprise, Claude Code n'est pas relancé. */
+  const githubResume = new Set<string>();
+  /** Chantiers déjà signalés au Master faute de GitHub (une seule fois tant que cela dure). */
+  const githubTold = new Set<string>();
+
   async function finish(task: Task, outcome: WorkerOutcome): Promise<void> {
     if (outcome.kind === 'cancelled') {
       // Abandonné par Antoine ou le Master : le dossier ne sert plus. Arrêt du moteur : rien à faire, le chantier repartira.
@@ -244,6 +254,27 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '' });
       return;
     }
+    if (outcome.kind === 'github_off') {
+      // GitHub déconnecté : comme une pause, le dossier, la session et le commit restent, et le passage ne compte pas.
+      // Le chantier ne réessaie qu'après GITHUB_RETRY_MS (voir tick) ; le Master est prévenu une seule fois, sans réveil.
+      const current = await store.task(task.id);
+      if (current?.run_state !== 'running') return;
+      githubWait.set(task.id, now() + (deps.githubRetryMs ?? GITHUB_RETRY_MS));
+      githubResume.add(task.id);
+      await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: outcome.message, attempt: Math.max(0, current.attempt - 1) });
+      if (!githubTold.has(task.id)) {
+        githubTold.add(task.id);
+        log(`⏸ Chantier « ${task.title} » en attente : ${outcome.message}`);
+        const master = await store.masterChat(task.project_id);
+        const known = master
+          ? (await store.recentMessages(master.id, 30)).some((m) => m.kind === 'event' && m.chantier_id === task.id && m.content.includes(outcome.message))
+          : false;
+        if (!known) await announce(task, outcome.message, 'event', false);
+      }
+      return;
+    }
+    githubTold.delete(task.id);
+    githubResume.delete(task.id);
     if (outcome.kind === 'blocked') {
       // Plus d'IA capable de faire des chantiers (elle a disparu entre le tick et le lancement) : retour en file, expliqué.
       await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: outcome.message });
@@ -269,10 +300,12 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     const ctrl = new AbortController();
     running.set(task.id, ctrl);
     log(`→ Chantier « ${task.title} » lancé (tentative ${task.attempt}).`);
+    const afterGithubOff = githubResume.has(task.id);
+    githubWait.delete(task.id);
     const run = (async () => {
       let outcome: WorkerOutcome;
       try {
-        outcome = await runChantier(worker, task, ctrl.signal);
+        outcome = await runChantier(worker, task, ctrl.signal, { afterGithubOff });
       } catch (e) {
         outcome = { kind: 'failed', message: `Erreur inattendue : ${safeError(e)}` };
       }
@@ -455,7 +488,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       const inQueue = await store.queuedTasks();
       await trackPauses(inQueue).catch((e) => log(`Pauses non annoncées : ${safeError(e)}`));
       // Un chantier en pause (Antoine) ne démarre jamais ; il peut l'être en même temps qu'une reprise programmée : il faut les deux levées.
-      const { ready: queued, waiting, deps: waited } = await withoutWaiting(inQueue.filter((t) => !held.has(t.id) && !t.paused_at));
+      const { ready: queued, waiting, deps: waited } = await withoutWaiting(inQueue.filter((t) => !held.has(t.id) && !t.paused_at && (githubWait.get(t.id) ?? 0) <= now()));
       await stalledQueueTick(waiting, waited).catch((e) => log(`File bloquée non vérifiée : ${safeError(e)}`));
       // Aucune IA capable de modifier le code : les chantiers restent en file, avec l'explication (une seule fois pour le Master).
       if (queued.length > 0 && !(await workerAvailable(queued))) return;

@@ -153,6 +153,44 @@ end;
 $$;
 set local role service_role;
 
+-- Verrou de rafraîchissement : un seul appel le prend, le suivant attend ; il se rend, expire seul, et le nouveau jeton le lève.
+do $$
+begin
+  assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15), 'le premier prend le verrou';
+  assert not public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15), 'le second attend';
+  assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e2', 15), 'un autre utilisateur n''est pas gêné';
+  perform public.release_github_refresh('00000000-0000-0000-0000-0000000000e1');
+  assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15), 'verrou rendu : on peut le reprendre';
+  assert public.update_github_token('00000000-0000-0000-0000-0000000000e1', 'gho_jeton_rafraichi_654321', null, now() + interval '8 hours');
+  assert (select refreshing_until from public.github_connections where owner_id = '00000000-0000-0000-0000-0000000000e1') is null, 'nouveau jeton : verrou levé';
+  assert (select refresh_token from public.get_github_credentials('00000000-0000-0000-0000-0000000000e1')) = 'ghr_nouveau_refresh_123456', 'sans nouveau refresh_token, l''ancien reste';
+  assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15);
+end;
+$$;
+-- Le service_role n'écrit pas dans la table : le verrou expiré se simule depuis le rôle d'administration.
+reset role;
+update public.github_connections set refreshing_until = now() - interval '1 second' where owner_id = '00000000-0000-0000-0000-0000000000e1';
+set local role service_role;
+do $$
+begin
+  assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15), 'verrou expiré : repris';
+  perform public.release_github_refresh('00000000-0000-0000-0000-0000000000e1');
+  assert not public.claim_github_refresh('00000000-0000-0000-0000-0000000000ff', 15), 'inconnu : faux';
+end;
+$$;
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000e1';
+do $$
+begin
+  begin perform public.claim_github_refresh(auth.uid(), 15); raise exception 'e1 prend le verrou'; exception when insufficient_privilege then null; end;
+  begin perform public.release_github_refresh(auth.uid()); raise exception 'e1 rend le verrou'; exception when insufficient_privilege then null; end;
+  begin perform refreshing_until from public.github_connections; raise exception 'refreshing_until lisible'; exception when insufficient_privilege then null; end;
+end;
+$$;
+reset role;
+set local role service_role;
+
 -- Reconnexion sans jeton de rafraîchissement : l'ancien secret est supprimé.
 select public.save_github_connection(
   '00000000-0000-0000-0000-0000000000e1', 'gho_sans_refresh_abcdefgh', null, 'antoine-d', '', array['repo'], null);
