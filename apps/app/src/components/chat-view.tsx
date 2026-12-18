@@ -1,5 +1,8 @@
 import {
   attachmentKind,
+  canEditMessage,
+  editNotices,
+  messagesRemovedByEdit,
   compareMessages,
   defaultChoice,
   steerClaudeChoice,
@@ -68,6 +71,7 @@ import { Composer, type PendingFile, type QuickAction } from '@/components/compo
 import { VoiceConversation } from '@/components/voice-conversation';
 import { MessageAttachments } from '@/components/message-attachments';
 import { MessageEntrance } from '@/components/message-entrance';
+import { EditBox, EditButton } from '@/components/message-edit';
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, type QuestionAnswer, ReportCard } from '@/components/master-parts';
 import { type GivenAnswer, QuestionPanel } from '@/components/question-parts';
@@ -85,6 +89,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { useAiChoice } from '@/lib/ai-choices';
 import {
   deleteChat,
+  editMessage,
   getChat,
   listMessages,
   sendMessage,
@@ -323,7 +328,12 @@ export function ChatView({
       loaded.current = false;
       reload();
     }, 0);
-    const stop = watchChat(chatId, (m) => setMessages((list) => mergeMessage(list, m)));
+    const stop = watchChat(
+      chatId,
+      (m) => setMessages((list) => mergeMessage(list, m)),
+      // Messages retirés par une modification (sur cet appareil ou un autre).
+      (id) => setMessages((list) => (list.some((m) => m.id === id) ? list.filter((m) => m.id !== id) : list)),
+    );
     return () => {
       clearTimeout(first);
       stop();
@@ -652,6 +662,42 @@ export function ChatView({
     return true;
   }
 
+  // Modifier un message d'Antoine : le serveur remplace le texte, retire la suite et relance la réponse.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const startEdit = useCallback((id: string) => {
+    setEditError(null);
+    setEditingId(id);
+  }, []);
+  const cancelEdit = useCallback(() => setEditingId(null), []);
+  async function submitEdit(m: ChatMessage, content: string) {
+    if (!target || !choice || editBusy) return;
+    setEditBusy(true);
+    setEditError(null);
+    try {
+      const removed = new Set(messagesRemovedByEdit(messagesRef.current, m.id).map((x) => x.id));
+      await editMessage({
+        messageId: m.id,
+        content,
+        engineId: target.engineId,
+        profileId: target.profile.id,
+        model: choice.model,
+      });
+      // Les messages retirés partent tout de suite (même ceux plus anciens que la fenêtre relue) ; le reste vient du serveur.
+      setMessages((list) => list.filter((x) => !removed.has(x.id)));
+      setEditingId(null);
+      atEnd.current = true;
+      setAway(false);
+      setFresh(false);
+      await reload();
+    } catch (e) {
+      setEditError(errorMessage(e));
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
   function retry(entry: LocalEntry) {
     atEnd.current = true;
     deliver(entry);
@@ -861,10 +907,25 @@ export function ChatView({
             if (m.kind === 'report') return <ReportCardMemo key={key} message={m} />;
             if (m.kind === 'event') return <AutoNoteMemo key={key} message={m} />;
             if (reactionOnly.has(m.id)) return null;
+            // Jamais sur un message automatique, une session de travail, ni pendant une réponse (voir canEditMessage).
+            const canEdit = !local && !readOnly && !!chat && !!target && !!choice && !active && !sending && canEditMessage(chat, m, messages);
+            const editing = canEdit && editingId === m.id;
             return (
               <MessageEntrance key={key} known={known} ids={[key, m.id]} mine={m.role === 'user'}>
                 <Bubble
                   message={m}
+                  onEdit={canEdit ? startEdit : undefined}
+                  edit={
+                    editing && chat
+                      ? {
+                          notices: editNotices(chat, messagesRemovedByEdit(messages, m.id).length),
+                          busy: editBusy,
+                          error: editError,
+                          onCancel: cancelEdit,
+                          onSubmit: (t) => void submitEdit(m, t),
+                        }
+                      : undefined
+                  }
                   label={profileLabel(m.profile_id, m.engine_id)}
                   engineOnline={engineOnlineById(m.engine_id)}
                   master={master}
@@ -1017,8 +1078,20 @@ const Bubble = memo(function Bubble({
   failed,
   onRetry,
   onDiscard,
+  onEdit,
+  edit,
 }: {
   message: ChatMessage;
+  /** Présent seulement si ce message d'Antoine peut être modifié. */
+  onEdit?: (messageId: string) => void;
+  /** Présent pendant la modification de ce message : le champ remplace la bulle. */
+  edit?: {
+    notices: string[];
+    busy: boolean;
+    error: string | null;
+    onCancel: () => void;
+    onSubmit: (text: string) => void;
+  };
   /** Emoji posé par le Master sur ce message d'Antoine. */
   reaction?: ReactionEmoji;
   /** Aperçus locaux des photos qu'Antoine vient d'envoyer (affichées sans attendre le réseau). */
@@ -1062,14 +1135,24 @@ const Bubble = memo(function Bubble({
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}
       style={[styles.bubbleRow, mine && styles.mineRow]}>
-      <View style={[styles.bubbleColumn, master && !mine && styles.bubbleWide, mine && styles.mineColumn]}>
+      <View style={[styles.bubbleColumn, master && !mine && styles.bubbleWide, mine && styles.mineColumn, edit && styles.editColumn]}>
       {message.attachments?.length ? (
         <View style={failed && styles.dim}>
           <MessageAttachments attachments={message.attachments} mine={mine} previews={previews} />
         </View>
       ) : null}
-      {/* Antoine qui n'envoie que des fichiers : pas de bulle vide sous les pièces jointes. */}
-      {mine && !content && !userLabel ? null : (
+      {edit ? (
+        <EditBox
+          initial={message.content ?? ''}
+          attachmentCount={message.attachments?.length ?? 0}
+          notices={edit.notices}
+          busy={edit.busy}
+          error={edit.error}
+          onCancel={edit.onCancel}
+          onSubmit={edit.onSubmit}
+        />
+      ) : /* Antoine qui n'envoie que des fichiers : pas de bulle vide sous les pièces jointes. */
+      mine && !content && !userLabel ? null : (
       <ThemedView
         type={mine ? undefined : 'backgroundElement'}
         style={[styles.bubble, mine && styles.mine, failed && styles.dim]}
@@ -1134,9 +1217,15 @@ const Bubble = memo(function Bubble({
           </Pressable>
         </View>
       ) : null}
-      {copyText && !failed ? (
+      {!edit && !failed && (copyText || onEdit || message.edited_at) ? (
         <View style={[styles.actions, mine && styles.actionsMine, !actionsVisible && styles.actionsHidden]}>
-          <CopyButton text={copyText} label={mine ? 'Copier ton message' : 'Copier le message'} />
+          {mine && message.edited_at ? (
+            <ThemedText type="small" themeColor="textSecondary" style={styles.edited}>
+              modifié
+            </ThemedText>
+          ) : null}
+          {onEdit ? <EditButton onPress={() => onEdit(message.id)} /> : null}
+          {copyText ? <CopyButton text={copyText} label={mine ? 'Copier ton message' : 'Copier le message'} /> : null}
         </View>
       ) : null}
       </View>
@@ -1245,7 +1334,9 @@ const styles = StyleSheet.create({
     borderWidth: 2,
   },
   reactionEmoji: { fontSize: 15, lineHeight: 20 },
-  actions: { flexDirection: 'row', paddingTop: Spacing.one },
+  actions: { flexDirection: 'row', alignItems: 'center', paddingTop: Spacing.one },
+  edited: { marginRight: Spacing.two },
+  editColumn: { width: '100%' },
   actionsMine: { justifyContent: 'flex-end' },
   actionsHidden: { opacity: 0 },
   mine: { backgroundColor: Accent.primary },
