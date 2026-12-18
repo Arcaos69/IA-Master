@@ -432,7 +432,7 @@ Deno.test('projet sans dépôt, ou aucun compte Claude prêt, ou seulement Gemin
     assertEquals(onlyGemini.requests.length, 0);
     // Le chantier reste en file (il repartira dès qu'un compte Claude sera prêt), expliqué, le Master prévenu une seule fois.
     assertEquals(onlyGemini.mem.stateOf(ID1), 'queued');
-    assertStringIncludes(onlyGemini.mem.tasks.get(ID1)!.attention, 'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant). Gemini arrive bientôt.');
+    assertStringIncludes(onlyGemini.mem.tasks.get(ID1)!.attention, 'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant), ou Gemini si ton serveur l’autorise pour les chantiers.');
     assertEquals(onlyGemini.mem.tasks.get(ID1)!.attempt, 0);
     await onlyGemini.run();
     await onlyGemini.run();
@@ -1051,6 +1051,66 @@ Deno.test('chantier : un choix impossible (Groq) est ignoré, jamais de repli su
     await h.run();
     assertEquals(h.mem.stateOf(ID1), 'reported');
     assertEquals([h.requests[0].profile.id, h.requests[0].model], ['claude-1', 'sonnet']);
+  } finally {
+    await h.clean();
+  }
+});
+
+const geminiReady: EngineProfile = { ...gemini, worker_ready: true };
+const geminiChoice: Partial<AiChoice> = { worker_tool: 'antigravity', worker_profile_id: 'antigravity', worker_model: null };
+
+Deno.test('chantier Gemini (activé par le serveur et choisi) : travail, commit, PR, rapport, puis correction dans la même session', async () => {
+  const h = await harness({
+    profiles: [claude1, geminiReady],
+    choice: geminiChoice,
+    script: (req, call) => Deno.writeTextFileSync(`${req.cwd}/${call === 1 ? 'connexion' : 'correction'}.ts`, `export const n = ${call};\n`),
+  });
+  try {
+    h.queue(ID1, 'Avec Gemini');
+    await h.run();
+    const first = h.mem.tasks.get(ID1)!;
+    assertEquals(first.run_state, 'reported');
+    assertEquals(h.requests[0].profile.tool, 'antigravity');
+    assertEquals(h.requests[0].mode, 'worker');
+    assertStringIncludes(h.requests[0].systemContext ?? '', 'Tu es Gemini');
+    assertEquals(h.github.filter((g) => g.action === 'pr').length, 1);
+    assertEquals((await sh(h.remote, 'rev-list', '--count', `main..${first.branch}`)).trim(), '1');
+    assertEquals(filesContaining(h.root, [TOKEN, B64]), []);
+
+    await h.mem.store.addMessage(first.worker_chat_id!, { role: 'user', content: 'Corrige le test X.' });
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued', attention: '' });
+    await h.run();
+    const second = h.mem.tasks.get(ID1)!;
+    assertEquals(second.run_state, 'reported');
+    assertEquals(second.attempt, 2);
+    assertEquals(h.requests[1].profile.tool, 'antigravity');
+    assertEquals(h.requests[1].resume, 'sess-1', 'même conversation Gemini');
+    assertStringIncludes(h.requests[1].prompt, 'Corrige le test X.');
+    assertEquals((await sh(h.remote, 'rev-list', '--count', `main..${first.branch}`)).trim(), '2');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('chantier : Gemini prêt mais non choisi, jamais utilisé (Claude par défaut)', async () => {
+  const h = await harness({ profiles: [geminiReady, claude1] });
+  try {
+    h.queue(ID1, 'Défaut Claude');
+    await h.run();
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertEquals(h.requests[0].profile.id, 'claude-1');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('chantier : Gemini choisi mais non activé pour les chantiers, repli sur Claude sans toucher à Gemini', async () => {
+  const h = await harness({ profiles: [gemini, claude1], choice: geminiChoice });
+  try {
+    h.queue(ID1, 'Gemini non activé');
+    await h.run();
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+    assertEquals(h.requests[0].profile.id, 'claude-1');
   } finally {
     await h.clean();
   }

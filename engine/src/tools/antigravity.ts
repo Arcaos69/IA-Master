@@ -14,8 +14,30 @@ export function antigravityReadOnlyArgs(raw: string | undefined = Deno.env.get('
   return (raw ?? '').split(/\s+/).filter(Boolean);
 }
 
-export function antigravityArgs(o: { prompt: string; model?: string | null; conversation?: string | null; readOnlyArgs?: string[] }) {
-  const args = ['-p', o.prompt, '--output-format', 'stream-json', '--print-timeout', '15m', ...(o.readOnlyArgs ?? [])];
+/**
+ * Options de Gemini pour un CHANTIER (il modifie les fichiers du clone et lance les tests), à choisir dans `agy --help`
+ * du serveur : par exemple l'approbation automatique des outils, SANS accès au réseau git ni aux dossiers hors du clone.
+ * Variable IA_MASTER_AGY_WORKER_ARGS. Vide par défaut : sans elle, Gemini ne fait PAS de chantier (jamais d'options
+ * devinées : une option trop permissive ou inconnue serait une faille ou ferait échouer chaque chantier).
+ */
+export function antigravityWorkerArgs(raw: string | undefined = Deno.env.get('IA_MASTER_AGY_WORKER_ARGS')): string[] {
+  return (raw ?? '').split(/\s+/).filter(Boolean);
+}
+
+/** Le serveur a-t-il activé Gemini pour les chantiers ? */
+export function antigravityWorkerReady(raw?: string): boolean {
+  return antigravityWorkerArgs(raw).length > 0;
+}
+
+export function antigravityArgs(o: {
+  prompt: string;
+  model?: string | null;
+  conversation?: string | null;
+  readOnlyArgs?: string[];
+  /** Chantier : options d'écriture (à la place de la lecture seule). */
+  workerArgs?: string[];
+}) {
+  const args = ['-p', o.prompt, '--output-format', 'stream-json', '--print-timeout', o.workerArgs ? '85m' : '15m', ...(o.workerArgs ?? o.readOnlyArgs ?? [])];
   if (o.model) args.push('--model', o.model);
   if (o.conversation) args.push('--conversation', o.conversation);
   return args;

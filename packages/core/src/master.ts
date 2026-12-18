@@ -309,10 +309,15 @@ export const WORKER_PAUSE_RESUME_PROMPT =
 export const isWorkerResumePrompt = (content: string): boolean => content === WORKER_CONTINUE_PROMPT || content === WORKER_PAUSE_RESUME_PROMPT;
 
 /** Contexte de la session Claude Code d'un chantier : ce qu'elle peut faire, ce qu'elle ne fait pas, comment finir. */
-export function buildWorkerContext(input: { project: Pick<Project, 'name' | 'repo_url'>; task: Pick<Task, 'id' | 'title' | 'branch'> }): string {
+export function buildWorkerContext(input: {
+  project: Pick<Project, 'name' | 'repo_url'>;
+  task: Pick<Task, 'id' | 'title' | 'branch'>;
+  /** Nom de l'IA qui travaille (défaut : Claude Code). Les règles sont les mêmes pour toutes. */
+  ai?: string;
+}): string {
   const { project, task } = input;
   return [
-    `Tu es Claude Code et tu travailles sur un chantier du projet « ${project.name} » pour Antoine, dans IA Master.`,
+    `Tu es ${input.ai ?? 'Claude Code'} et tu travailles sur un chantier du projet « ${project.name} » pour Antoine, dans IA Master.`,
     `Chantier : « ${oneLine(task.title, 120)} » [${shortId(task.id)}]. Dépôt : ${project.repo_url || 'non renseigné'}.`,
     `Tu es dans un clone du dépôt, déjà sur ta branche « ${task.branch} ». Le prompt qui suit est ta mission.`,
     '',

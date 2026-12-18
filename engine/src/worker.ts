@@ -108,7 +108,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** Fichiers que le moteur ou Claude Code créent dans le clone et qui n'ont rien à faire dans la PR. */
-const ALWAYS_EXCLUDED = ['.claude/settings.local.json', '.ia-master-*'];
+const ALWAYS_EXCLUDED = ['.claude/settings.local.json', '.ia-master-*', 'message-ia-master.md'];
 
 /** Ajoute des chemins à .git/info/exclude (local au clone : jamais committé, jamais poussé). */
 export async function excludeLocally(codeDir: string, paths: readonly string[]): Promise<void> {
@@ -147,13 +147,14 @@ export async function ensureWorkerChat(
   task: Task,
   project: { name: string; repo_url: string },
   model: string = WORKER_MODEL,
+  ai?: string,
 ): Promise<string> {
   if (task.worker_chat_id) return task.worker_chat_id;
   const chatId = await deps.store.createWorkerChat({
     project_id: task.project_id,
     task_id: task.id,
     title: `Chantier · ${task.title}`.slice(0, 200),
-    system_context: buildWorkerContext({ project, task }),
+    system_context: buildWorkerContext({ project, task, ai }),
     model,
     effort: WORKER_EFFORT,
     engine_id: deps.engineId,
@@ -170,7 +171,7 @@ function prBody(task: Task, summary: string): string {
     truncateMiddle(redact(summary.trim()), 6000) || '(pas de résumé)',
     '',
     '---',
-    'PR ouverte automatiquement par IA Master après le travail de Claude Code.',
+    'PR ouverte automatiquement par IA Master après le travail de l’IA du chantier.',
   ].join('\n');
 }
 
@@ -290,18 +291,19 @@ export async function runChantier(
       resumed = true;
     }
   }
+  /** Nom de l'IA du chantier, pour les messages (Claude Code tant que le choix n'est pas résolu). */
+  let aiLabel = 'Claude Code';
   if (!resumed) {
     const outcome = await claudePass();
     if (outcome) return outcome;
   }
 
   async function claudePass(): Promise<WorkerOutcome | null> {
-  // 2. Le kit Claude Code d'Antoine (s'il est activé pour ce projet) et les fichiers qui ne partent jamais dans la PR.
+  // 2. Les fichiers qui ne partent jamais dans la PR.
   try {
     await excludeLocally(code, ALWAYS_EXCLUDED);
-    if (knownProject.claude_kit) await installKit(code);
   } catch (e) {
-    deps.log(`↳ Kit non installé : ${safeError(e, 160)}`);
+    deps.log(`↳ Fichiers exclus non configurés : ${safeError(e, 160)}`);
   }
 
   // 3. La session de travail : le prompt est le dernier message d'Antoine (ou du Master) dans la conversation du chantier.
@@ -315,14 +317,25 @@ export async function runChantier(
   const chosen = resolveAi('worker', deps.profiles(), saved);
   if (!chosen.ok) return { kind: 'blocked', message: chosen.message };
   if (chosen.notice) deps.log(`↳ ${chosen.notice}`);
-  const chatId = await ensureWorkerChat(deps, task, knownProject, chosen.model);
+  // Le kit Claude Code d'Antoine (s'il est activé pour ce projet) ne concerne que Claude Code.
+  const isClaude = chosen.profile.tool === 'claude';
+  if (isClaude && knownProject.claude_kit) {
+    try {
+      await installKit(code);
+    } catch (e) {
+      deps.log(`↳ Kit non installé : ${safeError(e, 160)}`);
+    }
+  }
+  aiLabel = isClaude ? 'Claude Code' : 'Gemini';
+  const chatId = await ensureWorkerChat(deps, task, knownProject, chosen.model, isClaude ? undefined : 'Gemini (Antigravity)');
   const last = await store.lastMessage(chatId);
   if (!last || last.role !== 'user') await store.addMessage(chatId, { role: 'user', content: WORKER_CONTINUE_PROMPT });
   const chat = await deps.jobStore.loadChat(chatId);
   // Compte choisi par l'utilisateur s'il est prêt ; sinon le compte le moins chargé (celui de la session déjà commencée d'abord).
   const pinned = saved?.profileId && chosen.profile.id === saved.profileId ? chosen.profile : null;
-  let profile = pinned ?? pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles()) ?? chosen.profile;
-  if (profile && deps.quotas) {
+  // Gemini : toujours le profil choisi, sans la bascule des comptes Claude (quotas, focus).
+  let profile = !isClaude ? chosen.profile : pinned ?? pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles()) ?? chosen.profile;
+  if (isClaude && profile && deps.quotas) {
     // Le compte choisi est presque au bout (5 h ou semaine) et un autre est libre : on prend l'autre dès le départ.
     try {
       await deps.refreshQuotas?.(profile.id);
@@ -373,7 +386,7 @@ export async function runChantier(
   // Compte presque au bout : rien n'est committé ni poussé, le dossier et les modifications restent tels quels pour la reprise.
   if (outcome === 'scheduled' && !signal.aborted) return { kind: 'paused' };
   if (signal.aborted || seen.status === 'cancelled') return { kind: 'cancelled' };
-  if (seen.status !== 'done') return failed(`Claude Code s’est arrêté : ${redact(seen.error ?? 'raison inconnue')}`);
+  if (seen.status !== 'done') return failed(`${aiLabel} s’est arrêté :${redact(seen.error ?? 'raison inconnue')}`);
   summary = redact(seen.content);
   return null;
   }
@@ -399,7 +412,7 @@ export async function runChantier(
     await commitAll(git, code,`${task.title}\n\nChantier IA Master ${shortId(task.id)}`);
     const ahead = await commitsAhead(git, code, defaultBranch);
     if (ahead === 0) {
-      problems.push('Claude Code n’a rien changé dans le dépôt : aucune branche poussée, aucune PR.');
+      problems.push(`${aiLabel} n’a rien changé dans le dépôt : aucune branche poussée, aucune PR.`);
     } else {
       stat = await diffStat(git, code, defaultBranch);
       diff = await diffText(git, code, defaultBranch);
@@ -407,7 +420,7 @@ export async function runChantier(
       if (secrets.length) {
         problems.push(
           `Le diff contient ${secrets.join(', ')} : rien n’a été poussé (IA Master ne pousse jamais de secret). ` +
-            'Demande à Claude Code de le retirer (corriger).',
+            `Demande à ${aiLabel} de le retirer (corriger).`,
         );
         diff = '';
       } else {

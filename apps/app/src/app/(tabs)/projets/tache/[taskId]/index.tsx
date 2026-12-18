@@ -9,6 +9,7 @@ import {
   PILOT_MODEL,
   type Project,
   type Task,
+  workerAiLabel,
 } from '@ia-master/core';
 import { Link, Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
@@ -95,6 +96,7 @@ export default function ChantierScreen() {
 
   // Ancienne conversation de pilotage d'une partie : on peut la continuer ; la session de Claude Code se lit seulement.
   const pilot = chat.kind === 'pilot';
+  const ai = workerAiLabel(chat);
   return (
     <>
       <Stack.Screen options={{ title: task.title }} />
@@ -105,9 +107,9 @@ export default function ChantierScreen() {
         {...(pilot
           ? { pilot: { model: PILOT_MODEL, effortLabel: 'Réflexion élevée' }, quickActions: PILOT_QUICK_ACTIONS }
           : {
-              readOnly: 'Lecture seule : c’est le Master qui parle à Claude Code. Pour changer la consigne, écris au Master.',
+              readOnly: `Lecture seule : c’est le Master qui parle à ${ai}. Pour changer la consigne, écris au Master.`,
               userLabel: 'Consigne du Master',
-              emptyText: 'Claude Code n’a encore rien écrit : sa conversation apparaît ici dès que le chantier démarre.',
+              emptyText: `${ai} n’a encore rien écrit : sa conversation apparaît ici dès que le chantier démarre.`,
             })}
       />
     </>
@@ -119,10 +121,11 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
   const color = projectColor(project.color);
   const tone = chantierTone(task);
   const legacy = !task.branch && !task.prompt.trim();
+  const ai = workerAiLabel(chat);
   const sub = legacy
     ? 'Ancienne partie (avant le Master)'
     : task.attempt > 0
-      ? `Chantier du Master · passage ${task.attempt} de Claude Code`
+      ? `Chantier du Master · passage ${task.attempt} de ${ai}`
       : 'Chantier du Master · pas encore lancé';
   return (
     <View style={styles.header}>
@@ -163,7 +166,7 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
           </ThemedText>
         </View>
       ) : null}
-      <ChantierActions task={task} projectId={project.id} onChanged={onChanged} />
+      <ChantierActions task={task} projectId={project.id} ai={ai} onChanged={onChanged} />
       {legacy ? (
         <ThemedText type="small" themeColor="textSecondary">
           Cette partie date d’avant le Master : elle n’est pas lancée automatiquement. Demande au Master de la refaire en
@@ -176,18 +179,18 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
         </ThemedText>
       ) : (
         <>
-          <Fold title="Prompt donné à Claude Code" text={task.prompt} empty="Pas de prompt." />
-          <Fold title="Dernier rapport" text={autoMessageBody(task.last_report)} empty="Pas encore de rapport : Claude Code travaille ou attend sa place." />
+          <Fold title={`Prompt donné à ${ai}`} text={task.prompt} empty="Pas de prompt." />
+          <Fold title="Dernier rapport" text={autoMessageBody(task.last_report)} empty={`Pas encore de rapport : ${ai} travaille ou attend sa place.`} />
         </>
       )}
       <ThemedText type="label" themeColor="textSecondary">
-        {!chat ? 'Conversation' : chat.kind === 'pilot' ? 'Ancien pilotage avec Claude Opus' : 'Conversation de Claude Code'}
+        {!chat ? 'Conversation' : chat.kind === 'pilot' ? 'Ancien pilotage avec Claude Opus' : `Conversation de ${ai}`}
       </ThemedText>
       {!chat && (
         <ThemedText type="small" themeColor="textSecondary">
           {legacy
             ? 'Cette partie n’a pas de conversation.'
-            : 'La conversation de Claude Code apparaît ici dès que le chantier démarre.'}
+            : `La conversation de ${ai} apparaît ici dès que le chantier démarre.`}
         </ThemedText>
       )}
     </View>
@@ -204,7 +207,7 @@ const ACTION_LABELS: Record<ChantierAction, string> = {
 };
 
 /** Ce qu'Antoine peut faire à la main : la base et la fonction GitHub vérifient tout, l'écran affiche leur réponse. */
-function ChantierActions({ task, projectId, onChanged }: { task: Task; projectId: string; onChanged: () => void }) {
+function ChantierActions({ task, projectId, ai, onChanged }: { task: Task; projectId: string; ai: string; onChanged: () => void }) {
   const router = useRouter();
   const actions = chantierActions(task);
   const [busy, setBusy] = useState<ChantierAction | null>(null);
@@ -225,7 +228,7 @@ function ChantierActions({ task, projectId, onChanged }: { task: Task; projectId
         await retryChantier(task);
       } else if (action === 'pause') {
         await pauseChantier(task);
-        if (task.run_state === 'running') setMessage({ error: false, text: 'Claude Code s’arrête, son travail est gardé.' });
+        if (task.run_state === 'running') setMessage({ error: false, text: `${ai} s’arrête, son travail est gardé.` });
       } else if (action === 'resume') {
         await resumeChantier(task);
       } else {
