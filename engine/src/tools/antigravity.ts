@@ -73,10 +73,15 @@ export function parseAntigravityModels(output: string): { id: string; label: str
   for (const raw of output.split(/\r?\n/)) {
     const line = raw.trim().replace(/^[-*•]\s*/, '');
     const m = line.match(/^([a-z][a-z0-9._-]*[a-z0-9])(?:\s+[-–(:]?\s*(.*))?$/i);
-    if (!m || !/\d|gemini|flash|pro|neon|hydrogen/i.test(m[1])) continue;
+    // Un identifiant de modèle contient un chiffre, un tiret ou « gemini » (pas un titre comme « Available models: »).
+    if (!m || !/[\d-]|gemini/i.test(m[1])) continue;
     if (models.some((x) => x.id === m[1])) continue;
-    const extra = (m[2] ?? '').replace(/[)]$/, '').trim();
-    models.push({ id: m[1], label: extra && extra.length < 60 ? `${m[1]} (${extra})` : m[1] });
+    let extra = (m[2] ?? '').trim();
+    // « (default) » : on ne garde que les parenthèses ouvertes dans le texte ; la dernière fermante vient de l'entourage.
+    if (extra.endsWith(')') && (extra.match(/\(/g) ?? []).length < (extra.match(/\)/g) ?? []).length) extra = extra.slice(0, -1).trim();
+    // Le nom lisible (« Gemini 4 Hydrogen (High) ») sert de libellé ; sans nom, ou pour une simple marque « default », l'identifiant.
+    const readable = extra && extra.length < 60 && !/^(default|défaut|par défaut)$/i.test(extra);
+    models.push({ id: m[1], label: readable ? extra : m[1] });
   }
   return models;
 }

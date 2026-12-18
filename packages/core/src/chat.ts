@@ -68,7 +68,15 @@ export function profileDetail(label: string): string | null {
 
 /** Nom court d'un modèle : « Opus » plutôt que « Claude Opus ». */
 export function shortModelLabel(label: string): string {
-  return label.replace(/^Claude\s+/, '').replace(/^Modèle par défaut$/, 'Par défaut');
+  let l = label.trim();
+  // Ancien libellé du moteur « gemini-4-hydrogen-high (Gemini 4 Hydrogen (High)) » : on garde le nom lisible.
+  const dup = /^([a-z0-9][a-z0-9._]*(?:-[a-z0-9._]+)+)\s+\((.+?)\)?$/i.exec(l);
+  if (dup) {
+    let name = dup[2].trim();
+    if ((name.match(/\(/g) ?? []).length > (name.match(/\)/g) ?? []).length) name += ')';
+    l = /^(default|défaut|par défaut)$/i.test(name) ? dup[1] : name;
+  }
+  return l.replace(/^Claude\s+/, '').replace(/^Modèle par défaut$/, 'Par défaut');
 }
 
 export type TargetChoice = { target: ChatTarget; model: string };
