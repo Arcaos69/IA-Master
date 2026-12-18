@@ -1,6 +1,6 @@
 import { errorMessage } from '@/lib/errors';
-import { Link, Stack } from 'expo-router';
-import { useState } from 'react';
+import { Link, Stack, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
@@ -18,6 +18,13 @@ import { useOpenQuestions } from '@/lib/open-questions';
 
 export default function ProjetsScreen() {
   const projects = useAsync(listProjects);
+  // Retour sur la liste (après une suppression, par exemple) : on la relit.
+  const reloadProjects = projects.reload;
+  useFocusEffect(
+    useCallback(() => {
+      reloadProjects();
+    }, [reloadProjects]),
+  );
   const [creating, setCreating] = useState(false);
   const { questions } = useOpenQuestions();
   const waiting = new Set(questions.map((q) => q.project_id));

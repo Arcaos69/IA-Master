@@ -7,7 +7,7 @@ type Props = {
   label: string;
   onPress: () => void;
   /** primary : action principale (vermillon). secondary : action discrète. outline : bouton encadré. */
-  variant?: 'primary' | 'secondary' | 'outline';
+  variant?: 'primary' | 'secondary' | 'outline' | 'danger';
   loading?: boolean;
   disabled?: boolean;
   /** Nom lu par les lecteurs d'écran quand le libellé est une icône. */
@@ -17,7 +17,8 @@ type Props = {
 export function Button({ label, onPress, variant = 'primary', loading, disabled, 'aria-label': ariaLabel }: Props) {
   const theme = useTheme();
   const primary = variant === 'primary';
-  const labelColor = primary ? Accent.onPrimary : variant === 'outline' ? theme.text : theme.accentText;
+  const danger = variant === 'danger';
+  const labelColor = danger ? '#FFFFFF' : primary ? Accent.onPrimary : variant === 'outline' ? theme.text : theme.accentText;
   return (
     <Pressable
       role="button"
@@ -27,6 +28,7 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
       style={({ pressed }) => [
         styles.base,
         primary && styles.primary,
+        danger && styles.danger,
         variant === 'outline' && { borderWidth: 1, borderColor: theme.border },
         pressed && styles.pressed,
         disabled && styles.disabled,
@@ -52,6 +54,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primary: { backgroundColor: Accent.primary },
+  danger: { backgroundColor: Accent.danger },
   pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
   disabled: { opacity: 0.45 },
   label: { fontFamily: Fonts.display, fontSize: 16, letterSpacing: -0.2, textAlign: 'center' },
