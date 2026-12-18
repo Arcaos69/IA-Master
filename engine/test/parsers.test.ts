@@ -78,9 +78,20 @@ Deno.test('Antigravity : étapes et résultat', () => {
 
 Deno.test('Antigravity : liste des modèles', () => {
   assertEquals(parseAntigravityModels('Available models:\n  gemini-4-hydrogen   (default)\n  - gemini-3.8-flash\n\nUse --model'), [
-    { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (default)' },
+    { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen' },
     { id: 'gemini-3.8-flash', label: 'gemini-3.8-flash' },
   ]);
+  // Identifiant + nom lisible : le libellé est le nom lisible, sans répéter l'identifiant.
+  assertEquals(
+    parseAntigravityModels(
+      'Available models:\n  gemini-4-hydrogen-high  Gemini 4 Hydrogen (High)\n  gemini-4-hydrogen-low (Gemini 4 Hydrogen (Low))\n  gemini-4-hydrogen-medium - Gemini 4 Hydrogen (Medium)\n',
+    ),
+    [
+      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+      { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+      { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    ],
+  );
 });
 
 // 1796814000 s = 2026-12-09T11:00:00Z.

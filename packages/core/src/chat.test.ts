@@ -88,6 +88,10 @@ test('noms courts des comptes et des modèles', () => {
   assert.equal(profileDetail('Gemini'), null);
   assert.equal(shortModelLabel('Claude Opus'), 'Opus');
   assert.equal(shortModelLabel('Modèle par défaut'), 'Par défaut');
+  assert.equal(shortModelLabel('gemini-4-hydrogen-high (Gemini 4 Hydrogen (High))'), 'Gemini 4 Hydrogen (High)');
+  assert.equal(shortModelLabel('gemini-4-hydrogen-high (Gemini 4 Hydrogen (High)'), 'Gemini 4 Hydrogen (High)');
+  assert.equal(shortModelLabel('gemini-4-hydrogen (default)'), 'gemini-4-hydrogen');
+  assert.equal(shortModelLabel('Gemini 4 Hydrogen (High)'), 'Gemini 4 Hydrogen (High)');
 });
 
 test('choix par défaut : dernier utilisé, sinon conseillé, sinon premier en ligne', () => {

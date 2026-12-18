@@ -3,7 +3,7 @@
 // conversation du Master) et le moteur (réactions automatiques, file des chantiers) s'appuient sur les mêmes règles.
 //
 // Sans choix enregistré, rien ne change : Master sur Claude Opus, chantiers sur Claude Sonnet (MASTER_MODEL, WORKER_MODEL).
-import { defaultChoice, shortProfileLabel, steerClaudeChoice, type ChatTarget, type TargetChoice } from './chat.ts';
+import { defaultChoice, shortModelLabel, shortProfileLabel, steerClaudeChoice, type ChatTarget, type TargetChoice } from './chat.ts';
 import type { AiChoice, EngineProfile, QuotaReading } from './database.ts';
 import type { EngineTool } from './domain.ts';
 import { MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
@@ -169,7 +169,7 @@ export function fallbackNotice(role: AiRole, usedLabel: string, chosen: boolean)
 export function aiName(profile: Pick<AiProfile, 'label' | 'models'>, model: string | null | undefined): string {
   const base = shortProfileLabel(profile.label);
   const found = profile.models.find((m) => m.id === (model ?? ''));
-  const label = (found?.label ?? '').replace(/^Claude\s+/, '').replace(/^Modèle par défaut$/, '').trim();
+  const label = (found ? shortModelLabel(found.label) : '').replace(/^Par défaut$/, '').trim();
   return label ? `${base} · ${label}` : base;
 }
 

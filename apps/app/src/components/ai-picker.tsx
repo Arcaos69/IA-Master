@@ -18,7 +18,6 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
-import { Chip } from '@/components/ui/chip';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useAiChoice } from '@/lib/ai-choices';
@@ -150,17 +149,31 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
                 Modèle
               </ThemedText>
               <View style={styles.models}>
-                {current.profile.models.map((m) => (
-                  <Chip
-                    key={m.id || 'defaut'}
-                    label={shortModelLabel(m.label)}
-                    selected={choice?.model === m.id}
-                    onPress={() => {
-                      onChange({ key: targetKey(current), model: m.id });
-                      setOpen(false);
-                    }}
-                  />
-                ))}
+                {current.profile.models.map((m) => {
+                  const selected = choice?.model === m.id;
+                  return (
+                    <Pressable
+                      key={m.id || 'defaut'}
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={shortModelLabel(m.label)}
+                      onPress={() => {
+                        onChange({ key: targetKey(current), model: m.id });
+                        setOpen(false);
+                      }}
+                      style={({ pressed }) => [
+                        styles.account,
+                        selected && { backgroundColor: theme.backgroundSelected },
+                        pressed && styles.pressed,
+                      ]}>
+                      {/* Une ligne par modèle : le nom lisible passe à la ligne au lieu d'être coupé. */}
+                      <ThemedText type="smallBold" style={styles.accountText}>
+                        {shortModelLabel(m.label)}
+                      </ThemedText>
+                      {selected && <View style={styles.tick} />}
+                    </Pressable>
+                  );
+                })}
               </View>
             </>
           )}
@@ -272,7 +285,7 @@ const styles = StyleSheet.create({
   modelsTitle: { marginTop: Spacing.two },
   warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
   warningActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  models: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  models: { gap: Spacing.one },
   // Zone touchable de 44 px autour d'un bouton de 36 px.
   touch: { ...Tap, maxWidth: '100%', marginVertical: -Spacing.one },
   trigger: {
