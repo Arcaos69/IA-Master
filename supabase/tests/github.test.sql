@@ -165,7 +165,14 @@ begin
   assert (select refreshing_until from public.github_connections where owner_id = '00000000-0000-0000-0000-0000000000e1') is null, 'nouveau jeton : verrou levé';
   assert (select refresh_token from public.get_github_credentials('00000000-0000-0000-0000-0000000000e1')) = 'ghr_nouveau_refresh_123456', 'sans nouveau refresh_token, l''ancien reste';
   assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15);
-  update public.github_connections set refreshing_until = now() - interval '1 second' where owner_id = '00000000-0000-0000-0000-0000000000e1';
+end;
+$$;
+-- Le service_role n'écrit pas dans la table : le verrou expiré se simule depuis le rôle d'administration.
+reset role;
+update public.github_connections set refreshing_until = now() - interval '1 second' where owner_id = '00000000-0000-0000-0000-0000000000e1';
+set local role service_role;
+do $$
+begin
   assert public.claim_github_refresh('00000000-0000-0000-0000-0000000000e1', 15), 'verrou expiré : repris';
   perform public.release_github_refresh('00000000-0000-0000-0000-0000000000e1');
   assert not public.claim_github_refresh('00000000-0000-0000-0000-0000000000ff', 15), 'inconnu : faux';
