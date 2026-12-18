@@ -167,9 +167,30 @@ export function statusFor(state: RunState, attention: string): TaskStatus {
  * Couleur de la pastille d'un chantier : attention (Antoine doit agir), active (ça travaille), waiting (en file ou en
  * attente), done (fusionné ou terminé), failed (échec), muted (abandonné).
  */
-export type ChantierTone = 'attention' | 'active' | 'waiting' | 'done' | 'failed' | 'muted';
+export type ChantierTone = 'attention' | 'active' | 'paused' | 'waiting' | 'done' | 'failed' | 'muted';
 
-export function chantierTone(c: Pick<Task, 'run_state' | 'attention'>): ChantierTone {
+// ---------------------------------------------------------------------------
+// Pause manuelle (migration 20261218100000_chantiers_pause.sql) : tasks.paused_at, seulement en file ou en cours
+// ---------------------------------------------------------------------------
+
+type PauseFields = { run_state: RunState; paused_at?: string | null };
+
+/** Le chantier est en pause : Antoine l'a mis en pause à la main (le moteur ne le lance pas, ou l'a arrêté). */
+export function isPaused(c: PauseFields): boolean {
+  return !!c.paused_at && (c.run_state === 'queued' || c.run_state === 'running');
+}
+
+/** Antoine peut mettre en pause un chantier en file ou en cours qui ne l'est pas déjà. */
+export function canPause(c: PauseFields): boolean {
+  return (c.run_state === 'queued' || c.run_state === 'running') && !isPaused(c);
+}
+
+/** Antoine peut reprendre un chantier en pause. */
+export function canResume(c: PauseFields): boolean {
+  return isPaused(c);
+}
+
+export function chantierTone(c: Pick<Task, 'run_state' | 'attention'> & { paused_at?: string | null }): ChantierTone {
   switch (c.run_state) {
     case 'merged':
     case 'closed':
@@ -179,16 +200,17 @@ export function chantierTone(c: Pick<Task, 'run_state' | 'attention'>): Chantier
     case 'failed':
       return 'failed';
     default:
+      if (isPaused(c)) return 'paused';
       if (c.attention.trim() !== '') return 'attention';
       if (c.run_state === 'draft' || c.run_state === 'queued') return 'waiting';
       return 'active';
   }
 }
 
-const TONE_ORDER: Record<ChantierTone, number> = { attention: 0, failed: 1, active: 2, waiting: 3, done: 4, muted: 5 };
+const TONE_ORDER: Record<ChantierTone, number> = { attention: 0, failed: 1, active: 2, paused: 3, waiting: 4, done: 5, muted: 6 };
 
-/** Ordre de la liste : ce qui attend Antoine, puis ce qui travaille, puis l'attente ; les finis en dernier, du plus récent au plus ancien. */
-export function sortChantiers<T extends Pick<Task, 'run_state' | 'attention' | 'created_at' | 'updated_at'>>(list: readonly T[]): T[] {
+/** Ordre de la liste : ce qui attend Antoine, puis ce qui travaille, les pauses, l'attente ; les finis en dernier, du plus récent au plus ancien. */
+export function sortChantiers<T extends Pick<Task, 'run_state' | 'attention' | 'created_at' | 'updated_at'> & { paused_at?: string | null }>(list: readonly T[]): T[] {
   return [...list].sort((a, b) => {
     const ta = TONE_ORDER[chantierTone(a)];
     const tb = TONE_ORDER[chantierTone(b)];
@@ -203,15 +225,24 @@ export function sortChantiers<T extends Pick<Task, 'run_state' | 'attention' | '
  * mais « Fusion automatique » coupée ne le bloque pas), l'abandonner, le relancer après un échec, ou clore une
  * ancienne partie sans lancement.
  */
-export type ChantierAction = 'merge' | 'abandon' | 'retry' | 'finish';
+export type ChantierAction = 'merge' | 'abandon' | 'retry' | 'finish' | 'pause' | 'resume';
+/** Les actions d'avant la pause : ce que renvoie chantierActions quand on ne lui donne pas paused_at. */
+export type BaseChantierAction = Exclude<ChantierAction, 'pause' | 'resume'>;
 
-export function chantierActions(c: Pick<Task, 'run_state' | 'pr_number'>): ChantierAction[] {
+/**
+ * Sans `paused_at` (null ou date), la liste est celle d'avant la pause manuelle. Avec `paused_at` : « pause » (chantier
+ * en file ou en cours) ou « reprendre » (chantier en pause) viennent en premier.
+ */
+export function chantierActions(c: Pick<Task, 'run_state' | 'pr_number' | 'paused_at'>): ChantierAction[];
+export function chantierActions(c: Pick<Task, 'run_state' | 'pr_number'>): BaseChantierAction[];
+export function chantierActions(c: Pick<Task, 'run_state' | 'pr_number'> & { paused_at?: string | null }): ChantierAction[] {
   switch (c.run_state) {
     case 'draft':
       return ['finish', 'abandon'];
     case 'queued':
     case 'running':
-      return ['abandon'];
+      if (c.paused_at === undefined) return ['abandon'];
+      return [isPaused(c) ? 'resume' : 'pause', 'abandon'];
     case 'reported':
       return c.pr_number ? ['merge', 'abandon'] : ['abandon'];
     case 'failed':

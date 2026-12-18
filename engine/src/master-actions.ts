@@ -160,7 +160,9 @@ async function correct(deps: ActionDeps, projectId: string, block: Extract<Maste
   const r = await resolve(deps, 'corriger', projectId, block.chantier);
   if ('result' in r) return r.result;
   const task = r.task;
-  if (task.run_state !== 'reported' && task.run_state !== 'failed') {
+  // Un chantier mis en pause par Antoine (revenu en file, arrêté) accepte la correction : elle est enregistrée et partira à la reprise.
+  const pausedByAntoine = task.run_state === 'queued' && !!task.paused_at;
+  if (task.run_state !== 'reported' && task.run_state !== 'failed' && !pausedByAntoine) {
     return refused('corriger', `Le chantier ${label(task)} est « ${RUN_STATE_LABELS[task.run_state]} » : je ne peux le corriger que s’il a rendu son rapport ou échoué.`, task.id);
   }
   if (!task.worker_chat_id) return refused('corriger', `Le chantier ${label(task)} n’a pas de session Claude Code à reprendre.`, task.id);
@@ -182,13 +184,22 @@ async function correct(deps: ActionDeps, projectId: string, block: Extract<Maste
   await deps.store.addMessage(task.worker_chat_id, { role: 'user', content: block.prompt });
   let row: Task | null;
   try {
-    row = await deps.store.moveTask(task.id, ['reported', 'failed'], { run_state: 'queued', attention: '', depends_on: dependsOn });
+    row = await deps.store.moveTask(task.id, pausedByAntoine ? ['queued'] : ['reported', 'failed'], { run_state: 'queued', attention: '', depends_on: dependsOn });
   } catch (e) {
     // Garde de la base (code 23514) : dépendance refusée, dite en phrase simple.
     if (/cycle|d[ée]pend/i.test(e instanceof Error ? e.message : String(e))) return refused('corriger', CYCLE_MESSAGE, task.id);
     throw e;
   }
   if (!row) return refused('corriger', `Le chantier ${label(task)} a changé d’état entre-temps : relis l’état des chantiers.`, task.id);
+  if (pausedByAntoine) {
+    // Le chantier reste en pause : rien ne repart avant la reprise d'Antoine (c'est cette correction qui partira alors).
+    return {
+      kind: 'corriger',
+      status: 'queued',
+      chantier_id: task.id,
+      message: `Correction enregistrée pour ${label(task)} : Antoine a mis ce chantier en pause, la correction partira à sa reprise (même session, même dossier).`,
+    };
+  }
   deps.manager.kick();
   return {
     kind: 'corriger',

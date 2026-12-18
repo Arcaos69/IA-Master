@@ -84,6 +84,8 @@ export type Task = {
   depends_on: string | null;
   /** Date de fin, écrite par la base : null tant que le chantier n'est pas terminé (migration 20261211110000). */
   finished_at: string | null;
+  /** Date de la pause manuelle d'Antoine (migration 20261218100000) : null = pas en pause. Seulement « queued » ou « running ». */
+  paused_at: string | null;
 } & Timestamps;
 
 export type Run = {
