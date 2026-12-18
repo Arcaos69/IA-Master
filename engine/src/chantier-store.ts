@@ -31,6 +31,7 @@ export type TaskPatch = Partial<
     | 'engine_id'
     | 'queued_at'
     | 'depends_on'
+    | 'paused_at'
   >
 >;
 
@@ -41,7 +42,7 @@ export type TaskPatch = Partial<
  */
 export type TaskSummary = Omit<Task, 'prompt' | 'last_report'>;
 export const TASK_SUMMARY_COLUMNS =
-  'id, owner_id, project_id, title, description, kind, status, position, recommended_model_id, chosen_model_id, channel, run_state, attempt, branch, pr_number, pr_url, worker_chat_id, attention, engine_id, queued_at, depends_on, finished_at, created_at, updated_at';
+  'id, owner_id, project_id, title, description, kind, status, position, recommended_model_id, chosen_model_id, channel, run_state, attempt, branch, pr_number, pr_url, worker_chat_id, attention, engine_id, queued_at, depends_on, finished_at, paused_at, created_at, updated_at';
 
 export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string; depends_on?: string | null };
 
@@ -79,6 +80,8 @@ export interface ChantierStore {
   /** Chantiers de ce moteur dans l'un de ces états (modifiés depuis `updatedSince` s'il est donné). */
   myTasks(states: readonly RunState[], updatedSince?: string): Promise<TaskSummary[]>;
   taskStates(ids: readonly string[]): Promise<Record<string, RunState>>;
+  /** Parmi ces chantiers, ceux qu'Antoine a mis en pause à la main (`paused_at`). */
+  pausedTaskIds(ids: readonly string[]): Promise<Set<string>>;
   createTask(task: NewTask): Promise<Task>;
   /** Passage conditionnel (compare-and-set) : renvoie la ligne mise à jour, ou null si l'état n'était plus `from`. */
   moveTask(id: string, from: readonly RunState[], patch: TaskPatch): Promise<Task | null>;
@@ -158,6 +161,12 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
       const { data, error } = await db.from('tasks').select('id, run_state').in('id', [...ids]);
       fail('États des chantiers illisibles', error);
       return Object.fromEntries((data ?? []).map((t) => [t.id, t.run_state]));
+    },
+    async pausedTaskIds(ids) {
+      if (ids.length === 0) return new Set();
+      const { data, error } = await db.from('tasks').select('id').in('id', [...ids]).not('paused_at', 'is', null);
+      fail('Pauses des chantiers illisibles', error);
+      return new Set((data ?? []).map((t) => t.id as string));
     },
     async createTask(task) {
       const { data, error } = await db

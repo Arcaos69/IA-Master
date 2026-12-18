@@ -64,6 +64,7 @@ export function memoryStore(engineId = 'engine-1') {
       queued_at: stamp(),
       depends_on: null,
       finished_at: null,
+      paused_at: null,
       created_at: stamp(),
       updated_at: stamp(),
     } as Task;
@@ -90,6 +91,7 @@ export function memoryStore(engineId = 'engine-1') {
           .map(cloneTask),
       ),
     taskStates: (ids) => Promise.resolve(Object.fromEntries(ids.filter((id) => tasks.has(id)).map((id) => [id, tasks.get(id)!.run_state]))),
+    pausedTaskIds: (ids) => Promise.resolve(new Set(ids.filter((id) => !!tasks.get(id)?.paused_at))),
     createTask: (t: NewTask) => Promise.resolve(cloneTask(addTask({ ...t, status: 'in_progress', run_state: 'queued', attempt: 0 }))),
     moveTask(id, from, patch: TaskPatch) {
       const task = tasks.get(id);
@@ -100,6 +102,8 @@ export function memoryStore(engineId = 'engine-1') {
       const wasQueued = task.run_state;
       Object.assign(task, patch);
       if (patch.run_state === 'queued' && wasQueued !== 'queued') task.queued_at = stamp();
+      // Comme le trigger de la base : la pause ne survit pas à un chantier qui n'est plus en file ni en cours.
+      if (task.run_state !== 'queued' && task.run_state !== 'running') task.paused_at = null;
       task.status = statusFor(task.run_state, task.attention);
       task.updated_at = stamp();
       return Promise.resolve(cloneTask(task));

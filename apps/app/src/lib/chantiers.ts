@@ -29,6 +29,25 @@ export const finishChantier = (task: Pick<Task, 'id'>) => move(task.id, ['draft'
 export const retryChantier = (task: Pick<Task, 'id'>) => move(task.id, ['failed'], { run_state: 'queued' });
 
 /**
+ * Pause manuelle : seulement un chantier en file ou en cours. Le moteur arrête alors la session en quelques secondes
+ * (travail gardé) ; la base refuse tout autre état et le contrôle « a changé d'état » vaut pour un clic tardif.
+ */
+export async function pauseChantier(task: Pick<Task, 'id'>): Promise<void> {
+  await setPaused(task.id, new Date().toISOString(), 'Le chantier n’est plus en file ni en cours : l’écran se met à jour.');
+}
+
+/** Reprise manuelle : le chantier redevient un chantier en file normal (même session, même dossier). */
+export async function resumeChantier(task: Pick<Task, 'id'>): Promise<void> {
+  await setPaused(task.id, null, 'Le chantier n’est plus en file ni en cours : l’écran se met à jour.');
+}
+
+async function setPaused(id: string, pausedAt: string | null, changed: string): Promise<void> {
+  const { data, error } = await client().from('tasks').update({ paused_at: pausedAt }).eq('id', id).in('run_state', ['queued', 'running']).select('id');
+  if (error) throw error;
+  if (!data?.length) throw new Error(changed);
+}
+
+/**
  * Abandonne un chantier. S'il a une PR, elle est fermée sur GitHub (et sa branche supprimée) d'abord ; si GitHub ne
  * répond pas, le chantier est quand même abandonné et la phrase renvoyée le dit. Une PR déjà fusionnée, ou qui ne
  * vient pas de la branche du chantier, n'est jamais fermée : dans ce cas rien n'est abandonné.

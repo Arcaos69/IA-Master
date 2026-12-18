@@ -3,7 +3,7 @@
 // lui-même, relit les rapports, corrige, fusionne les PR et ferme. Il agit par des blocs de code balisés que le moteur
 // exécute (master-blocks.ts). Ce fichier écrit ce qu'il doit savoir : le contexte (une fois par session) et la note
 // d'état (à chaque message, car les chantiers avancent sans lui).
-import { BRANCH_PREFIX, MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, RUN_STATE_LABELS, isFinished, shortId } from './chantiers.ts';
+import { BRANCH_PREFIX, MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, RUN_STATE_LABELS, isFinished, isPaused, shortId } from './chantiers.ts';
 import type { Note, NoteKind, Project, Task } from './database.ts';
 import { MAX_BLOCKS_PER_REPLY, PREVIOUS_CHANTIER, PROMPT_MIN, REACTION_EMOJIS } from './master-blocks.ts';
 import { PILOT_CODE_DIR } from './github.ts';
@@ -245,7 +245,8 @@ export function buildMasterStateNote(input: { project: Pick<Project, 'auto_merge
   const open = list.filter((c) => !isFinished(c.run_state));
   const finished = list.filter((c) => isFinished(c.run_state)).slice(-STATE_FINISHED_SHOWN);
   const line = (c: Task) => {
-    const bits = [`[${shortId(c.id)}] « ${oneLine(c.title, 90)} » : ${RUN_STATE_LABELS[c.run_state]}`];
+    const state = isPaused(c) ? 'En pause (par Antoine)' : RUN_STATE_LABELS[c.run_state];
+    const bits = [`[${shortId(c.id)}] « ${oneLine(c.title, 90)} » : ${state}`];
     if (c.run_state === 'queued' && c.depends_on) bits.push(`après [${shortId(c.depends_on)}]`);
     if (c.attempt > 0) bits.push(`tentative ${c.attempt}`);
     if (c.pr_number) bits.push(`PR #${c.pr_number}`);
@@ -295,6 +296,17 @@ export const WORKER_EFFORT = 'medium' as const;
 export const WORKER_CONTINUE_PROMPT =
   'Reprends le chantier là où il s’est arrêté : regarde `git status` et `git log`, vérifie ce qui a déjà été fait, ' +
   'termine le travail demandé, lance les vérifications et termine par ton rapport court.';
+
+/**
+ * Message posté dans la session Claude Code d'un chantier quand le moteur l'arrête sur une pause manuelle d'Antoine.
+ * Il sert de consigne à la reprise (même session) ; une correction du Master arrivée pendant la pause passe après lui
+ * et c'est elle qui part.
+ */
+export const WORKER_PAUSE_RESUME_PROMPT =
+  'Reprise après une pause manuelle : continue le travail là où tu t’étais arrêté, avec les mêmes consignes.';
+
+/** Message de reprise automatique (pas une consigne neuve d'Antoine ni du Master). */
+export const isWorkerResumePrompt = (content: string): boolean => content === WORKER_CONTINUE_PROMPT || content === WORKER_PAUSE_RESUME_PROMPT;
 
 /** Contexte de la session Claude Code d'un chantier : ce qu'elle peut faire, ce qu'elle ne fait pas, comment finir. */
 export function buildWorkerContext(input: { project: Pick<Project, 'name' | 'repo_url'>; task: Pick<Task, 'id' | 'title' | 'branch'> }): string {

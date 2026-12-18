@@ -24,6 +24,7 @@ import {
   type ClaudeFocus,
   type ClaudeSwitchSettings,
   type Task,
+  WORKER_PAUSE_RESUME_PROMPT,
 } from '@ia-master/core';
 
 import type { ChantierStore, MasterChat, TaskSummary } from './chantier-store.ts';
@@ -214,11 +215,27 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     await Deno.remove(deps.chantierDir(taskId), { recursive: true }).catch(() => {});
   }
 
+  /**
+   * Pause manuelle d'Antoine : la session a été arrêtée, rien n'est perdu. Le chantier repart en file (il y reste tant que
+   * `paused_at` est posé), le dossier et la session Claude Code sont gardés, ni rapport ni échec, et le passage ne compte
+   * pas comme une tentative. Le message de reprise est posé dans la conversation du chantier : s'il reste le dernier, c'est
+   * lui qui part à la reprise ; une correction du Master arrivée pendant la pause passe après lui et c'est elle qui part.
+   */
+  async function settlePause(task: Task, current: Task): Promise<void> {
+    if (current.worker_chat_id) {
+      await store.abandonRunning(current.worker_chat_id);
+      await store.addMessage(current.worker_chat_id, { role: 'user', content: WORKER_PAUSE_RESUME_PROMPT, kind: 'text' });
+    }
+    const row = await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '', attempt: Math.max(0, current.attempt - 1) });
+    if (row) log(`⏸ Chantier « ${task.title} » arrêté : travail gardé, il reprendra quand Antoine le reprendra.`);
+  }
+
   async function finish(task: Task, outcome: WorkerOutcome): Promise<void> {
     if (outcome.kind === 'cancelled') {
       // Abandonné par Antoine ou le Master : le dossier ne sert plus. Arrêt du moteur : rien à faire, le chantier repartira.
       const current = await store.task(task.id);
       if (current?.run_state === 'cancelled') await cleanup(task.id);
+      else if (!stopped && current?.run_state === 'running') await settlePause(task, current);
       return;
     }
     if (outcome.kind === 'paused') {
@@ -282,7 +299,29 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     const ids = [...running.keys()];
     if (ids.length === 0) return;
     const states = await store.taskStates(ids);
-    for (const id of ids) if (states[id] !== 'running') running.get(id)?.abort();
+    const paused = await store.pausedTaskIds(ids.filter((id) => states[id] === 'running'));
+    for (const id of ids) if (states[id] !== 'running' || paused.has(id)) running.get(id)?.abort();
+  }
+
+  /** Pauses déjà vues par ce moteur (id → date de pause) : sert à prévenir le Master une fois, sans le réveiller. */
+  const pauseSeen = new Map<string, string>();
+
+  async function trackPauses(visible: readonly Pick<Task, 'id' | 'title' | 'project_id' | 'paused_at'>[]): Promise<void> {
+    for (const t of visible) {
+      if (t.paused_at && pauseSeen.get(t.id) !== t.paused_at) {
+        pauseSeen.set(t.id, t.paused_at);
+        const text = 'Antoine a mis ce chantier en pause.';
+        // Après un redémarrage du moteur, l'information est peut-être déjà dans la conversation du Master.
+        const master = await store.masterChat(t.project_id);
+        const known = master
+          ? (await store.recentMessages(master.id, 30)).some((m) => m.kind === 'event' && m.chantier_id === t.id && m.content.includes(text) && m.created_at >= t.paused_at!)
+          : false;
+        if (!known) await announce(t, text, 'event', false);
+      } else if (!t.paused_at && pauseSeen.has(t.id)) {
+        pauseSeen.delete(t.id);
+        await announce(t, 'Antoine a repris ce chantier.', 'event', false);
+      }
+    }
   }
 
   /** Chantiers en attente d'une reprise programmée. Une panne de lecture ne bloque pas la file. */
@@ -413,7 +452,10 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
       // Les chantiers dont la reprise est programmée attendent l'heure prévue (le moteur de reprises les libère).
       const held = await heldTaskIds();
-      const { ready: queued, waiting, deps: waited } = await withoutWaiting((await store.queuedTasks()).filter((t) => !held.has(t.id)));
+      const inQueue = await store.queuedTasks();
+      await trackPauses(inQueue).catch((e) => log(`Pauses non annoncées : ${safeError(e)}`));
+      // Un chantier en pause (Antoine) ne démarre jamais ; il peut l'être en même temps qu'une reprise programmée : il faut les deux levées.
+      const { ready: queued, waiting, deps: waited } = await withoutWaiting(inQueue.filter((t) => !held.has(t.id) && !t.paused_at));
       await stalledQueueTick(waiting, waited).catch((e) => log(`File bloquée non vérifiée : ${safeError(e)}`));
       // Aucune IA capable de modifier le code : les chantiers restent en file, avec l'explication (une seule fois pour le Master).
       if (queued.length > 0 && !(await workerAvailable(queued))) return;

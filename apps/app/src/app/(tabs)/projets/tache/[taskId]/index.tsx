@@ -24,7 +24,7 @@ import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, LinkTap, projectColor, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
-import { abandonChantier, finishChantier, mergeChantier, retryChantier, watchTasks } from '@/lib/chantiers';
+import { abandonChantier, finishChantier, mergeChantier, pauseChantier, resumeChantier, retryChantier, watchTasks } from '@/lib/chantiers';
 import { findTaskChat } from '@/lib/chat';
 import { deleteTask, getProject, getTask } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
@@ -199,6 +199,8 @@ const ACTION_LABELS: Record<ChantierAction, string> = {
   abandon: 'Abandonner',
   retry: 'Relancer',
   finish: 'Marquer terminé',
+  pause: 'Pause',
+  resume: 'Reprendre',
 };
 
 /** Ce qu'Antoine peut faire à la main : la base et la fonction GitHub vérifient tout, l'écran affiche leur réponse. */
@@ -221,6 +223,11 @@ function ChantierActions({ task, projectId, onChanged }: { task: Task; projectId
         if (warning) setMessage({ error: false, text: warning });
       } else if (action === 'retry') {
         await retryChantier(task);
+      } else if (action === 'pause') {
+        await pauseChantier(task);
+        if (task.run_state === 'running') setMessage({ error: false, text: 'Claude Code s’arrête, son travail est gardé.' });
+      } else if (action === 'resume') {
+        await resumeChantier(task);
       } else {
         await finishChantier(task);
       }
@@ -249,6 +256,12 @@ function ChantierActions({ task, projectId, onChanged }: { task: Task; projectId
         {actions.includes('merge') && <Button label={ACTION_LABELS.merge} onPress={() => run('merge')} loading={busy === 'merge'} disabled={busy !== null} />}
         {actions.includes('retry') && (
           <Button label={ACTION_LABELS.retry} variant="outline" onPress={() => run('retry')} loading={busy === 'retry'} disabled={busy !== null} />
+        )}
+        {actions.includes('pause') && (
+          <Button label={ACTION_LABELS.pause} icon="pause" variant="outline" onPress={() => run('pause')} loading={busy === 'pause'} disabled={busy !== null} />
+        )}
+        {actions.includes('resume') && (
+          <Button label={ACTION_LABELS.resume} icon="play" onPress={() => run('resume')} loading={busy === 'resume'} disabled={busy !== null} />
         )}
         {actions.includes('finish') && (
           <Button label={ACTION_LABELS.finish} variant="outline" onPress={() => run('finish')} loading={busy === 'finish'} disabled={busy !== null} />

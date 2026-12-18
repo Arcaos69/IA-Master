@@ -45,6 +45,7 @@ export function fixtureTask(over: Partial<Task> = {}): Task {
     queued_at: null,
     depends_on: null,
     finished_at: null,
+    paused_at: null,
     ...over,
   };
 }

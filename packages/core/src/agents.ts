@@ -8,6 +8,7 @@ import {
   chantierTone,
   finishedDate,
   isFinished,
+  isPaused,
   parseAutoMessage,
   shelfOf,
   shortId,
@@ -17,7 +18,7 @@ import {
 import { shortProfileLabel } from './chat.ts';
 import type { Chat, ChatMessage, QuotaReading, Task } from './database.ts';
 import { FREE_AI_CATALOG } from './free-ai.ts';
-import { WORKER_CONTINUE_PROMPT } from './master.ts';
+import { isWorkerResumePrompt, WORKER_PAUSE_RESUME_PROMPT } from './master.ts';
 import { claudeFiveHourPct, formatDuration, viewQuota } from './quotas.ts';
 
 // ---------------------------------------------------------------------------
@@ -227,7 +228,7 @@ export function sumTokens(messages: readonly Pick<AgentMessage, 'usage'>[]): num
 
 /** Corrections demandées à Claude Code : les messages de la session après le prompt d'origine (hors reprise automatique). */
 function correctionPrompts(worker: readonly AgentMessage[]): AgentMessage[] {
-  return worker.filter((m) => m.role === 'user').slice(1).filter((m) => m.content !== WORKER_CONTINUE_PROMPT);
+  return worker.filter((m) => m.role === 'user').slice(1).filter((m) => !isWorkerResumePrompt(m.content));
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +362,7 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
       title: task.title,
       projectId: task.project_id,
       state: task.run_state,
-      stateLabel: RUN_STATE_LABELS[task.run_state],
+      stateLabel: isPaused(task) ? 'En pause' : RUN_STATE_LABELS[task.run_state],
       column,
       tone: chantierTone(task),
       attention: task.attention.trim(),
@@ -798,8 +799,14 @@ export function buildTimeline(task: Task, input: AgentInput): TimelineEvent[] {
 
   // Corrections et reprises : les messages de la session après le prompt d'origine.
   for (const m of worker.filter((x) => x.role === 'user').slice(1)) {
-    if (m.content === WORKER_CONTINUE_PROMPT) {
-      add({ id: `resume-${m.id}`, at: m.created_at, kind: 'resume', title: 'Reprise du travail (sans nouvelle consigne)', tone: 'waiting' });
+    if (isWorkerResumePrompt(m.content)) {
+      add({
+        id: `resume-${m.id}`,
+        at: m.created_at,
+        kind: 'resume',
+        title: m.content === WORKER_PAUSE_RESUME_PROMPT ? 'Pause manuelle : le travail est gardé' : 'Reprise du travail (sans nouvelle consigne)',
+        tone: 'waiting',
+      });
     } else {
       add({ id: `fix-${m.id}`, at: m.created_at, kind: 'correction', title: 'Correction demandée par le Master', prompt: m.content, tone: 'attention' });
     }

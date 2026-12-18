@@ -1,5 +1,5 @@
 // Petits éléments d'affichage des chantiers : pastille d'état, ligne de liste, bloc déplié.
-import { chantierTone, RUN_STATE_LABELS, type ChantierTone, type Task } from '@ia-master/core';
+import { chantierTone, isPaused, RUN_STATE_LABELS, type ChantierTone, type Task } from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -23,10 +23,18 @@ export function toneLook(tone: ChantierTone): Look {
       return { color: Accent.success, hollow: false };
     case 'failed':
       return { color: Accent.danger, hollow: false };
+    case 'paused':
+      // Creux comme « en file », mais cerclé d'ocre : se distingue de « à toi » (plein, avec anneau).
+      return { color: Accent.warning, hollow: true };
     case 'waiting':
     case 'muted':
       return { color: Accent.muted, hollow: true };
   }
+}
+
+/** Texte d'état : « En pause » prend la place de « En file » / « En cours » quand Antoine a mis le chantier en pause. */
+export function stateText(task: Pick<Task, 'run_state'> & { paused_at?: string | null }): string {
+  return isPaused(task) ? 'En pause' : RUN_STATE_LABELS[task.run_state];
 }
 
 /** Pastille d'état (décorative : le texte d'état est toujours écrit à côté). */
@@ -46,13 +54,13 @@ export function StateDot({ tone, size = 10 }: { tone: ChantierTone; size?: numbe
 }
 
 /** « En cours », « Fusionné »… avec sa pastille. */
-export function StatePill({ task }: { task: Pick<Task, 'run_state' | 'attention'> }) {
+export function StatePill({ task }: { task: Pick<Task, 'run_state' | 'attention'> & { paused_at?: string | null } }) {
   const theme = useTheme();
   const tone = chantierTone(task);
   return (
     <View style={[styles.pill, { borderColor: toneLook(tone).color, backgroundColor: theme.backgroundElement }]}>
       <StateDot tone={tone} />
-      <ThemedText type="label">{RUN_STATE_LABELS[task.run_state]}</ThemedText>
+      <ThemedText type="label">{stateText(task)}</ThemedText>
     </View>
   );
 }
@@ -62,7 +70,7 @@ export function ChantierRow({ task }: { task: Task }) {
   const theme = useTheme();
   const router = useRouter();
   const tone = chantierTone(task);
-  const detail = task.attention.trim() || RUN_STATE_LABELS[task.run_state];
+  const detail = task.attention.trim() || stateText(task);
   return (
     <View style={[styles.row, { borderColor: theme.border }]}>
       {/* Pas de « Link asChild » ici : il ne transmet pas un style donné sous forme de fonction (la mise en ligne se perdrait). */}
