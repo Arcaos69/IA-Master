@@ -6,6 +6,7 @@ import {
   accountLabel,
   agentPose,
   badgeOf,
+  showMasterWhip,
   batterySlots,
   batteryView,
   buildCards,
@@ -274,6 +275,16 @@ test('agentPose : une pose par état, la correction passe avant la file et le tr
   assert.equal(pose('merged', null), 'merged');
   assert.equal(pose('closed', null), 'merged');
   assert.equal(pose('failed', 'review'), 'failed');
+});
+
+test('showMasterWhip : le fouet seulement en pose « working » avec un chantier réellement en cours', () => {
+  assert.equal(showMasterWhip({ pose: 'working', running: 1, workers: 0 }), true);
+  assert.equal(showMasterWhip({ pose: 'working', running: 0, workers: 2 }), true);
+  assert.equal(showMasterWhip({ pose: 'working', running: 0, workers: 0 }), false);
+  assert.equal(showMasterWhip({ pose: 'idle', running: 0, workers: 0 }), false);
+  assert.equal(showMasterWhip({ pose: 'idle', running: 2, workers: 2 }), false);
+  assert.equal(showMasterWhip({ pose: 'merging', running: 2, workers: 2 }), false);
+  assert.equal(showMasterWhip({ pose: 'review', running: 2, workers: 2 }), false);
 });
 
 // ---------------------------------------------------------------------------
