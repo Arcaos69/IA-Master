@@ -8,7 +8,7 @@ import { GIT_EMAIL, GIT_USER } from './git.ts';
 import type { ToolRequest, ToolRunner } from './job.ts';
 import { type Browser, browser as serverBrowser } from './navigateur.ts';
 import { IS_WINDOWS, passthroughEnv, resolveCommand, runTool } from './process.ts';
-import { antigravityArgs, antigravityReadOnlyArgs, parseAntigravityLine } from './tools/antigravity.ts';
+import { antigravityArgs, antigravityReadOnlyArgs, antigravityWorkerArgs, parseAntigravityLine } from './tools/antigravity.ts';
 import { CLAUDE_ENV_TO_REMOVE, claudeArgs, explainClaudeError, parseClaudeLine } from './tools/claude.ts';
 import { runOpenAi } from './tools/openai.ts';
 
@@ -127,29 +127,44 @@ async function runClaude(req: ToolRequest, devTools: DevTools, browser: Browser)
 /** Au-delà, ou avec un script .cmd, le message passe par un fichier plutôt que par la ligne de commande. */
 const MAX_INLINE_PROMPT = 6000;
 
-async function runAntigravity(req: ToolRequest): Promise<{ error?: string }> {
+async function runAntigravity(req: ToolRequest, devTools: DevTools): Promise<{ error?: string }> {
   const tool = resolveCommand('agy');
   if (!tool) return { error: 'Antigravity CLI n’est pas installé sur ton PC.' };
+  const worker = req.mode === 'worker';
+  // Un chantier ne se lance qu'avec les options d'écriture choisies par le serveur : jamais d'options devinées.
+  const workerArgs = worker ? antigravityWorkerArgs() : undefined;
+  if (worker && !workerArgs?.length) {
+    return { error: 'Gemini n’est pas activé pour les chantiers sur ce serveur (variable IA_MASTER_AGY_WORKER_ARGS). Choisis Claude pour ce chantier.' };
+  }
   Deno.mkdirSync(req.cwd, { recursive: true });
-  let prompt = req.systemContext ? `${systemPrompt(req.systemContext)}\n\n---\n\n${req.prompt}` : req.prompt;
+  const toolDirs = worker ? await waitForTools(devTools, req.signal) : [];
+  if (worker && req.signal.aborted) return {};
+  // Chantier : le contexte du chantier seul (pas le préambule de discussion).
+  const context = worker ? req.systemContext : req.systemContext ? systemPrompt(req.systemContext) : null;
+  let prompt = context ? `${context}\n\n---\n\n${req.prompt}` : req.prompt;
   let messageFile: string | null = null;
   if (tool.viaCmd || prompt.length > MAX_INLINE_PROMPT) {
     messageFile = join(req.cwd, 'message-ia-master.md');
     Deno.writeTextFileSync(messageFile, prompt);
-    prompt =
-      'Lis le fichier message-ia-master.md du dossier courant : il contient le message d’Antoine ' +
-      '(et le contexte). Réponds-y directement, sans commenter le fichier.';
+    prompt = worker
+      ? 'Lis le fichier message-ia-master.md du dossier courant : il contient ta mission (et le contexte). ' +
+        'Fais le travail demandé, sans commenter le fichier. N’ajoute pas ce fichier au commit.'
+      : 'Lis le fichier message-ia-master.md du dossier courant : il contient le message d’Antoine ' +
+        '(et le contexte). Réponds-y directement, sans commenter le fichier.';
   }
   try {
     const r = await runTool({
       tool,
-      args: antigravityArgs({ prompt, model: req.model, conversation: req.resume, readOnlyArgs: antigravityReadOnlyArgs() }),
+      args: antigravityArgs({ prompt, model: req.model, conversation: req.resume, readOnlyArgs: antigravityReadOnlyArgs(), workerArgs }),
+      // Comme Claude : un chantier ne reçoit RIEN de l'environnement du moteur (clés, jetons éventuels du serveur).
+      env: worker ? workerEnv(passthroughEnv(), toolDirs) : undefined,
+      cleanEnv: worker,
       cwd: req.cwd,
       signal: req.signal,
-      timeoutMs: TIMEOUT_MS,
+      timeoutMs: worker ? WORKER_TIMEOUT_MS : TIMEOUT_MS,
       onLine: (line) => parseAntigravityLine(line).forEach(req.onEvent),
     });
-    if (r.timedOut) return { error: 'Gemini n’a pas fini en 20 minutes : réponse interrompue.' };
+    if (r.timedOut) return { error: worker ? 'Gemini n’a pas fini en 90 minutes : travail interrompu.' : 'Gemini n’a pas fini en 20 minutes : réponse interrompue.' };
     if (r.code !== 0 && !r.aborted) {
       const detail = lastLines(r.stderr || r.stdout);
       return { error: detail ? `Antigravity a échoué : ${detail}` : `Antigravity a échoué (code ${r.code}).` };
@@ -199,7 +214,7 @@ export function createToolRunner(
   return async (req) => {
     const tool = req.profile.tool;
     if (isApiTool(tool)) return await runApi(req, tool, fetchImpl);
-    if (tool !== 'claude') return await runAntigravity(req);
+    if (tool !== 'claude') return await runAntigravity(req, devTools);
     const id = req.profile.id;
     claudeRuns.set(id, (claudeRuns.get(id) ?? 0) + 1);
     try {

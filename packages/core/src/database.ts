@@ -128,6 +128,11 @@ export type EngineProfile = {
   /** Explication quand il n'est pas prêt (en français). */
   detail?: string;
   models: { id: string; label: string }[];
+  /**
+   * Gemini seulement : vrai quand le serveur a explicitement activé Antigravity pour les chantiers (variable
+   * IA_MASTER_AGY_WORKER_ARGS). Absent ou faux : Gemini ne peut pas faire de chantier. Aucune incidence sur Claude.
+   */
+  worker_ready?: boolean;
 };
 
 export type Engine = {

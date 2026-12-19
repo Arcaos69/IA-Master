@@ -16,8 +16,10 @@ import {
   savedChoice,
   WORKER_EXCEPTION_NOTE,
   type AiProfile,
+  profileAdvice,
+  workerAiLabel,
 } from './ai-roles.ts';
-import { MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
+import { buildWorkerContext, MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
 
 const claudeModels = [
   { id: 'opus', label: 'Claude Opus' },
@@ -63,6 +65,10 @@ test('conseils des chantiers : Sonnet conseillé, Opus très bon, Gemini bientô
   const g = adviceFor('worker', 'antigravity', '');
   assert.equal(g.badge, 'Bientôt');
   assert.equal(g.selectable, false);
+  const ready = adviceFor('worker', 'antigravity', '', true);
+  assert.equal(ready.selectable, true);
+  assert.equal(ready.badge, 'Correct');
+  assert.ok(ready.rank < adviceFor('worker', 'claude', 'opus').rank);
   for (const tool of ['groq', 'openrouter'] as const) {
     const a = adviceFor('worker', tool, 'x');
     assert.equal(a.badge, 'Impossible');
@@ -171,7 +177,7 @@ test('resolveAi : aucune IA prête, un message clair qui dit quoi faire', () => 
     ok: false,
     message: NO_MASTER_AI_MESSAGE,
   });
-  assert.equal(NO_WORKER_AI_MESSAGE, 'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant). Gemini arrive bientôt.');
+  assert.equal(NO_WORKER_AI_MESSAGE, 'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant), ou Gemini si ton serveur l’autorise pour les chantiers.');
   assert.deepEqual(resolveAi('worker', [], null), { ok: false, message: NO_WORKER_AI_MESSAGE });
 });
 
@@ -187,4 +193,40 @@ test('noms et avis', () => {
   assert.equal(aiName(claude(2), 'opus'), 'Claude 2 · Opus');
   assert.equal(aiName(gemini, ''), 'Gemini');
   assert.equal(fallbackNotice('master', 'Groq', true), 'Ton IA choisie n’est pas prête : réponse faite avec Groq.');
+});
+
+test('Gemini pour les chantiers : choisi explicitement seulement, jamais par défaut ni en repli', () => {
+  const geminiWorker = { ...gemini, worker_ready: true };
+  // Activé par le serveur et choisi : utilisé.
+  const chosen = resolveAi('worker', [claude(1), geminiWorker], { tool: 'antigravity', profileId: 'antigravity', model: '' });
+  assert.ok(chosen.ok && chosen.profile.id === 'antigravity');
+  // Pas de choix : Claude, même si Gemini est prêt.
+  const byDefault = resolveAi('worker', [geminiWorker, claude(1)], null);
+  assert.ok(byDefault.ok && byDefault.profile.id === 'claude-1');
+  // Gemini seul et pas de choix : pas de chantier.
+  assert.equal(resolveAi('worker', [geminiWorker], null).ok, false);
+  // Choix de Gemini mais serveur non activé : repli sur Claude.
+  const off = resolveAi('worker', [gemini, claude(1)], { tool: 'antigravity', profileId: 'antigravity', model: '' });
+  assert.ok(off.ok && off.profile.id === 'claude-1');
+  assert.equal(profileAdvice('worker', geminiWorker, '').selectable, true);
+  assert.equal(profileAdvice('worker', gemini, '').selectable, false);
+});
+
+test('contexte d’un chantier : Claude Code par défaut, Gemini si demandé, mêmes règles', () => {
+  const input = {
+    project: { name: 'Recettes', repo_url: 'https://github.com/a/b' },
+    task: { id: '3f9a1c2b-0000-4000-8000-000000000001', title: 'Page', branch: 'ia-master/3f9a1c2b-page' },
+  };
+  const claudeText = buildWorkerContext(input);
+  assert.match(claudeText, /Tu es Claude Code/);
+  const geminiText = buildWorkerContext({ ...input, ai: 'Gemini' });
+  assert.match(geminiText, /Tu es Gemini/);
+  assert.equal(geminiText.replace('Gemini', 'Claude Code'), claudeText);
+});
+
+test('IA d’un chantier : Gemini seulement si sa conversation l’indique, Claude Code sinon', () => {
+  assert.equal(workerAiLabel(null), 'Claude Code');
+  assert.equal(workerAiLabel({ system_context: 'Tu es Claude Code et tu travailles…', sessions: { 'claude-1': 's' } }), 'Claude Code');
+  assert.equal(workerAiLabel({ system_context: 'Tu es Gemini et tu travailles…', sessions: {} }), 'Gemini');
+  assert.equal(workerAiLabel({ system_context: '', sessions: { antigravity: 'conv-9' } }), 'Gemini');
 });

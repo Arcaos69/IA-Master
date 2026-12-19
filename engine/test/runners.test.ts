@@ -5,7 +5,7 @@ import { assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import { detectAntigravity, detectClaude } from '../src/detect.ts';
 import type { ToolEvent } from '../src/events.ts';
 import { createToolRunner, runOfficialTool } from '../src/runners.ts';
-import { antigravityReadOnlyArgs } from '../src/tools/antigravity.ts';
+import { antigravityArgs, antigravityReadOnlyArgs, antigravityWorkerArgs, antigravityWorkerReady } from '../src/tools/antigravity.ts';
 
 const here = new URL('.', import.meta.url).pathname;
 const home = Deno.makeTempDirSync();
@@ -113,6 +113,44 @@ Deno.test('Antigravity : options de lecture seule du serveur ajoutées au lancem
     Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
   }
   assertEquals((await run(agy)).log.includes('--option-a'), false);
+});
+
+Deno.test('Antigravity : options d’écriture des chantiers lues du serveur, jamais devinées', () => {
+  assertEquals(antigravityWorkerArgs(undefined), []);
+  assertEquals(antigravityWorkerReady(undefined), false);
+  assertEquals(antigravityWorkerReady('   '), false);
+  assertEquals(antigravityWorkerArgs(' --w1   v '), ['--w1', 'v']);
+  assertEquals(antigravityWorkerReady('--w1 v'), true);
+  const args = antigravityArgs({ prompt: 'p', model: null, conversation: null, readOnlyArgs: ['--ro'], workerArgs: ['--w1'] });
+  assertEquals(args.includes('--w1'), true);
+  assertEquals(args.includes('--ro'), false);
+  assertEquals(args.includes('85m'), true);
+});
+
+Deno.test('Antigravity : un chantier est refusé tant que le serveur ne l’a pas activé (IA_MASTER_AGY_WORKER_ARGS)', async () => {
+  const { r, log } = await run(agy, { mode: 'worker', model: null });
+  assertEquals(log, '', 'agy n’est pas lancé');
+  assertStringIncludes(r.error ?? '', 'IA_MASTER_AGY_WORKER_ARGS');
+});
+
+Deno.test('Antigravity : chantier lancé avec les options d’écriture, l’environnement propre, le contexte et la reprise', async () => {
+  Deno.env.set('IA_MASTER_AGY_WORKER_ARGS', '--w1 v');
+  Deno.env.set('IA_MASTER_AGY_READONLY_ARGS', '--ro');
+  Deno.mkdirSync(`${home}/espace`, { recursive: true });
+  try {
+    const { r, events } = await run(agy, { mode: 'worker', model: null, resume: 'conv-9', systemContext: 'Tu es Gemini et tu travailles sur un chantier' });
+    const log = Deno.readTextFileSync(`${home}/agy-log.txt`);
+    assertEquals(r, {});
+    assertStringIncludes(log, '--w1 v');
+    assertStringIncludes(log, '--conversation conv-9');
+    assertStringIncludes(log, 'Tu es Gemini et tu travailles sur un chantier');
+    assertEquals(log.includes('--ro'), false, 'jamais les options de lecture seule en chantier');
+    assertStringIncludes(log, 'APIKEY:absente');
+    assertEquals(events.some((e) => e.kind === 'final'), true);
+  } finally {
+    Deno.env.delete('IA_MASTER_AGY_WORKER_ARGS');
+    Deno.env.delete('IA_MASTER_AGY_READONLY_ARGS');
+  }
 });
 
 Deno.test('Détection : comptes connectés ou non', async () => {

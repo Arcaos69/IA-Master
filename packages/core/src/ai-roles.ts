@@ -56,7 +56,7 @@ function advice(level: AiLevel, text: string, rank: number, selectable = true): 
 const CODE_LINE = GEMINI_READS_CODE ? 'lit le code du projet en lecture seule (à activer sur le serveur)' : 'ne lit pas encore le code du projet';
 
 /** Conseil sur une IA (outil + modèle) pour un rôle. Un modèle inconnu est jugé comme les autres modèles de son outil. */
-export function adviceFor(role: AiRole, tool: EngineTool | string, model?: string | null): AiAdvice {
+export function adviceFor(role: AiRole, tool: EngineTool | string, model?: string | null, workerReady = false): AiAdvice {
   const m = (model ?? '').toLowerCase();
   if (role === 'master') {
     switch (tool) {
@@ -80,7 +80,9 @@ export function adviceFor(role: AiRole, tool: EngineTool | string, model?: strin
       if (m === 'opus') return advice('bien', 'Très bon mais use vite tes limites.', 90);
       return advice('correct', 'Correct : rapide, mais moins sûr pour modifier du code.', 60);
     case 'antigravity':
-      return advice('bientot', 'Bientôt : Gemini ne peut pas encore faire de chantiers.', 0, false);
+      return workerReady
+        ? advice('correct', 'Correct : modifie les fichiers du projet, mais suit moins bien les consignes que Claude. À choisir à la main.', 40)
+        : advice('bientot', 'Pas encore activé : Gemini ne fait des chantiers que si le serveur l’autorise (IA_MASTER_AGY_WORKER_ARGS).', 0, false);
     case 'groq':
     case 'openrouter':
       return advice('impossible', 'Impossible : ces IA ne peuvent pas modifier les fichiers du projet.', 0, false);
@@ -90,7 +92,12 @@ export function adviceFor(role: AiRole, tool: EngineTool | string, model?: strin
 }
 
 /** Ce que le moteur a besoin de savoir d'un profil (un sous-ensemble d'EngineProfile). */
-export type AiProfile = Pick<EngineProfile, 'id' | 'tool' | 'label' | 'ready' | 'models'>;
+export type AiProfile = Pick<EngineProfile, 'id' | 'tool' | 'label' | 'ready' | 'models'> & Partial<Pick<EngineProfile, 'worker_ready'>>;
+
+/** Conseil sur le profil lui-même : Gemini ne devient sélectionnable pour les chantiers que si le serveur l'a activé. */
+export function profileAdvice(role: AiRole, profile: AiProfile, model?: string | null): AiAdvice {
+  return adviceFor(role, profile.tool, model, profile.worker_ready === true);
+}
 
 /** Une IA que l'on peut choisir : un profil prêt et l'un de ses modèles. */
 export type AiOption<P extends AiProfile = AiProfile> = {
@@ -106,7 +113,7 @@ export function aiOptions<P extends AiProfile>(role: AiRole, profiles: readonly 
   for (const profile of profiles) {
     if (!profile.ready) continue;
     const models = profile.models.length ? profile.models : [{ id: '', label: 'Modèle par défaut' }];
-    for (const m of models) out.push({ profile, model: m.id, modelLabel: m.label, advice: adviceFor(role, profile.tool, m.id) });
+    for (const m of models) out.push({ profile, model: m.id, modelLabel: m.label, advice: profileAdvice(role, profile, m.id) });
   }
   return out;
 }
@@ -155,7 +162,7 @@ export const NO_MASTER_AI_MESSAGE =
   'avec une clé gratuite. Vérifie aussi que ton serveur IA est allumé.';
 
 export const NO_WORKER_AI_MESSAGE =
-  'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant). Gemini arrive bientôt.';
+  'Aucune IA capable de faire des chantiers n’est connectée : il faut Claude (abonnement payant), ou Gemini si ton serveur l’autorise pour les chantiers.';
 
 /** Avis quand l'IA choisie n'est pas prête : « Ton IA choisie n’est pas prête : réponse faite avec Groq. » */
 export function fallbackNotice(role: AiRole, usedLabel: string, chosen: boolean): string {
@@ -166,6 +173,12 @@ export function fallbackNotice(role: AiRole, usedLabel: string, chosen: boolean)
 }
 
 /** Nom court d'une IA pour l'écran : « Claude 1 · Opus », « Groq · GPT-OSS 120B ». */
+/** Nom de l'IA qui exécute un chantier, d'après sa conversation (Claude Code tant qu'aucune session Gemini n'existe). */
+export function workerAiLabel(chat: { system_context?: string | null; sessions?: Record<string, string> | null } | null | undefined): string {
+  if (!chat) return 'Claude Code';
+  return chat.sessions?.antigravity || /^Tu es Gemini\b/.test(chat.system_context ?? '') ? 'Gemini' : 'Claude Code';
+}
+
 export function aiName(profile: Pick<AiProfile, 'label' | 'models'>, model: string | null | undefined): string {
   const base = shortProfileLabel(profile.label);
   const found = profile.models.find((m) => m.id === (model ?? ''));
@@ -197,18 +210,19 @@ export function resolveAi<P extends AiProfile>(role: AiRole, profiles: readonly 
   const want = saved?.tool ? saved : { ...defaultAi(role), profileId: null as string | null };
   const sameTool = ready.filter((p) => p.tool === want.tool);
   const profile = sameTool.find((p) => p.id === want.profileId) ?? sameTool[0];
-  if (profile && adviceFor(role, profile.tool, '').selectable) {
+  if (profile && profileAdvice(role, profile, '').selectable) {
     const model = modelFor(role, profile, saved?.tool ? saved.model : null);
-    return { ok: true, profile, model, advice: adviceFor(role, profile.tool, model), notice: null, fromChoice: Boolean(saved?.tool) };
+    return { ok: true, profile, model, advice: profileAdvice(role, profile, model), notice: null, fromChoice: Boolean(saved?.tool) };
   }
-  const best = bestAi(role, ready);
+  // Un chantier ne se rabat jamais sur Gemini : il n'y va que sur choix explicite (ci-dessus), jamais par défaut.
+  const best = bestAi(role, role === 'worker' ? ready.filter((p) => p.tool === 'claude') : ready);
   if (!best) return { ok: false, message: role === 'master' ? NO_MASTER_AI_MESSAGE : NO_WORKER_AI_MESSAGE };
   const model = modelFor(role, best.profile, best.model);
   return {
     ok: true,
     profile: best.profile,
     model,
-    advice: adviceFor(role, best.profile.tool, model),
+    advice: profileAdvice(role, best.profile, model),
     notice: fallbackNotice(role, aiName(best.profile, model), Boolean(saved?.tool)),
     fromChoice: Boolean(saved?.tool),
   };

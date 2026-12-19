@@ -6,7 +6,7 @@ import { claudeConfigDir, type EngineConfig } from './config.ts';
 import { parseJsonLine } from './events.ts';
 import { resolveCommand, runTool } from './process.ts';
 import { CLAUDE_ENV_TO_REMOVE, CLAUDE_MODELS } from './tools/claude.ts';
-import { parseAntigravityModels } from './tools/antigravity.ts';
+import { antigravityWorkerReady, parseAntigravityModels } from './tools/antigravity.ts';
 import { detectApiProfile } from './tools/openai.ts';
 
 export const ANTIGRAVITY_PROFILE_ID = 'antigravity';
@@ -57,7 +57,7 @@ export async function detectAntigravity(): Promise<EngineProfile> {
         : `Antigravity ne répond pas (code ${r.code}).`;
       return { ...base, ready: false, detail };
     }
-    return { ...base, ready: true, models: [...base.models, ...parseAntigravityModels(r.stdout)] };
+    return { ...base, ready: true, models: [...base.models, ...parseAntigravityModels(r.stdout)], worker_ready: antigravityWorkerReady() };
   } catch (e) {
     return { ...base, ready: false, detail: `Antigravity ne répond pas (${e instanceof Error ? e.message : e}).` };
   }
