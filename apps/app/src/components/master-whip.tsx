@@ -50,10 +50,7 @@ const MAX_WAIT = 6000;
 export function useWhipCrack(active: boolean): { frame: WhipFrame; count: number } {
   const [state, setState] = useState<{ frame: WhipFrame; count: number }>({ frame: 0, count: 0 });
   useEffect(() => {
-    if (!active) {
-      setState((s) => (s.frame === 0 ? s : { ...s, frame: 0 }));
-      return;
-    }
+    if (!active) return;
     const timers: ReturnType<typeof setTimeout>[] = [];
     const wait = () => {
       timers.push(
@@ -72,5 +69,6 @@ export function useWhipCrack(active: boolean): { frame: WhipFrame; count: number
     wait();
     return () => timers.forEach(clearTimeout);
   }, [active]);
-  return state;
+  // Inactif : fouet levé, quelle que soit l'image gardée en mémoire (les minuteurs sont déjà arrêtés).
+  return active ? state : { frame: 0, count: state.count };
 }
