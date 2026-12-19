@@ -395,6 +395,14 @@ export function isActiveCard(card: Pick<AgentCard, 'state'>): boolean {
 /** Pose du personnage d'un chantier sur le schéma : travaille, attend, à relire, en correction, fusion, fini, échec. « idle » : le Master au repos (aucun chantier) ; agentPose() ne le renvoie jamais. « walk » : le personnage marche vers sa nouvelle station (le composant le choisit pendant un déplacement) ; agentPose() ne le renvoie pas non plus. */
 export type AgentPoseId = 'working' | 'queued' | 'review' | 'fixing' | 'merging' | 'merged' | 'failed' | 'idle' | 'walk';
 
+/**
+ * Le Master tient-il son fouet (clin d'œil sur le Plateau) ? Seulement quand sa bulle parle de travail (pose « working »,
+ * jamais « idle », « merging » ou « review ») ET qu'au moins un chantier est réellement en cours.
+ */
+export function showMasterWhip(input: { pose: AgentPoseId; running: number; workers: number }): boolean {
+  return input.pose === 'working' && (input.running > 0 || input.workers > 0);
+}
+
 /** Pose du personnage selon l'état de la carte (cohérente avec les colonnes : la correction passe avant « en file » / « en cours »). */
 export function agentPose(card: Pick<AgentCard, 'state' | 'column'>): AgentPoseId {
   switch (card.state) {

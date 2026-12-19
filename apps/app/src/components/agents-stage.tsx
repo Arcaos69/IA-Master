@@ -16,6 +16,7 @@ import {
   formatTokens,
   fusionWall,
   masterLine,
+  showMasterWhip,
   stationGroups,
   styleForLetter,
   tokenTier,
@@ -50,6 +51,7 @@ import Animated, {
 
 import { GridBackdrop } from '@/components/agents-parts';
 import { HistoryLink } from '@/components/history-link';
+import { MasterWhip, useWhipCrack } from '@/components/master-whip';
 import { PixelAgent } from '@/components/pixel-agent';
 import { ThemedText } from '@/components/themed-text';
 import { useAgentStyles } from '@/hooks/use-agent-styles';
@@ -613,6 +615,10 @@ export function AgentsStage(props: AgentsStageProps) {
   const focus = line.focus ? stage.characters.find((c) => c.id === line.focus)?.card : undefined;
   const masterPose = line.idle ? 'idle' : focus?.state === 'merging' ? 'merging' : focus?.state === 'reported' || focus?.state === 'failed' ? 'review' : 'working';
   const bubbleText = focus?.state === 'failed' && focus.attention ? `${line.text} : ${focus.attention}` : line.text;
+  // Le fouet : seulement quand un chantier travaille vraiment. Il claque (et les sous-agents sursautent) seulement
+  // dans l'onglet affiché et sans réduction des animations ; sinon il reste levé, immobile.
+  const whip = showMasterWhip({ pose: masterPose, running: groups.running.length, workers: stage.workers.length });
+  const crack = useWhipCrack(whip && focused && !reduced);
 
   const hasLoop = groups.review.length + groups.correction.length > 0;
   const showSheet = !wide;
@@ -672,9 +678,11 @@ export function AgentsStage(props: AgentsStageProps) {
                     const w = e.nativeEvent.layout.width;
                     setMasterW((p) => (p === w ? p : w));
                   }}
-                  aria-label={line.idle ? 'Le Master se repose' : `Le Master : ${bubbleText}`}
+                  aria-label={line.idle ? 'Le Master se repose' : `Le Master : ${bubbleText}${whip ? ', fouette les sous-agents (pour rire)' : ''}`}
                   accessible>
                   <PixelAgent master px={5} pose={masterPose} animate={focused} style={agentStyles.master} />
+                  {/* À droite du corps, sans dépasser la largeur de la boîte (6 + 80 + 6) : ni batteries ni bord de la scène touchés */}
+                  {whip && <MasterWhip frame={crack.frame} ink={pal.ink} left={70} top={36} />}
                 </View>
               );
               const bat = (i: 0 | 1) => <Battery label={slots[i].label} view={batteryViews[i]} working={lit[i]} animate={focused} />;
@@ -747,6 +755,7 @@ export function AgentsStage(props: AgentsStageProps) {
                             ch={ch}
                             walking={walking && !reduced}
                             animate={focused && animated.has(ch.id)}
+                            startle={ch.card.working ? crack.count : 0}
                             band={multi ? (info.get(ch.card.projectId)?.color ?? null) : null}
                             onPick={onPick}
                             onHover={onHover}
@@ -967,6 +976,7 @@ function CharacterButton({
   ch,
   walking,
   animate,
+  startle,
   band,
   onPick,
   onHover,
@@ -976,6 +986,8 @@ function CharacterButton({
   ch: StageCharacter;
   walking: boolean;
   animate: boolean;
+  /** Compteur de claquements du fouet (0 : jamais, ou personnage qui ne travaille pas) : chaque hausse = un sursaut. */
+  startle: number;
   band: string | null;
   onPick: (id: string, wall: boolean) => void;
   onHover: (id: string | null, wall: boolean, el?: ViewEl | null) => void;
@@ -987,6 +999,13 @@ function CharacterButton({
   const badge = badgeOf(ch.card);
   const { styles: agentStyles } = useAgentStyles();
   const failed = ch.card.state === 'failed';
+  // Sursaut au claquement : un pixel de sprite (4 px) vers le haut pendant ~150 ms, puis retour.
+  const jolt = useSharedValue(0);
+  useEffect(() => {
+    if (startle === 0 || !animate) return;
+    jolt.value = withSequence(withTiming(-4, { duration: 50, easing: Easing.steps(1) }), withDelay(100, withTiming(0, { duration: 1, easing: Easing.steps(1) })));
+  }, [startle]); // eslint-disable-line react-hooks/exhaustive-deps
+  const joltStyle = useAnimatedStyle(() => ({ transform: [{ translateY: jolt.value }] }));
   const label = `${ch.card.name}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
@@ -999,10 +1018,10 @@ function CharacterButton({
       onFocus={() => onHover(ch.id, false, ref.current)}
       onBlur={() => onHover(null, false)}
       style={styles.character}>
-      <View>
+      <Animated.View style={joltStyle}>
         <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} style={styleForLetter(agentStyles, badge.letter)} />
         {smoker && !walking && <Pipe animate={animate} />}
-      </View>
+      </Animated.View>
       <ThemedText style={[styles.small, styles.nameText]} numberOfLines={2}>
         {ch.rank ? `n° ${ch.rank} · ` : ''}
         {ch.card.name}
