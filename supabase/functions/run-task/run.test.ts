@@ -61,7 +61,7 @@ Deno.test('modèle sans accès API : refus', async () => {
 Deno.test('Claude payant avec budget 0 € : bloqué avant l’appel', async () => {
   calls.length = 0;
   await expectError(
-    runTask({ db: fakeDb(seed([claudeKey(0)])) as never, readKey, generate, taskId: T, modelId: 'claude-opus-5-5' }),
+    runTask({ db: fakeDb(seed([claudeKey(0)])) as never, readKey, generate, taskId: T, modelId: 'claude-opus-5-6' }),
     402,
     /Budget mensuel atteint/,
   );
@@ -70,12 +70,21 @@ Deno.test('Claude payant avec budget 0 € : bloqué avant l’appel', async () 
 
 Deno.test('Claude payant sous le budget : coût calculé', async () => {
   const db = seed([claudeKey(20)], [{ ...base, id: 'r0', account_id: 'a-claude', cost_usd: 5, created_at: '2026-12-02T00:00:00Z' }]);
+  const out = await runTask({ db: fakeDb(db) as never, readKey, generate, taskId: T, modelId: 'claude-opus-5-6', now: new Date('2026-12-07T12:00:00Z') });
+  assert(out.cost_usd === 6, JSON.stringify(out));
+});
+
+Deno.test('ancien identifiant claude-opus-5-5 : retrouve Opus 5.6', async () => {
+  const db = seed([claudeKey(20)]);
+  calls.length = 0;
   const out = await runTask({ db: fakeDb(db) as never, readKey, generate, taskId: T, modelId: 'claude-opus-5-5', now: new Date('2026-12-07T12:00:00Z') });
   assert(out.cost_usd === 6, JSON.stringify(out));
+  assert(calls[0].apiModel === 'claude-opus-5-6', JSON.stringify(calls[0]));
+  assert(db.runs[0].model_id === 'claude-opus-5-6' && db.tasks[0].chosen_model_id === 'claude-opus-5-6', 'id enregistré = id actuel');
 });
 
 Deno.test('le budget ne compte que le mois en cours', async () => {
   const db = seed([claudeKey(10)], [{ ...base, id: 'r0', account_id: 'a-claude', cost_usd: 50, created_at: '2026-11-30T23:00:00Z' }]);
-  const out = await runTask({ db: fakeDb(db) as never, readKey, generate, taskId: T, modelId: 'claude-sonnet-5-5', now: new Date('2026-12-07T12:00:00Z') });
+  const out = await runTask({ db: fakeDb(db) as never, readKey, generate, taskId: T, modelId: 'claude-sonnet-5-6', now: new Date('2026-12-07T12:00:00Z') });
   assert(out.cost_usd === 3, JSON.stringify(out));
 });

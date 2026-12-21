@@ -1,7 +1,7 @@
 // Moteur de recommandation v1 : règles transparentes + ajustement par les avis.
 import type { AiProvider, EngineTool, TaskKind, WorkChannel } from './domain.ts';
 import { LABELS } from './domain.ts';
-import { MODEL_CATALOG, type AccessRoute, type ModelProfile } from './models.ts';
+import { canonicalModelId, MODEL_CATALOG, type AccessRoute, type ModelProfile } from './models.ts';
 
 export type UserAccess = {
   /** Fournisseurs pour lesquels Antoine a un abonnement (Claude Pro, Google AI Plus…). */
@@ -64,8 +64,18 @@ function routeScore(route: AccessRoute): number {
 }
 
 function feedbackScore(model: ModelProfile, input: RecommendInput): number {
-  const f = input.feedback?.[model.id];
-  if (!f) return 0;
+  // Les avis enregistrés sous un ancien identifiant (ex. claude-opus-5-5) comptent pour le modèle actuel.
+  let up = 0;
+  let down = 0;
+  let found = false;
+  for (const [id, f] of Object.entries(input.feedback ?? {})) {
+    if (canonicalModelId(id) !== model.id) continue;
+    up += f.up;
+    down += f.down;
+    found = true;
+  }
+  if (!found) return 0;
+  const f = { up, down };
   return Math.max(-FEEDBACK_CAP, Math.min(FEEDBACK_CAP, (f.up - f.down) * FEEDBACK_STEP));
 }
 

@@ -14,7 +14,14 @@ export type Generate = (args: {
 
 const MAX_OUTPUT_TOKENS = 16000;
 // Modèles Claude qui acceptent le repli automatique côté serveur en cas de refus.
-const WITH_FALLBACK = new Set(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2']);
+const WITH_FALLBACK = new Set([
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
+  'claude-fable-5-2',
+  // Anciens identifiants, encore acceptés.
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+]);
 
 async function generateClaude(apiModel: string, apiKey: string, prompt: string): Promise<Generation> {
   const client = new Anthropic({ apiKey });

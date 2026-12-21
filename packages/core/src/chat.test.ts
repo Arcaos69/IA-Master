@@ -105,7 +105,7 @@ test('choix par défaut : dernier utilisé, sinon conseillé, sinon premier en l
   assert.equal(reco?.target.profile.id, 'antigravity');
   assert.equal(reco?.model, '');
 
-  const sonnetRoute = MODEL_CATALOG.find((m) => m.id === 'claude-sonnet-5-5')!.routes.find((r) => r.channel === 'local_engine');
+  const sonnetRoute = MODEL_CATALOG.find((m) => m.id === 'claude-sonnet-5-6')!.routes.find((r) => r.channel === 'local_engine');
   assert.equal(defaultChoice(targets, undefined, sonnetRoute)?.model, 'sonnet');
 
   const first = defaultChoice(targets, { profileId: 'disparu' });
