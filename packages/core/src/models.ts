@@ -3,7 +3,9 @@
 // par les avis 👍/👎 d'Antoine (voir recommend.ts).
 //
 // Vérifié le 07/12/2026 (moteur local : 08/12/2026) (prix API Claude : tarifs Anthropic, contexte 1M) :
-// - Claude Pro inclut Opus 5.5, Sonnet 5.5 et Haiku 5.5 ; Fable 5.2 est facturé à l'usage.
+// - Claude Pro inclut Opus 5.6, Sonnet 5.6 (sortis le 21/12/2026) et Haiku 5.5 ; Fable 5.2 est facturé à l'usage.
+//   Les 5.5 existent encore chez Anthropic mais ne sont plus proposés : leurs anciens identifiants
+//   restent reconnus via MODEL_ALIASES (données déjà enregistrées).
 // - Google AI Plus donne Gemini 4 Hydrogen dans l'app Gemini (contexte 128k), sans crédits API.
 // - API Gemini gratuite : gemini-3.8-flash, gemini-3.5-flash-lite… ; les données de l'offre gratuite
 //   peuvent servir à entraîner les modèles de Google.
@@ -44,8 +46,8 @@ export type ModelProfile = {
 
 export const MODEL_CATALOG: ModelProfile[] = [
   {
-    id: 'claude-opus-5-5',
-    label: 'Claude Opus 5.5',
+    id: 'claude-opus-5-6',
+    label: 'Claude Opus 5.6',
     provider: 'anthropic',
     strengths: { code: 5, writing: 5, document_analysis: 5, research: 4, brainstorming: 5, translation: 5, image: 0, other: 5 },
     speed: 2,
@@ -53,12 +55,12 @@ export const MODEL_CATALOG: ModelProfile[] = [
       { channel: 'local_engine', requires: 'subscription', cost: 'included', contextK: 200, engineTool: 'claude', engineModel: 'opus' },
       { channel: 'subscription_mcp', requires: 'subscription', cost: 'included', contextK: 200 },
       { channel: 'manual', requires: 'subscription', cost: 'included', contextK: 200 },
-      { channel: 'api', requires: 'api_key', cost: 'paid', contextK: 1000, apiModel: 'claude-opus-5-5', priceUsdPerMTok: { input: 4, output: 20 } },
+      { channel: 'api', requires: 'api_key', cost: 'paid', contextK: 1000, apiModel: 'claude-opus-5-6', priceUsdPerMTok: { input: 4, output: 20 } },
     ],
   },
   {
-    id: 'claude-sonnet-5-5',
-    label: 'Claude Sonnet 5.5',
+    id: 'claude-sonnet-5-6',
+    label: 'Claude Sonnet 5.6',
     provider: 'anthropic',
     strengths: { code: 4, writing: 4, document_analysis: 4, research: 4, brainstorming: 4, translation: 5, image: 0, other: 4 },
     speed: 4,
@@ -66,7 +68,7 @@ export const MODEL_CATALOG: ModelProfile[] = [
       { channel: 'local_engine', requires: 'subscription', cost: 'included', contextK: 200, engineTool: 'claude', engineModel: 'sonnet' },
       { channel: 'subscription_mcp', requires: 'subscription', cost: 'included', contextK: 200 },
       { channel: 'manual', requires: 'subscription', cost: 'included', contextK: 200 },
-      { channel: 'api', requires: 'api_key', cost: 'paid', contextK: 1000, apiModel: 'claude-sonnet-5-5', priceUsdPerMTok: { input: 2, output: 10 } },
+      { channel: 'api', requires: 'api_key', cost: 'paid', contextK: 1000, apiModel: 'claude-sonnet-5-6', priceUsdPerMTok: { input: 2, output: 10 } },
     ],
   },
   {
@@ -128,8 +130,22 @@ export const MODEL_CATALOG: ModelProfile[] = [
   },
 ];
 
+/** Anciens identifiants encore présents en base (messages, avis, choix, runs) → identifiant actuel. */
+export const MODEL_ALIASES: Record<string, string> = {
+  'claude-opus-5-5': 'claude-opus-5-6',
+  'claude-sonnet-5-5': 'claude-sonnet-5-6',
+};
+
+/** Identifiant actuel d'un modèle ; un identifiant inconnu ou déjà actuel reste tel quel. */
+export function canonicalModelId(id: string): string;
+export function canonicalModelId(id: string | null | undefined): string | null | undefined;
+export function canonicalModelId(id: string | null | undefined): string | null | undefined {
+  return id && Object.prototype.hasOwnProperty.call(MODEL_ALIASES, id) ? MODEL_ALIASES[id] : id;
+}
+
 export function findModel(id: string | null | undefined): ModelProfile | undefined {
-  return MODEL_CATALOG.find((m) => m.id === id);
+  const canonical = canonicalModelId(id);
+  return MODEL_CATALOG.find((m) => m.id === canonical);
 }
 
 /** Coût estimé d'un appel, en dollars (0 pour un accès inclus ou gratuit). */

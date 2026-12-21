@@ -78,6 +78,8 @@ test('petits formats', () => {
   assert.equal(accountLabel(null), null);
   assert.equal(modelLabel('claude-opus-5-5'), 'Opus');
   assert.equal(modelLabel('claude-sonnet-5-5'), 'Sonnet');
+  assert.equal(modelLabel('claude-opus-5-6'), 'Opus');
+  assert.equal(modelLabel('claude-sonnet-5-6'), 'Sonnet');
   assert.equal(modelLabel(''), null);
   assert.equal(formatSpan(45_000), '45 s');
   assert.equal(formatSpan(12 * 60_000), '12 min');

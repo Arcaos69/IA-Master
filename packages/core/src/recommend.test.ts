@@ -7,7 +7,7 @@ const antoine: UserAccess = { subscriptions: ['anthropic', 'google'], apiKeys: [
 
 test('code : Claude Opus par le connecteur', () => {
   const [first] = recommend({ kind: 'code' }, antoine);
-  assert.equal(first.model.id, 'claude-opus-5-5');
+  assert.equal(first.model.id, 'claude-opus-5-6');
   assert.equal(first.route.channel, 'subscription_mcp');
   assert.equal(first.reason, 'Excellent en code, par ton abonnement, via le connecteur.');
 });
@@ -51,13 +51,38 @@ test('gros contexte : l’API Gemini gratuite passe devant l’app limitée à 1
 
 test('les avis 👎 répétés font descendre un modèle', () => {
   const before = recommend({ kind: 'writing' }, antoine);
-  assert.equal(before[0].model.id, 'claude-opus-5-5');
+  assert.equal(before[0].model.id, 'claude-opus-5-6');
+  const after = recommend(
+    { kind: 'writing', feedback: { 'claude-opus-5-6': { up: 0, down: 6 } } },
+    antoine,
+  );
+  assert.notEqual(after[0].model.id, 'claude-opus-5-6');
+  assert.match(after.find((r) => r.model.id === 'claude-opus-5-6')!.reason, /mitigés/);
+});
+
+test('les avis enregistrés sous l’ancien identifiant 5.5 comptent pour le 5.6', () => {
   const after = recommend(
     { kind: 'writing', feedback: { 'claude-opus-5-5': { up: 0, down: 6 } } },
     antoine,
   );
-  assert.notEqual(after[0].model.id, 'claude-opus-5-5');
-  assert.match(after.find((r) => r.model.id === 'claude-opus-5-5')!.reason, /mitigés/);
+  assert.notEqual(after[0].model.id, 'claude-opus-5-6');
+  assert.match(after.find((r) => r.model.id === 'claude-opus-5-6')!.reason, /mitigés/);
+  // Les avis ancien + nouvel identifiant s'additionnent.
+  const mixed = recommend(
+    { kind: 'writing', feedback: { 'claude-opus-5-5': { up: 0, down: 3 }, 'claude-opus-5-6': { up: 0, down: 3 } } },
+    antoine,
+  );
+  assert.notEqual(mixed[0].model.id, 'claude-opus-5-6');
+});
+
+test('anciens identifiants : findModel retrouve le 5.6, le catalogue n’a pas de doublon', async () => {
+  const { findModel, MODEL_CATALOG } = await import('./models.ts');
+  assert.equal(findModel('claude-opus-5-5')?.id, 'claude-opus-5-6');
+  assert.equal(findModel('claude-sonnet-5-5')?.id, 'claude-sonnet-5-6');
+  assert.equal(findModel('claude-opus-5-6')?.label, 'Claude Opus 5.6');
+  assert.equal(findModel('claude-haiku-5-5')?.id, 'claude-haiku-5-5');
+  assert.equal(findModel('constructor'), undefined);
+  assert.ok(!MODEL_CATALOG.some((m) => /-5-5$/.test(m.id) && /opus|sonnet/.test(m.id)));
 });
 
 test('sans aucun abonnement ni clé : seule l’app gratuite reste', () => {
@@ -76,7 +101,7 @@ test('filtre par canal : options de lancement direct par API', () => {
 
 test('coût estimé : payant facturé, gratuit à 0', async () => {
   const { estimateCostUsd, findModel } = await import('./models.ts');
-  const opusApi = findModel('claude-opus-5-5')!.routes.find((r) => r.channel === 'api')!;
+  const opusApi = findModel('claude-opus-5-6')!.routes.find((r) => r.channel === 'api')!;
   assert.equal(estimateCostUsd(opusApi, 1_000_000, 100_000), 6);
   const flash = findModel('gemini-3.8-flash')!.routes[0];
   assert.equal(estimateCostUsd(flash, 1_000_000, 1_000_000), 0);
@@ -84,7 +109,7 @@ test('coût estimé : payant facturé, gratuit à 0', async () => {
 
 test('moteur local en ligne : Claude Opus directement dans IA Master', () => {
   const [first] = recommend({ kind: 'code' }, { ...antoine, engineTools: ['claude', 'antigravity'] });
-  assert.equal(first.model.id, 'claude-opus-5-5');
+  assert.equal(first.model.id, 'claude-opus-5-6');
   assert.equal(first.route.channel, 'local_engine');
   assert.equal(first.route.engineModel, 'opus');
   assert.equal(first.reason, 'Excellent en code, par ton abonnement, directement dans IA Master.');
