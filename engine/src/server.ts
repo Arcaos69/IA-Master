@@ -9,7 +9,7 @@ import { defaultLoginSpec, defaultLogout, startCommands } from './commands.ts';
 import { detectProfiles } from './detect.ts';
 import { registerEngine, startEngine } from './engine.ts';
 import { fileHelloState, startHello } from './hello.ts';
-import { resolveCommand, runTool } from './process.ts';
+import { type Resolved, resolveCommand, runTool } from './process.ts';
 import { startGeminiUsage } from './quotas.ts';
 import { browser } from './navigateur.ts';
 import { runOfficialTool } from './runners.ts';
@@ -66,10 +66,49 @@ export async function reportInstall(cfg: EngineConfig, code: string, text: strin
     .catch(() => {});
 }
 
-async function installMissingTools(cfg: EngineConfig, log: (m: string) => void): Promise<void> {
+/** Version de Claude Code (`claude --version` : « 2.1.0 (Claude Code) »), ou null si illisible. */
+async function claudeVersion(tool: Resolved): Promise<string | null> {
+  try {
+    const r = await runTool({ tool, args: ['--version'], timeoutMs: 30_000 });
+    return r.code === 0 ? (r.stdout.trim().split(/\s+/)[0] || null) : null;
+  } catch {
+    return null;
+  }
+}
+
+export const CLAUDE_UPDATE_TIMEOUT_MS = 3 * 60_000;
+
+/**
+ * Met Claude Code à jour avec sa commande officielle (`claude update`), sans shell, dans l'environnement du moteur.
+ * Ne lève jamais d'erreur : un échec ou un délai dépassé est seulement journalisé, le moteur démarre quand même.
+ */
+export async function updateClaudeCode(tool: Resolved, log: (m: string) => void, timeoutMs = CLAUDE_UPDATE_TIMEOUT_MS): Promise<void> {
+  try {
+    const before = await claudeVersion(tool);
+    log('Mise à jour de Claude Code (outil officiel)…');
+    const r = await runTool({ tool, args: ['update'], timeoutMs });
+    if (r.timedOut) return log(`✗ Mise à jour de Claude Code trop longue (délai dépassé) : on continue sans.`);
+    if (r.code !== 0) return log(`✗ Mise à jour de Claude Code échouée : ${(r.stderr || r.stdout).trim().slice(-300)}`);
+    const after = await claudeVersion(tool);
+    if (before && after && before !== after) log(`✓ Claude Code à jour : ${before} → ${after}`);
+    else log(`Claude Code déjà à jour (${after ?? before ?? 'version inconnue'})`);
+  } catch (e) {
+    log(`✗ Mise à jour de Claude Code impossible : ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+  }
+}
+
+export async function installMissingTools(
+  cfg: EngineConfig,
+  log: (m: string) => void,
+  claudeTimeoutMs = CLAUDE_UPDATE_TIMEOUT_MS,
+): Promise<void> {
   const wanted = [...(cfg.claudeProfiles.length ? ['claude'] : []), ...(cfg.antigravity ? ['agy'] : [])];
   for (const name of wanted) {
-    if (resolveCommand(name)) continue;
+    const found = resolveCommand(name);
+    if (found) {
+      if (name === 'claude') await updateClaudeCode(found, log, claudeTimeoutMs);
+      continue;
+    }
     log(`Installation de ${name} (outil officiel)…`);
     const r = await runTool({ tool: { path: '/bin/bash', viaCmd: false }, args: ['-c', INSTALLERS[name]], timeoutMs: 10 * 60_000 });
     log(r.code === 0 && resolveCommand(name) ? `✓ ${name} installé.` : `✗ Installation de ${name} échouée : ${r.stderr.slice(-300)}`);
