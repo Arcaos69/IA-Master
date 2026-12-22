@@ -22,7 +22,7 @@ import { errorMessage } from '@/lib/errors';
  */
 export function Ideas({ projectId, color }: { projectId: string; color: string }) {
   const theme = useTheme();
-  const notes = useAsync(useCallback(() => listNotes(projectId), [projectId]));
+  const notes = useAsync(useCallback(() => listNotes(projectId), [projectId]), `notes:${projectId}`);
   const { targets, loading: enginesLoading } = useEngines();
   const aiChoice = useAiChoice();
   const { readings, now } = useQuotas();

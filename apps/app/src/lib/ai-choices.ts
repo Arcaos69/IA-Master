@@ -38,5 +38,5 @@ export async function saveFocus(profileId: string | null, until: Date | null): P
 /** Mon choix d'IA, relu à la demande. `enabled` faux : rien n'est chargé (écrans qui n'en ont pas besoin). */
 export function useAiChoice(enabled = true) {
   const load = useCallback(() => (enabled ? getAiChoice() : Promise.resolve(null)), [enabled]);
-  return useAsync(load);
+  return useAsync(load, enabled ? 'ai-choice' : undefined);
 }

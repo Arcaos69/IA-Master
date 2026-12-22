@@ -1,30 +1,29 @@
 import { errorMessage } from '@/lib/errors';
-import { Link, Stack, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+import { Link, Stack } from 'expo-router';
+import { useState } from 'react';
+import { StyleSheet, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { ColorPicker } from '@/components/ui/color-picker';
+import { Skeleton } from '@/components/ui/skeleton';
 import { StatusBar } from '@/components/ui/status-bar';
 import { TextField } from '@/components/ui/text-field';
+import { Touchable } from '@/components/ui/touchable';
+import { enter } from '@/constants/motion';
 import { Accent, ProjectColors, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { useRefreshOnReturn } from '@/hooks/use-refresh';
 import { createProject, listProjects } from '@/lib/data';
 import { useOpenQuestions } from '@/lib/open-questions';
 
 export default function ProjetsScreen() {
-  const projects = useAsync(listProjects);
-  // Retour sur la liste (après une suppression, par exemple) : on la relit.
-  const reloadProjects = projects.reload;
-  useFocusEffect(
-    useCallback(() => {
-      reloadProjects();
-    }, [reloadProjects]),
-  );
+  const projects = useAsync(listProjects, 'projects');
+  // Retour sur la liste (après une suppression, par exemple) : on la relit, sans la faire disparaître.
+  useRefreshOnReturn(projects.reload);
   const [creating, setCreating] = useState(false);
   const { questions } = useOpenQuestions();
   const waiting = new Set(questions.map((q) => q.project_id));
@@ -58,15 +57,17 @@ export default function ProjetsScreen() {
         </ThemedView>
       )}
 
+      {!projects.data && !projects.error && <Skeleton count={3} height={130} />}
+
       <View style={styles.list}>
         {projects.data?.map((project, i) => {
           const color = projectColor(project.color);
           const done = project.byStatus.done;
           const percent = project.totalTasks ? Math.round((done / project.totalTasks) * 100) : 0;
           return (
-            <Animated.View key={project.id} entering={FadeInDown.delay(60 * i).duration(300)}>
+            <Animated.View key={project.id} entering={enter(i)}>
               <Link href={`/projets/${project.id}`} asChild>
-                <Pressable style={({ pressed }) => pressed && styles.pressed}>
+                <Touchable>
                   <ThemedView type="backgroundElement" style={[styles.card, { borderTopColor: color }]}>
                     <View style={styles.cardHead}>
                       <View style={styles.flex}>
@@ -103,7 +104,7 @@ export default function ProjetsScreen() {
                             .join(' · ')}
                     </ThemedText>
                   </ThemedView>
-                </Pressable>
+                </Touchable>
               </Link>
             </Animated.View>
           );
@@ -159,7 +160,6 @@ const styles = StyleSheet.create({
   card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two, borderTopWidth: 4 },
   cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.three },
   flex: { flex: 1, gap: Spacing.half },
-  pressed: { opacity: 0.7 },
   waiting: {
     alignSelf: 'flex-start',
     paddingHorizontal: Spacing.two,

@@ -14,6 +14,7 @@ import { Collapsible } from '@/components/ui/collapsible';
 import { TextField } from '@/components/ui/text-field';
 import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { deleteEngine } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
 import {
@@ -45,7 +46,10 @@ export function ServerCard() {
   const [pairing, setPairing] = useState<PairingStatus | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
+  const active = useScreenActive();
+
   useEffect(() => {
+    if (!active) return;
     let alive = true;
     const load = () =>
       latestPairing()
@@ -58,12 +62,13 @@ export function ServerCard() {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [tick]);
+  }, [active, tick]);
   // Script créé il y a plus de 12 minutes et jamais utilisé : le serveur n'a pas réussi à joindre IA Master.
   const stuck =
     !!pairing && !pairing.used_at && now - new Date(pairing.created_at).getTime() > 12 * 60_000 && !servers.some(isOnline);
 
   useEffect(() => {
+    if (!active) return;
     let alive = true;
     const load = async () => {
       try {
@@ -80,7 +85,7 @@ export function ServerCard() {
       clearTimeout(first);
       stop();
     };
-  }, [ids, tick]);
+  }, [active, ids, tick]);
 
   async function act(action: () => Promise<void>) {
     setError(null);

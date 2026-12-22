@@ -2,7 +2,7 @@ import type { Project } from '@ia-master/core';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { CreditReportPanel } from '@/components/credit-report-panel';
+import { LazyCreditReportPanel } from '@/components/credit-report-lazy';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
@@ -42,7 +42,7 @@ export function CreditReportToggle() {
           ))}
         </View>
       )}
-      {open ? <CreditReportPanel projectId={projectId} projects={projects} /> : null}
+      {open ? <LazyCreditReportPanel projectId={projectId} projects={projects} /> : null}
     </View>
   );
 }
