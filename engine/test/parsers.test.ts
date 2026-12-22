@@ -60,6 +60,7 @@ Deno.test('Claude : erreurs expliquées', () => {
   const [, final] = parseClaudeLine('{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","session_id":"s"}');
   assertEquals(final.kind === 'final' && final.error?.startsWith('Ce compte Claude n’est plus connecté'), true);
   assertEquals(explainClaudeError('No conversation found with session ID: x'), 'SESSION_INTROUVABLE');
+  assertEquals(explainClaudeError('API Error: 400 ... is bound to a different conversation'), 'SESSION_INTROUVABLE');
   assertEquals(explainClaudeError("Claude AI usage limit reached|1765000000").startsWith('Limite d’utilisation'), true);
   assertEquals(parseClaudeLine('pas du json'), []);
   assertEquals(parseClaudeLine('{"type":"assistant"}'), []);

@@ -171,8 +171,10 @@ export function isClaudeLimitError(message: string): boolean {
 /** Message d'erreur compréhensible pour les cas fréquents. */
 export function explainClaudeError(raw: string): string {
   const t = raw.toLowerCase();
+  // Un tour passé ou les consignes de la session ont changé (erreur 400) : la session n'est plus reprenable.
+  if (/bound to a different conversation/.test(t)) return 'SESSION_INTROUVABLE';
   if (/not logged in|please run \/login|login expired|authentication|invalid api key|oauth/.test(t)) {
-    return 'Ce compte Claude n’est plus connecté sur ton PC. Relance le moteur et choisis « Connecter mes comptes ».';
+    return 'Ce compte Claude n’est plus connecté. Reconnecte-le dans Réglages, « Mon serveur IA » (moteur sur ton PC : relance-le et choisis « Connecter mes comptes »).';
   }
   if (LIMIT_PATTERN.test(t)) {
     return `${CLAUDE_LIMIT_MESSAGE} pour l’instant. Essaie l’autre compte ou plus tard. (${raw.trim().slice(0, 200)})`;

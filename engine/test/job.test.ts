@@ -148,6 +148,46 @@ Deno.test('session perdue : on repart avec l’historique', async () => {
   assertEquals(updates.at(-1)?.content, 'Repris');
 });
 
+Deno.test('session liée à une autre conversation : une seule relance depuis l’historique, sans boucle', async () => {
+  const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', 'Salut', 2), msg('3', 'user', 'Suite', 3), msg('4', 'assistant', '', 4, { status: 'running', profile_id: 'claude-1' })];
+  const { job, updates, store } = setup(history, { 'claude-1': 's1' });
+  const calls: ToolRequest[] = [];
+  const failing = (): ToolEvent[] => [{ kind: 'final', text: '', error: explainClaudeError('API Error: 400 thinking block is bound to a different conversation') }];
+  const outcome = await processJob(job, { store, profiles: () => [claude], runTool: fakeRunner([failing, failing, failing], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
+  assertEquals(calls.map((c) => c.resume), ['s1', null]);
+  assertEquals(outcome, 'error');
+  assertEquals(updates.at(-1)?.error, 'La conversation n’a pas pu reprendre.');
+});
+
+Deno.test('préparation en parallèle : code, état des chantiers et compte sont lancés sans s’attendre', async () => {
+  const history = [msg('1', 'user', 'Où en est-on ?', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
+  const { job, store } = setup(history, {}, null, 'master');
+  const started: string[] = [];
+  let release = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  const step = async (name: string) => {
+    started.push(name);
+    if (started.length === 3) release();
+    await gate; // en série, la première étape resterait bloquée ici
+  };
+  const calls: ToolRequest[] = [];
+  await processJob(job, {
+    store,
+    profiles: () => [claude],
+    runTool: fakeRunner([() => [{ kind: 'final', text: 'ok' }]], calls),
+    workspace: () => '/tmp/x',
+    pilotCode: async () => (await step('code'), 'NOTE CODE'),
+    masterNote: async () => {
+      await step('état');
+      throw new Error('base en panne');
+    },
+    quotas: () => Promise.resolve([]),
+    refreshQuotas: () => step('compte'),
+  }, new AbortController().signal);
+  assertEquals(started.sort(), ['code', 'compte', 'état']);
+  assertStringIncludes(calls[0].prompt, 'NOTE CODE');
+});
+
 Deno.test('erreur de l’outil : message lisible, texte partiel gardé', async () => {
   const history = [msg('1', 'user', 'Bonjour', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1' })];
   const { job, updates, store } = setup(history);
@@ -596,10 +636,10 @@ Deno.test('finalReply : texte diffusé gardé s’il contient la réponse finale
   assertEquals(finalReply('Déb', 'Réponse complète'), 'Réponse complète');
 });
 
-Deno.test('Master : Opus effort élevé pour Antoine, Sonnet effort moyen pour une réaction automatique', async () => {
-  for (const [model, effort] of [['opus', 'high'], ['sonnet', 'medium']]) {
+Deno.test('Master : effort moyen (même avec l’ancien « high » automatique), un niveau choisi à la main gagne', async () => {
+  for (const [model, stored, effort] of [['opus', 'high', 'medium'], ['sonnet', 'high', 'medium'], ['opus', null, 'medium'], ['opus', 'xhigh', 'xhigh']] as const) {
     const history = [msg('1', 'user', 'Rapport', 1), msg('2', 'assistant', '', 2, { status: 'running', profile_id: 'claude-1', model })];
-    const { job, store } = setup(history, {}, 'high', 'master');
+    const { job, store } = setup(history, {}, stored, 'master');
     const calls: ToolRequest[] = [];
     await processJob(job, { store, profiles: () => [claude], runTool: fakeRunner([() => [{ kind: 'final', text: 'ok' }]], calls), workspace: () => '/tmp/x' }, new AbortController().signal);
     assertEquals([calls[0].model, calls[0].effort], [model, effort]);

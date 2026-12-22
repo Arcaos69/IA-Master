@@ -7,6 +7,8 @@ import {
   buildMasterContext,
   buildMasterStateNote,
   buildWorkerContext,
+  chatEffortFor,
+  effortLabelFr,
   ideaProposalMessage,
   MASTER_EFFORT,
   MASTER_MODEL,
@@ -20,11 +22,28 @@ import { fixtureNote, fixtureProject, fixtureTask } from './fixtures.ts';
 import { parseMasterBlocks } from './master-blocks.ts';
 import { parseQuestion } from './question.ts';
 
-test('le Master tourne sur Opus en effort élevé, ses chantiers sur Sonnet', () => {
+test('le Master tourne sur Opus en effort moyen, ses chantiers sur Sonnet', () => {
   assert.equal(MASTER_MODEL, 'opus');
-  assert.equal(MASTER_EFFORT, 'high');
+  assert.equal(MASTER_EFFORT, 'medium');
   assert.equal(WORKER_MODEL, 'sonnet');
   assert.equal(masterTitle({ name: 'Recettes' }), 'Master · Recettes');
+});
+
+test('un niveau de réflexion choisi à la main gagne ; l’ancien « high » automatique ne compte pas comme un choix', () => {
+  for (const kind of ['master', 'pilot'] as const) {
+    assert.equal(chatEffortFor({ kind, effort: null }, 'opus'), 'medium');
+    assert.equal(chatEffortFor({ kind, effort: 'high' }, 'opus'), 'medium');
+    for (const effort of ['low', 'xhigh', 'max'] as const) assert.equal(chatEffortFor({ kind, effort }, 'opus'), effort);
+  }
+  assert.equal(chatEffortFor({ kind: 'free', effort: 'high' }, 'opus'), 'high');
+  assert.equal(chatEffortFor({ kind: 'free', effort: null }, 'opus'), null);
+  assert.equal(effortLabelFr('medium'), 'Réflexion moyenne');
+});
+
+test('Master et chantiers reçoivent la consigne de recherches ciblées', () => {
+  const rule = /recherches ciblées, ne lis que les lignes utiles/;
+  assert.match(buildMasterContext({ project: fixtureProject() }), rule);
+  assert.match(buildWorkerContext({ project: fixtureProject(), task: fixtureTask() }), rule);
 });
 
 test('le contexte du Master donne le rôle, le format exact des six blocs et les règles', () => {

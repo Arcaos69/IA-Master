@@ -1,4 +1,4 @@
-// Conversation de pilotage d'une partie : Claude Opus en effort élevé, chef de chantier d'Antoine.
+// Conversation de pilotage d'une partie : Claude Opus en effort moyen, chef de chantier d'Antoine.
 // Il écrit les prompts à coller dans Claude Code et relit ce que Claude Code a produit.
 import type { Note, Project, Task } from './database.ts';
 import { buildProjectContext } from './context.ts';
@@ -8,7 +8,7 @@ import { kitInstallPrompt } from './kit.ts';
 
 /** Modèle et effort de la conversation de pilotage. */
 export const PILOT_MODEL = 'opus';
-export const PILOT_EFFORT = 'high' as const;
+export const PILOT_EFFORT = 'medium' as const;
 
 /** Langage du bloc de code qui contient un prompt prêt à coller (l'app affiche un bouton Copier). */
 export const PROMPT_FENCE = 'prompt';

@@ -2,6 +2,7 @@
 import {
   type AttachmentFile,
   attachmentsInstruction,
+  chatEffortFor,
   CLAUDE_SWITCH_SETTINGS,
   type ClaudeSwitchSettings,
   type ChatMessage,
@@ -20,7 +21,6 @@ import {
   MASTER_CONTEXT_MAX_TOKENS,
   MASTER_MODEL,
   MASTER_SESSION_MAX_TOKENS,
-  masterEffortFor,
   type QuotaReading,
   resumeNotice,
   safeFileName,
@@ -294,8 +294,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     await store.updateMessage(job.id, {
       status: 'error',
       error: profile
-        ? `${profile.label} n’est pas prêt sur ton PC : ${profile.detail ?? 'vérifie le moteur.'}`
-        : 'Cette IA n’est pas disponible sur ton PC. Choisis-en une autre.',
+        ? `${profile.label} n’est pas prêt sur le moteur : ${profile.detail ?? 'vérifie le moteur.'}`
+        : 'Cette IA n’est pas disponible sur le moteur. Choisis-en une autre.',
     });
     return 'error';
   }
@@ -309,75 +309,16 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     return 'error';
   }
   const history = (await store.loadHistory(job.chat_id)).filter((m) => m.id !== job.id && m.created_at <= job.created_at);
-  // Master sur Claude : Opus effort élevé pour les messages d'Antoine, Sonnet effort moyen pour ses réactions automatiques.
-  // Le niveau de réflexion n'existe que chez Claude : les autres IA n'en reçoivent jamais.
-  const effort = chat.kind === 'master' ? (profile.tool === 'claude' ? masterEffortFor(job.model) : null) : (chat.effort ?? null);
+  // Niveau de réflexion : celui choisi à la main, sinon moyen (Master et pilotage). Il n'existe que chez Claude : les
+  // autres IA qui font le Master n'en reçoivent jamais.
+  const effort = chat.kind === 'master' && profile.tool !== 'claude' ? null : chatEffortFor(chat, job.model);
   const cwd = deps.workspace(chat);
 
-  // Pièces jointes du dernier message : déposées dans le dossier de travail pour que l'IA les ouvre.
-  let instruction = '';
   const lastUser = [...history].reverse().find((m) => m.role === 'user');
   const attachments = lastUser?.attachments ?? [];
   if (attachments.length && api) {
     await store.updateMessage(job.id, { status: 'error', error: `${profile.label} ne lit pas les fichiers joints : choisis Claude ou Gemini.` });
     return 'error';
-  }
-  if (attachments.length) {
-    const write =
-      deps.writeFile ??
-      (async (path: string, data: Uint8Array) => {
-        await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
-        await Deno.writeFile(path, data);
-      });
-    const files: AttachmentFile[] = [];
-    for (const [i, a] of attachments.entries()) {
-      const localPath = `${ATTACHMENTS_DIR}/${lastUser!.id.slice(0, 8)}-${i + 1}-${safeFileName(a.name)}`;
-      let bytes: Uint8Array;
-      try {
-        bytes = await store.downloadAttachment(a.path);
-        await write(`${cwd}/${localPath}`, bytes);
-      } catch (e) {
-        await store.updateMessage(job.id, {
-          status: 'error',
-          error: `Impossible de récupérer « ${a.name} » : ${e instanceof Error ? e.message : e}`,
-        });
-        return 'error';
-      }
-      const file: AttachmentFile = { localPath, name: a.name, type: a.type };
-      // Word, Excel, PowerPoint : l'IA ne lit pas ces archives, on lui donne une version texte à côté de l'original.
-      // Si la conversion échoue (fichier abîmé, protégé), la réponse continue : l'IA reçoit l'original et le dit à Antoine.
-      if (isOfficeFile(a.name, a.type)) {
-        const converted = await convertOffice(bytes, a.name, a.type);
-        if (converted.ok) {
-          try {
-            await write(`${cwd}/${localPath}.md`, new TextEncoder().encode(converted.text || '(document vide)'));
-            file.textPath = `${localPath}.md`;
-          } catch {
-            // Écriture impossible : même consigne que pour une conversion échouée.
-          }
-        }
-      }
-      files.push(file);
-    }
-    instruction = attachmentsInstruction(files);
-  }
-
-  // Pilotage : le code du dépôt (si GitHub est connecté) et l'activité récente, mis à jour avant chaque réponse.
-  let codeNote = '';
-  if (deps.pilotCode && (chat.kind === 'pilot' || chat.kind === 'master')) {
-    try {
-      codeNote = (await deps.pilotCode(chat, profile, cwd)) ?? '';
-    } catch {
-      // Le code du dépôt est un plus : sans lui, le pilote répond quand même.
-    }
-  }
-  let stateNote = '';
-  if (deps.masterNote && chat.kind === 'master') {
-    try {
-      stateNote = (await deps.masterNote(chat)) ?? '';
-    } catch {
-      // Sans l'état, le Master répond quand même (il le relira au prochain message).
-    }
   }
 
   let content = '';
@@ -528,6 +469,80 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     return 'scheduled';
   };
 
+  // --- Préparation, en parallèle : aucune de ces étapes n'utilise le résultat d'une autre ------------------------------
+
+  /** Pièces jointes du dernier message : déposées dans le dossier de travail pour que l'IA les ouvre. */
+  const prepareAttachments = async (): Promise<{ instruction: string; error?: string }> => {
+    if (!attachments.length) return { instruction: '' };
+    const write =
+      deps.writeFile ??
+      (async (path: string, data: Uint8Array) => {
+        await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+        await Deno.writeFile(path, data);
+      });
+    const files: AttachmentFile[] = [];
+    for (const [i, a] of attachments.entries()) {
+      const localPath = `${ATTACHMENTS_DIR}/${lastUser!.id.slice(0, 8)}-${i + 1}-${safeFileName(a.name)}`;
+      let bytes: Uint8Array;
+      try {
+        bytes = await store.downloadAttachment(a.path);
+        await write(`${cwd}/${localPath}`, bytes);
+      } catch (e) {
+        return { instruction: '', error: `Impossible de récupérer « ${a.name} » : ${e instanceof Error ? e.message : e}` };
+      }
+      const file: AttachmentFile = { localPath, name: a.name, type: a.type };
+      // Word, Excel, PowerPoint : l'IA ne lit pas ces archives, on lui donne une version texte à côté de l'original.
+      // Si la conversion échoue (fichier abîmé, protégé), la réponse continue : l'IA reçoit l'original et le dit à Antoine.
+      if (isOfficeFile(a.name, a.type)) {
+        const converted = await convertOffice(bytes, a.name, a.type);
+        if (converted.ok) {
+          try {
+            await write(`${cwd}/${localPath}.md`, new TextEncoder().encode(converted.text || '(document vide)'));
+            file.textPath = `${localPath}.md`;
+          } catch {
+            // Écriture impossible : même consigne que pour une conversion échouée.
+          }
+        }
+      }
+      files.push(file);
+    }
+    return { instruction: attachmentsInstruction(files) };
+  };
+
+  /** Pilotage et Master : le code du dépôt (si GitHub est connecté) et l'activité récente, avant chaque réponse. */
+  const prepareCodeNote = async (): Promise<string> => {
+    if (!deps.pilotCode || (chat.kind !== 'pilot' && chat.kind !== 'master')) return '';
+    try {
+      return (await deps.pilotCode(chat, profile, cwd)) ?? '';
+    } catch {
+      // Le code du dépôt est un plus : sans lui, le pilote répond quand même.
+      return '';
+    }
+  };
+
+  const prepareStateNote = async (): Promise<string> => {
+    if (!deps.masterNote || chat.kind !== 'master') return '';
+    try {
+      return (await deps.masterNote(chat)) ?? '';
+    } catch {
+      // Sans l'état, le Master répond quand même (il le relira au prochain message).
+      return '';
+    }
+  };
+
+  // Le compte : relève du pourcentage (cache de 60 s) puis décision, voir plus bas.
+  const [prepared, codeNote, stateNote, decided] = await Promise.all([
+    prepareAttachments(),
+    prepareCodeNote(),
+    prepareStateNote(),
+    decideFor(profile, null, true),
+  ]);
+  if (prepared.error) {
+    await store.updateMessage(job.id, { status: 'error', error: prepared.error });
+    return 'error';
+  }
+  const instruction = prepared.instruction;
+
   /** Compte qui répond, avec sa conversation à reprendre (null : repartir de l'historique). */
   let current = profile;
   const key = sessionKey(chat, profile.id, job.model);
@@ -547,9 +562,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   /** Information de bascule faite avant de lancer (null : aucun changement de compte jusqu'ici). */
   let answeredBy: { profile: EngineProfile; notice: string } | null = null;
 
-  // Avant de lancer : relève du pourcentage (cache de 60 s), puis changement de compte ou reprise programmée si besoin.
+  // Avant de lancer : changement de compte ou reprise programmée si besoin.
   {
-    const decided = await decideFor(profile, null, true);
     const first = decided?.decision;
     if (decided && first?.action === 'basculer') {
       const other = readyProfile(first.vers);
