@@ -1,4 +1,4 @@
-import { batterySlots, buildCards, summarizeCapacity, waitingCards } from '@ia-master/core';
+import { batterySlots, buildCards, publishedChantierSlots, summarizeCapacity, waitingCards } from '@ia-master/core';
 import { Stack, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -28,12 +28,14 @@ export default function AgentsScreen() {
   const router = useRouter();
   const { data, projects, error, loading, now } = useAgents();
   const { readings, now: quotaNow } = useQuotas();
-  const { targets } = useEngines();
+  const { targets, engines } = useEngines();
   const [projectId, setProjectId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
   // Un projet supprimé ne doit pas laisser un filtre vide.
   const filter = projects.some((p) => p.id === projectId) ? projectId : null;
+
+  const places = publishedChantierSlots(engines, now);
 
   const view = useMemo(() => {
     if (!data) return null;
@@ -44,9 +46,9 @@ export default function AgentsScreen() {
       input,
       cards,
       // La capacité est celle du serveur : elle compte tous les projets, quel que soit le filtre.
-      capacity: summarizeCapacity(data.tasks),
+      capacity: summarizeCapacity(data.tasks, places),
     };
-  }, [data, filter, now]);
+  }, [data, filter, now, places]);
 
   // Recompté chaque minute, et dès qu'une carte quitte le tableau. En cas d'échec, le lien reste sans nombre.
   const [history, setHistory] = useState<{ filter: string | null; count: number } | null>(null);
@@ -64,7 +66,7 @@ export default function AgentsScreen() {
   }, [filter, minute, shownCards]);
   const historyCount = history && history.filter === filter ? history.count : null;
 
-  const { estimate, minuteNow } = useEstimate(data, readings, filter, now);
+  const { estimate, minuteNow } = useEstimate(data, readings, filter, now, places);
   const estimates = estimate?.perChantier;
 
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -72,7 +74,7 @@ export default function AgentsScreen() {
     () => batterySlots(targets.map((t) => ({ id: t.profile.id, label: t.profile.label })), readings),
     [targets, readings],
   );
-  const emptyCapacity = useMemo(() => summarizeCapacity([]), []);
+  const emptyCapacity = useMemo(() => summarizeCapacity([], places), [places]);
 
   const hasWaiting = useMemo(() => waitingCards(view?.cards ?? []).length > 0, [view]);
   const multi = filter === null && projects.length > 1;

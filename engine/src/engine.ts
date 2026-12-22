@@ -1,5 +1,5 @@
 // Boucle du moteur : présence, réservation des réponses à produire, arrêt à la demande.
-import { ATTACHMENTS_BUCKET, buildMasterStateNote, createWeekPace, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
+import { ATTACHMENTS_BUCKET, buildMasterStateNote, createWeekPace, parallelChantiers, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
 import { supabaseChantierStore } from './chantier-store.ts';
@@ -25,6 +25,31 @@ const REDETECT_MS = 10 * 60_000;
 export const HISTORY_LIMIT = 400;
 /** Réponses en parallèle (1 sur les petites machines : réglé par le lanceur du serveur). */
 const MAX_PARALLEL = Math.max(1, Number(Deno.env.get('IA_MASTER_PARALLELE') ?? '2') || 2);
+
+/** Une mesure de la machine, ou null si elle n'est pas possible ici. */
+function measure(read: () => number): number | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
+/** Chantiers en même temps sur cette machine (IA_MASTER_CHANTIERS force la valeur), à part des réponses de discussion. */
+export const MAX_CHANTIERS = parallelChantiers({
+  memoryBytes: measure(() => Deno.systemMemoryInfo().total),
+  cpus: measure(() => navigator.hardwareConcurrency),
+  forced: Deno.env.get('IA_MASTER_CHANTIERS'),
+  replies: Deno.env.get('IA_MASTER_PARALLELE'),
+});
+
+/**
+ * Publie la limite dans la ligne du moteur. À part de la présence : tant que la base n'a pas la colonne, seul cet envoi
+ * échoue (sans bruit) et le moteur continue.
+ */
+async function publishSlots(db: Db, engineId: string): Promise<void> {
+  await db.from('engines').update({ max_chantiers: MAX_CHANTIERS }).eq('id', engineId);
+}
 
 /** `mergeQuota` : complète une mesure avant son enregistrement (le pourcentage relevé ne doit pas être effacé par un évènement sans pourcentage). */
 export function supabaseStore(db: Db, engineId: string, mergeQuota: (q: QuotaWrite) => QuotaWrite = (q) => q): JobStore {
@@ -106,7 +131,10 @@ export async function registerEngine(
       .update({ name: cfg.engineName, platform, version: BUILD_INFO.version, profiles, kind })
       .eq('id', cfg.engineId)
       .select('id');
-    if (data && data.length > 0) return cfg.engineId;
+    if (data && data.length > 0) {
+      await publishSlots(db, cfg.engineId);
+      return cfg.engineId;
+    }
   }
   const { data, error } = await db
     .from('engines')
@@ -116,6 +144,7 @@ export async function registerEngine(
   if (error) throw new Error(`Impossible d’enregistrer ce PC dans IA Master : ${error.message}`);
   cfg.engineId = data.id;
   saveConfig(cfg);
+  await publishSlots(db, data.id);
   return data.id;
 }
 
@@ -183,7 +212,7 @@ export function startEngine(o: {
     return data?.repo_url ?? '';
   };
 
-  // Les chantiers : file à 2, sessions de travail, rapports, fusion. Le Master les pilote par des blocs d'action.
+  // Les chantiers : file à MAX_CHANTIERS places, sessions de travail, rapports, fusion. Le Master les pilote par des blocs d'action.
   const chantierStore = supabaseChantierStore(db, engineId);
   const manager = createChantierManager({
     store: chantierStore,
@@ -197,7 +226,7 @@ export function startEngine(o: {
     remoteUrl: (repo) => `https://github.com/${repo.owner}/${repo.name}.git`,
     chantierDir,
     log,
-    maxParallel: MAX_PARALLEL,
+    maxParallel: MAX_CHANTIERS,
     quotas,
     refreshQuotas,
     switchSettings,
@@ -211,7 +240,7 @@ export function startEngine(o: {
     const project = await chantierStore.project(chat.project_id);
     if (!project) return null;
     const [chantiers, notes] = await Promise.all([chantierStore.projectTasks(chat.project_id), chantierStore.notes(chat.project_id)]);
-    return buildMasterStateNote({ project, chantiers, notes });
+    return buildMasterStateNote({ project, chantiers, notes, slots: await manager.slots() });
   };
 
   /** Dernière note automatique envoyée dans chaque session du Master (en mémoire : un redémarrage la renvoie, sans risque). */
@@ -300,6 +329,8 @@ export function startEngine(o: {
       .update({ last_seen_at: new Date().toISOString(), profiles: o.profiles() })
       .eq('id', engineId);
     if (error) log(`Présence non envoyée : ${error.message}`);
+    // Renvoyée à chaque fois : la migration peut arriver après le démarrage du moteur.
+    else await publishSlots(db, engineId);
   };
 
   const timers = [

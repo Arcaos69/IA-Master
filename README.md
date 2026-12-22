@@ -79,8 +79,14 @@ cd supabase/functions/mcp && deno test --allow-env --allow-read .
 
 La page d'un projet s'ouvre sur la conversation « Master » : Claude Opus (réflexion moyenne) qui s'occupe de tout le
 projet. Il discute avec Antoine, découpe le travail en **chantiers** (la table `tasks`), écrit le prompt de chacun et
-les lance lui-même sur le serveur : 2 sessions Claude Code au maximum en même temps, les autres attendent en file.
-Chaque chantier a sa branche `ia-master/<id>-<titre>`, sa PR et sa conversation de travail (lue en lecture).
+les lance lui-même sur le serveur : les chantiers indépendants travaillent en même temps (jusqu'à 3 sessions Claude
+Code), les autres attendent en file. Chaque chantier a sa branche `ia-master/<id>-<titre>`, sa PR et sa conversation de
+travail (lue en lecture).
+
+- **Nombre de places**, calculé par le moteur à son démarrage : 1 sous 3 Go de mémoire, 3 à partir de 4 processeurs et
+  environ 16 Go, sinon 2 (2 aussi si la mesure échoue). La variable `IA_MASTER_CHANTIERS` (1 à 3) impose la valeur ;
+  `IA_MASTER_PARALLELE=1` (petites machines) garde une seule place. Le moteur publie ce nombre dans sa ligne de la table
+  `engines` (`max_chantiers`), que lisent l'écran Agents, l'estimation de fin et le Master.
 
 - Le Master agit par des blocs balisés (`chantier`, `corriger`, `fusionner`, `fermer`, `note`, `question`) que le
   **moteur** analyse une fois sa réponse terminée (`packages/core/src/master-blocks.ts`, `engine/src/master-actions.ts`).

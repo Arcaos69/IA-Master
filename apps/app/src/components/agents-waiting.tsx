@@ -29,7 +29,7 @@ export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, on
     <View style={[styles.box, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]} aria-label={title}>
       <ThemedText type="heading">{title}</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Déjà décidés par le Master. Ils démarreront dans cet ordre, un à la fois.
+        Déjà décidés par le Master. Ils démarreront dans cet ordre, dès qu’une place se libère.
       </ThemedText>
       {waiting.map((c, i) => {
         const reason = waitReason(c, cards);

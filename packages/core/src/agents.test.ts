@@ -38,7 +38,7 @@ import {
   type AgentInput,
   type AgentMessage,
 } from './agents.ts';
-import { MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, shortId } from './chantiers.ts';
+import { DEFAULT_PARALLEL_CHANTIERS, MAX_OPEN_CHANTIERS, shortId } from './chantiers.ts';
 import type { QuotaReading } from './database.ts';
 import { fixtureTask } from './fixtures.ts';
 import { WORKER_CONTINUE_PROMPT } from './master.ts';
@@ -102,7 +102,7 @@ test('capacité : places, file et plafond de chantiers ouverts', () => {
   ];
   const c = summarizeCapacity(tasks);
   assert.equal(c.running, 2);
-  assert.equal(c.maxParallel, MAX_PARALLEL_CHANTIERS);
+  assert.equal(c.maxParallel, DEFAULT_PARALLEL_CHANTIERS);
   assert.equal(c.queued, 1);
   assert.equal(c.open, 5); // 2 en cours + file + rapport + échec ; ni fusionné ni brouillon
   assert.equal(c.busiestProject, 4);

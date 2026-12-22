@@ -27,6 +27,7 @@ export function useEstimate(
   readings: QuotaReading[],
   projectId: string | null,
   now: number,
+  slots: number,
 ): { estimate: Estimate | null; minuteNow: number } {
   const [rows, setRows] = useState<HistoryRow[]>([]);
   useEffect(() => {
@@ -66,7 +67,7 @@ export function useEstimate(
     // Les cartes de tous les projets : l'ordre de passage est celui du serveur, tous projets confondus.
     const cards = buildCards(data, { now: minuteNow });
     const history = mergeSamples(historySamples(data, minuteNow), samplesFromRows(rows));
-    return estimateFinish({ cards, history, readings, now: minuteNow, projectId, quota: { costs } });
-  }, [data, rows, readings, projectId, minuteNow, costs]);
+    return estimateFinish({ cards, history, readings, now: minuteNow, projectId, quota: { costs }, slots });
+  }, [data, rows, readings, projectId, minuteNow, costs, slots]);
   return { estimate, minuteNow };
 }

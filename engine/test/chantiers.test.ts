@@ -72,6 +72,8 @@ async function harness(
     /** Horloge et délai de file bloquée injectés (tests de la file arrêtée). */
     now?: () => number;
     stallMs?: number;
+    /** Mesures de quotas, lues avec un délai comme en vrai (elles se glissent entre le choix du compte et le départ). */
+    quotas?: () => Promise<[]>;
     /** Enveloppe du git du moteur (pour simuler un fetch qui échoue). */
     wrapGit?: (git: GitRunner) => GitRunner;
   } = {},
@@ -101,6 +103,7 @@ async function harness(
     maxParallel: o.maxParallel,
     now: o.now,
     stallMs: o.stallMs,
+    quotas: o.quotas,
     mergeRetryMs: 0,
     flushEveryMs: 0,
   });
@@ -182,6 +185,37 @@ Deno.test('chantier de bout en bout : clone, travail de Claude Code, commit, pou
     assertFalse(everything.includes(B64));
     assertFalse(Deno.readTextFileSync(`${h.root}/chantiers/${ID1}/code/.git/config`).includes('extraheader'));
   } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('trois places : trois chantiers indépendants partent ensemble sur les deux comptes, le quatrième attend', async () => {
+  let release = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  const h = await harness({
+    maxParallel: 3,
+    profiles: [claude1, claude2],
+    quotas: () => new Promise((r) => setTimeout(() => r([]), 10)),
+    script: async (req) => {
+      await gate;
+      Deno.writeTextFileSync(`${req.cwd}/connexion.ts`, 'export const connexion = true;\n');
+    },
+  });
+  try {
+    const ids = [ID1, ID2, ID3, '44444444-4444-4444-8444-444444444444'];
+    ids.forEach((id, n) => h.queue(id, `Chantier ${n + 1}`, { queued_at: `2026-01-0${n + 1}T00:00:00.000Z` }));
+    await h.manager.tick();
+    for (let n = 0; n < 500 && h.requests.length < 3; n++) await new Promise((r) => setTimeout(r, 20));
+    assertEquals(h.manager.runningIds(), ids.slice(0, 3));
+    assertEquals(h.requests.map((r) => r.profile.id).sort(), ['claude-1', 'claude-1', 'claude-2']);
+    assertEquals(new Set(h.requests.map((r) => r.cwd)).size, 3);
+
+    // En arrêter un seul laisse les autres travailler.
+    h.manager.abort(ID2);
+    release();
+    await h.manager.idle();
+  } finally {
+    release();
     await h.clean();
   }
 });

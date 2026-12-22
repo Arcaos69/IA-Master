@@ -210,6 +210,27 @@ test('relecture et fusion avancent pendant que le suivant travaille', () => {
   assert.equal(e.perChantier.get(queued.id)!.startAt, NOW);
 });
 
+test('à 3 places : trois chantiers indépendants ensemble, le quatrième à la première place libre', () => {
+  const [a, b, c, d] = [card(), card(), card(), card()];
+  const one = est([a, b, c, d])!;
+  assert.deepEqual(est([a, b, c, d], { slots: 1 })!.perChantier, one.perChantier, 'une place : comme sans valeur');
+  const three = est([a, b, c, d], { slots: 3 })!;
+  for (const x of [a, b, c]) assert.deepEqual(three.perChantier.get(x.id), { startAt: NOW, endAt: NOW + 47.5 * MIN });
+  assert.deepEqual(three.perChantier.get(d.id), { startAt: NOW + 37.5 * MIN, endAt: NOW + 85 * MIN });
+  assert.equal(three.finishAt, NOW + 85 * MIN);
+  assert.ok(three.finishAt < one.finishAt);
+});
+
+test('à 3 places : « après » attend la fin de l’autre et laisse passer les indépendants', () => {
+  const first = card();
+  const after = card({ dependsOn: first.id });
+  const free = card();
+  const e = est([first, after, free], { slots: 3 })!;
+  assert.equal(e.perChantier.get(free.id)!.startAt, NOW);
+  assert.equal(e.perChantier.get(after.id)!.startAt, NOW + 47.5 * MIN);
+  assert.equal(e.finishAt, NOW + 95 * MIN);
+});
+
 test('textes : arrondi à 5 min, jour ajouté, fourchette', () => {
   assert.equal(roundTo5(NOW + 2 * MIN + 31_000), NOW + 5 * MIN);
   assert.equal(clockText(new Date(2026, 11, 15, 16, 41).getTime()), '16 h 40');

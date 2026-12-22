@@ -3,7 +3,7 @@
 // lui-même, relit les rapports, corrige, fusionne les PR et ferme. Il agit par des blocs de code balisés que le moteur
 // exécute (master-blocks.ts). Ce fichier écrit ce qu'il doit savoir : le contexte (une fois par session) et la note
 // d'état (à chaque message, car les chantiers avancent sans lui).
-import { BRANCH_PREFIX, MAX_OPEN_CHANTIERS, MAX_PARALLEL_CHANTIERS, RUN_STATE_LABELS, isFinished, isPaused, shortId } from './chantiers.ts';
+import { BRANCH_PREFIX, DEFAULT_PARALLEL_CHANTIERS, MAX_OPEN_CHANTIERS, RUN_STATE_LABELS, isFinished, isPaused, shortId } from './chantiers.ts';
 import type { Chat, ChatEffort, Note, NoteKind, Project, Task } from './database.ts';
 import { MAX_BLOCKS_PER_REPLY, PREVIOUS_CHANTIER, PROMPT_MIN, REACTION_EMOJIS } from './master-blocks.ts';
 import { PILOT_CODE_DIR } from './github.ts';
@@ -209,12 +209,12 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     '## Règles',
     '- Si la conversation est résumée, le résumé garde : les demandes et décisions d’Antoine, les chantiers en cours avec ' +
       'leur identifiant, tes verdicts et les prochaines actions.',
-    `- ${MAX_PARALLEL_CHANTIERS === 1 ? 'Un seul chantier travaille' : `${MAX_PARALLEL_CHANTIERS} chantiers travaillent`} en même temps ` +
-      'sur le serveur : les suivants attendent en file. Chaque chantier consomme les crédits d’Antoine : lance seulement ce qui est utile. ' +
+    '- Plusieurs chantiers travaillent en même temps (nombre de places dans l’état automatique) : les suivants attendent en file. ' +
+      'Chaque chantier consomme les crédits d’Antoine : lance seulement ce qui est utile. ' +
       `Ne garde pas plus de ${MAX_OPEN_CHANTIERS} chantiers ouverts.`,
-    '- Dès qu’Antoine demande quelque chose, crée tout de suite le ou les chantiers, en file. Si un chantier touche les mêmes ' +
-      'fichiers qu’un autre encore ouvert, mets "apres": l’identifiant de cet autre. Ne garde jamais un chantier à lancer ' +
-      'plus tard dans la conversation.',
+    '- Dès qu’Antoine demande quelque chose, crée tout de suite le ou les chantiers, en file. Les chantiers indépendants se ' +
+      'lancent en parallèle, sans "apres". Mets "apres" (l’identifiant de l’autre) seulement si deux chantiers modifient les ' +
+      'mêmes fichiers ou si l’un a besoin du résultat de l’autre. Ne garde jamais un chantier à lancer plus tard dans la conversation.',
     `- Un prompt de chantier est complet et autonome : Claude Code ne voit ni cette conversation ni le projet. ` +
       `Donne l’objectif, le contexte, les fichiers à lire et à modifier, les contraintes, ce qu’il ne faut pas toucher, ` +
       `les critères de fin, les commandes de vérification RÉELLES du projet (tests, lint, vérification des types, build) ` +
@@ -292,7 +292,14 @@ const STATE_NOTES_SHOWN = 8;
  * Note jointe à chaque message du Master : état exact des chantiers, des prochaines étapes et de la fusion
  * automatique. Les chantiers avancent sans lui : sa session ne peut pas s'en souvenir, elle doit le relire ici.
  */
-export function buildMasterStateNote(input: { project: Pick<Project, 'auto_merge' | 'repo_url'>; chantiers: Task[]; notes?: Note[]; now?: number }): string {
+export function buildMasterStateNote(input: {
+  project: Pick<Project, 'auto_merge' | 'repo_url'>;
+  chantiers: Task[];
+  notes?: Note[];
+  now?: number;
+  /** Places du moteur qui fait les chantiers. */
+  slots?: number;
+}): string {
   const { project } = input;
   const list = [...input.chantiers].sort((a, b) => a.created_at.localeCompare(b.created_at));
   const open = list.filter((c) => !isFinished(c.run_state));
@@ -310,7 +317,7 @@ export function buildMasterStateNote(input: { project: Pick<Project, 'auto_merge
     '[État automatique d’IA Master, ce n’est pas un message d’Antoine]',
     `Fusion automatique : ${project.auto_merge ? 'activée (tu peux fusionner après relecture)' : 'COUPÉE pour ce projet : tu ne peux pas fusionner, dis à Antoine de fusionner lui-même ou de la réactiver'}.`,
     project.repo_url ? '' : 'Pas de dépôt GitHub : aucun chantier ne peut être lancé.',
-    `Chantiers ouverts (${open.length}, ${MAX_PARALLEL_CHANTIERS} en même temps au maximum) :`,
+    `Chantiers ouverts (${open.length}, ${input.slots ?? DEFAULT_PARALLEL_CHANTIERS} en même temps au maximum) :`,
     ...(open.length ? open.map(line) : ['- aucun']),
   ].filter((l) => l !== '');
   if (finished.length) lines.push('Derniers chantiers terminés :', ...finished.map(line));

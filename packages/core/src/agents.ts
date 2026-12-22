@@ -3,7 +3,7 @@
 // totaux de tokens et frise chronologique. Rien n'est inventé : une information absente reste null.
 import {
   MAX_OPEN_CHANTIERS,
-  MAX_PARALLEL_CHANTIERS,
+  DEFAULT_PARALLEL_CHANTIERS,
   RUN_STATE_LABELS,
   chantierTone,
   finishedDate,
@@ -152,7 +152,10 @@ export type Capacity = {
   maxOpen: number;
 };
 
-export function summarizeCapacity(tasks: readonly Pick<Task, 'run_state' | 'project_id'>[]): Capacity {
+export function summarizeCapacity(
+  tasks: readonly Pick<Task, 'run_state' | 'project_id'>[],
+  maxParallel: number = DEFAULT_PARALLEL_CHANTIERS,
+): Capacity {
   const perProject = new Map<string, number>();
   let running = 0;
   let queued = 0;
@@ -167,7 +170,7 @@ export function summarizeCapacity(tasks: readonly Pick<Task, 'run_state' | 'proj
   }
   return {
     running,
-    maxParallel: MAX_PARALLEL_CHANTIERS,
+    maxParallel,
     queued,
     open,
     busiestProject: Math.max(0, ...perProject.values()),

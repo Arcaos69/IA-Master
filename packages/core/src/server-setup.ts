@@ -93,7 +93,7 @@ else
 fi
 if [ ! -x "$bin" ]; then echo "Moteur introuvable, nouvel essai bientôt."; exit 1; fi
 signaler "Moteur prêt, démarrage et connexion à IA Master…"
-# Petite machine (1 Go) : une seule réponse à la fois.
+# Petite machine (1 Go) : une seule réponse et un seul chantier à la fois.
 if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3000000 ]; then export IA_MASTER_PARALLELE=1; fi
 export PATH="$HOME/.local/bin:$PATH"
 exec dbus-run-session -- bash -c 'printf "%s" "$IA_MASTER_TROUSSEAU" | gnome-keyring-daemon --unlock --components=secrets > /dev/null; exec "$0" serveur' "$bin"

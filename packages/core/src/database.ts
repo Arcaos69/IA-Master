@@ -144,6 +144,8 @@ export type Engine = {
   platform: string;
   version: string;
   profiles: EngineProfile[];
+  /** Chantiers que ce moteur fait en même temps. Absent ou vide : ancien moteur ou base pas à jour. */
+  max_chantiers?: number | null;
   last_seen_at: string;
   created_at: string;
 };
