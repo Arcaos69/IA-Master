@@ -74,4 +74,11 @@ jobs:
               -H "content-type: application/octet-stream" --data-binary "@engine/dist/$f" > /dev/null
             echo "✓ $f déposé"
           done
+          # La version en dernier : un moteur ne voit jamais une version dont le binaire n'est pas encore déposé.
+          printf '%s' "1.0.${{ github.run_number }}" > engine/dist/version.txt
+          curl -fsS --retry 3 -X POST "$SUPABASE_URL/storage/v1/object/moteur/version.txt" \
+            -H "Authorization: Bearer $SERVICE_KEY" -H "apikey: $SERVICE_KEY" \
+            -H "x-upsert: true" -H "cache-control: max-age=60" \
+            -H "content-type: text/plain" --data-binary "@engine/dist/version.txt" > /dev/null
+          echo "✓ version.txt déposé"
           curl -fsSI "$SUPABASE_URL/storage/v1/object/public/moteur/ia-master-moteur-linux-arm64.xz" | head -1
