@@ -1,8 +1,8 @@
 import { isApiTool, parseRepoUrl, repoFullName, shortProfileLabel, weekActivity } from '@ia-master/core';
-import { Link, Stack, useFocusEffect, useRouter } from 'expo-router';
+import { Link, Stack, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+import { StyleSheet, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { ChantierList, QuotaStrip, WeekStrip } from '@/components/atelier-widgets';
 import { CI_LOOK, CiPill } from '@/components/ci-pill';
@@ -12,12 +12,16 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { StatusBar } from '@/components/ui/status-bar';
+import { Touchable } from '@/components/ui/touchable';
+import { enter } from '@/constants/motion';
 import { Accent, LinkTap, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useEngines } from '@/hooks/use-engines';
 import { useProjectsCi } from '@/hooks/use-projects-ci';
 import { useQuotas } from '@/hooks/use-quotas';
+import { useRefreshOnReturn } from '@/hooks/use-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { chatHref, createChat, listChats } from '@/lib/chat';
 import { listActiveChantiers, listActivityStamps, listProjects, listReviewTasks } from '@/lib/data';
@@ -28,11 +32,11 @@ import { useOpenQuestions } from '@/lib/open-questions';
 export default function AtelierScreen() {
   const router = useRouter();
   const theme = useTheme();
-  const projects = useAsync(listProjects);
-  const chats = useAsync(useCallback(() => listChats(), []));
-  const review = useAsync(listReviewTasks);
-  const active = useAsync(listActiveChantiers);
-  const activity = useAsync(listActivityStamps);
+  const projects = useAsync(listProjects, 'projects');
+  const chats = useAsync(useCallback(() => listChats(), []), 'chats');
+  const review = useAsync(listReviewTasks, 'review');
+  const active = useAsync(listActiveChantiers, 'active-chantiers');
+  const activity = useAsync(listActivityStamps, 'activity');
   const { targets } = useEngines();
   const quotas = useQuotas();
   const projectsCi = useProjectsCi(projects.data);
@@ -40,17 +44,22 @@ export default function AtelierScreen() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useFocusEffect(
+  const { reload: reloadProjects } = projects;
+  const { reload: reloadChats } = chats;
+  const { reload: reloadReview } = review;
+  const { reload: reloadActive } = active;
+  const { reload: reloadActivity } = activity;
+  useRefreshOnReturn(
     useCallback(() => {
-      projects.reload();
-      chats.reload();
-      review.reload();
-      active.reload();
-      activity.reload();
+      reloadProjects();
+      reloadChats();
+      reloadReview();
+      reloadActive();
+      reloadActivity();
       refreshQuestions();
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []),
+    }, [reloadProjects, reloadChats, reloadReview, reloadActive, reloadActivity, refreshQuestions]),
   );
+  const sideError = review.error ?? active.error ?? activity.error;
 
   async function startNew() {
     setCreating(true);
@@ -96,10 +105,18 @@ export default function AtelierScreen() {
         <QuestionAlert key={q.message_id} question={q} />
       ))}
 
+      {sideError && (
+        <ThemedText style={styles.error} aria-live="polite">
+          {sideError}
+        </ThemedText>
+      )}
+
+      {!chats.data && !chats.error && <Skeleton height={130} />}
+
       {last && (
-        <Animated.View entering={FadeInDown.duration(350)}>
+        <Animated.View entering={enter(0)}>
           <Link href={chatHref(last)} asChild>
-            <Pressable style={({ pressed }) => pressed && styles.pressed}>
+            <Touchable>
               <View style={[styles.resume, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
                 <ThemedText type="label" style={{ color: theme.accentText }}>
                   Reprendre
@@ -112,13 +129,13 @@ export default function AtelierScreen() {
                   {formatWhen(last.updated_at)}
                 </ThemedText>
               </View>
-            </Pressable>
+            </Touchable>
           </Link>
         </Animated.View>
       )}
 
       {(review.data?.length ?? 0) > 0 && (
-        <Animated.View entering={FadeInDown.delay(60).duration(350)} style={styles.section}>
+        <Animated.View entering={enter(1)} style={styles.section}>
           <ThemedText type="label" themeColor="textSecondary">
             À toi de jouer · {review.data!.length}
           </ThemedText>
@@ -127,7 +144,7 @@ export default function AtelierScreen() {
       )}
 
       {(active.data?.length ?? 0) > 0 && (
-        <Animated.View entering={FadeInDown.delay(90).duration(350)} style={styles.section}>
+        <Animated.View entering={enter(2)} style={styles.section}>
           <ThemedText type="label" themeColor="textSecondary">
             Le Master travaille · {active.data!.length}
           </ThemedText>
@@ -136,7 +153,7 @@ export default function AtelierScreen() {
       )}
 
       <View style={styles.duo}>
-        <Animated.View entering={FadeInDown.delay(120).duration(350)} style={[styles.section, styles.duoItem]}>
+        <Animated.View entering={enter(3)} style={[styles.section, styles.duoItem]}>
           <View style={styles.sectionHead}>
             <ThemedText type="label" themeColor="textSecondary">
               Comptes
@@ -148,7 +165,7 @@ export default function AtelierScreen() {
           <QuotaStrip accounts={accounts} readings={quotas.readings} now={quotas.now} />
           <EngineStatusCard compact />
         </Animated.View>
-        <Animated.View entering={FadeInDown.delay(180).duration(350)} style={[styles.section, styles.duoItem]}>
+        <Animated.View entering={enter(4)} style={[styles.section, styles.duoItem]}>
           <View style={styles.sectionHead}>
             <ThemedText type="label" themeColor="textSecondary">
               Ta semaine
@@ -173,6 +190,7 @@ export default function AtelierScreen() {
             Aucun projet pour l’instant. Crée-en un dans l’onglet Projets.
           </ThemedText>
         )}
+        {!projects.data && !projects.error && <Skeleton count={3} height={70} />}
         {projects.data
           ?.filter((p) => p.status === 'active')
           .slice(0, 6)
@@ -182,9 +200,9 @@ export default function AtelierScreen() {
             const line = repo ? projectsCi[repoFullName(repo)] : undefined;
             const ci = line && 'state' in line && line.state !== 'none' ? line : null;
             return (
-              <Animated.View key={project.id} entering={FadeInDown.delay(80 * (i + 1)).duration(350)}>
+              <Animated.View key={project.id} entering={enter(i)}>
                 <Link href={`/projets/${project.id}`} asChild>
-                  <Pressable style={({ pressed }) => pressed && styles.pressed}>
+                  <Touchable>
                     <ThemedView
                       type="backgroundElement"
                       style={[styles.project, { borderLeftColor: projectColor(project.color) }]}>
@@ -204,7 +222,7 @@ export default function AtelierScreen() {
                       </View>
                       <StatusBar counts={project.byStatus} color={projectColor(project.color)} />
                     </ThemedView>
-                  </Pressable>
+                  </Touchable>
                 </Link>
               </Animated.View>
             );
@@ -223,7 +241,7 @@ export default function AtelierScreen() {
         {(chats.error || error) && <ThemedText style={styles.error}>{chats.error ?? error}</ThemedText>}
         {recent.map((chat) => (
           <Link key={chat.id} href={chatHref(chat)} asChild>
-            <Pressable style={({ pressed }) => pressed && styles.pressed}>
+            <Touchable>
               <View style={[styles.row, { borderColor: theme.border }]}>
                 <ThemedText type="small" style={styles.flex} numberOfLines={1}>
                   {chat.title}
@@ -232,7 +250,7 @@ export default function AtelierScreen() {
                   {formatWhen(chat.updated_at)}
                 </ThemedText>
               </View>
-            </Pressable>
+            </Touchable>
           </Link>
         ))}
         <View style={styles.actions}>
@@ -277,6 +295,5 @@ const styles = StyleSheet.create({
   },
   actions: { flexDirection: 'row', justifyContent: 'flex-start', paddingTop: Spacing.two },
   flex: { flex: 1 },
-  pressed: { opacity: 0.7 },
   error: { color: Accent.danger },
 });

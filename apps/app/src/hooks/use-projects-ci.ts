@@ -1,15 +1,19 @@
-import { parseRepoUrl, repoFullName } from '@ia-master/core';
+import { parseRepoUrl, repoFullName, reuseUnchanged } from '@ia-master/core';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 
 import { type CiLine, getGithubCi } from '@/lib/github';
+import { screenCache } from '@/lib/screen-cache';
 
 /** Au plus 6 projets en cours sont affichés sur l'accueil : pas plus de dépôts interrogés. */
 const MAX_REPOS = 6;
 
+type Pills = Record<string, CiLine>;
+
 /**
  * État des tests (CI) des projets de l'accueil, en une seule demande à la fonction « github » (60 s de cache).
- * Sans GitHub relié, ou si GitHub ne répond pas, il n'y a simplement pas de pastille : aucune erreur affichée.
+ * Sans GitHub relié, il n'y a simplement pas de pastille ; si GitHub ne répond pas, les dernières connues restent.
+ * Aucune erreur affichée.
  */
 export function useProjectsCi(projects: { status: string; repo_url: string }[] | null) {
   const key = useMemo(() => {
@@ -21,19 +25,24 @@ export function useProjectsCi(projects: { status: string; repo_url: string }[] |
       .map(repoFullName);
     return [...new Set(repos)].join(',');
   }, [projects]);
-  const [ci, setCi] = useState<Record<string, CiLine>>({});
+  const [state, setState] = useState<{ key: string; ci: Pills }>({ key: '', ci: {} });
 
   useFocusEffect(
     useCallback(() => {
       if (!key) return;
       let alive = true;
+      const ticket = screenCache.ticket();
       getGithubCi(key.split(','))
-        .then((result) => alive && setCi(result))
-        .catch(() => alive && setCi({}));
+        .then((ci) => {
+          screenCache.set(`ci:${key}`, ci, ticket);
+          if (alive) setState((s) => ({ key, ci: reuseUnchanged(s.ci, ci) }));
+        })
+        .catch(() => {});
       return () => {
         alive = false;
       };
     }, [key]),
   );
-  return key ? ci : {};
+  if (!key) return {};
+  return state.key === key ? state.ci : (screenCache.get<Pills>(`ci:${key}`) ?? {});
 }

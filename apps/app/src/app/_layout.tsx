@@ -11,7 +11,7 @@ import {
   useFonts as useDisplayFonts,
 } from '@expo-google-fonts/space-grotesk';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, type Href, type Theme } from 'expo-router';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet } from 'react-native';
 
 import { Accent, Colors } from '@/constants/theme';
@@ -147,7 +147,8 @@ function AuthGate({ children, onSessionKnown }: { children: ReactNode; onSession
     );
   }
   if (!session) return <SignInScreen />;
-  return children;
+  // Autre compte sans déconnexion (autre onglet du navigateur) : les écrans repartent de zéro.
+  return <Fragment key={session.user.id}>{children}</Fragment>;
 }
 
 const styles = StyleSheet.create({

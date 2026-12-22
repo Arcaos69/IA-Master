@@ -1,7 +1,7 @@
 import { bestClaudeAccount, focusFromChoice, formatDuration, formatParisClock, isApiTool, shortProfileLabel } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 
 import { CreditReportToggle } from '@/components/credit-report-toggle';
 import { FocusCard } from '@/components/focus-card';
@@ -10,7 +10,9 @@ import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { UsageCard } from '@/components/usage-card';
+import { enter } from '@/constants/motion';
 import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
@@ -93,10 +95,12 @@ export default function QuotasScreen() {
         <ThemedText themeColor="textSecondary">Aucun compte connecté pour l’instant. Va dans Réglages.</ThemedText>
       )}
 
+      {loading && ids.length === 0 && <Skeleton count={2} height={120} />}
+
       {ids.map((id, i) => {
         const own = readings.filter((r) => r.profile_id === id);
         return (
-          <Animated.View key={id} entering={FadeInDown.delay(70 * i).duration(300)}>
+          <Animated.View key={id} entering={enter(i)}>
             <ThemedView type="backgroundElement" style={styles.card}>
               <View style={styles.cardHead}>
                 <ThemedText type="heading" style={styles.flex}>

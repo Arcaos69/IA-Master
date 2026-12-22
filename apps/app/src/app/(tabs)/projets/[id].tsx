@@ -8,8 +8,8 @@ import {
   savedChoice,
   type Task,
 } from '@ia-master/core';
-import { Link, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { type ReactNode, useCallback, useEffect, useState } from 'react';
+import { Link, Stack, useLocalSearchParams } from 'expo-router';
+import { type ReactNode, useCallback, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -20,6 +20,7 @@ import { ThemedView } from '@/components/themed-view';
 import { Accent, LinkTap, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useEngines } from '@/hooks/use-engines';
+import { useLiveRefresh, useRefreshOnReturn } from '@/hooks/use-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { useAiChoice } from '@/lib/ai-choices';
 import { getOrCreateMasterChat } from '@/lib/chat';
@@ -41,29 +42,17 @@ export default function ProjetScreen() {
   const { width } = useWindowDimensions();
   const theme = useTheme();
   const wide = width >= SIDE_PANEL_MIN;
-  const project = useAsync(useCallback(() => getProject(id), [id]));
-  const tasks = useAsync(useCallback(() => listTasks(id), [id]));
-  const master = useAsync(useCallback(() => getOrCreateMasterChat(id), [id]));
+  const project = useAsync(useCallback(() => getProject(id), [id]), `project:${id}`);
+  const tasks = useAsync(useCallback(() => listTasks(id), [id]), `tasks:${id}`);
+  const master = useAsync(useCallback(() => getOrCreateMasterChat(id), [id]), `master:${id}`);
   const reloadProject = project.reload;
   const reloadTasks = tasks.reload;
   const reloadMaster = master.reload;
 
-  useFocusEffect(
-    useCallback(() => {
-      reloadTasks();
-      reloadProject();
-    }, [reloadTasks, reloadProject]),
-  );
-
+  useRefreshOnReturn(reloadProject);
   // Les chantiers avancent sans qu'on touche à rien : temps réel, avec une relecture de secours toutes les 20 secondes.
-  useEffect(() => {
-    const stop = watchTasks({ projectId: id }, reloadTasks);
-    const timer = setInterval(reloadTasks, 20_000);
-    return () => {
-      stop();
-      clearInterval(timer);
-    };
-  }, [id, reloadTasks]);
+  const watch = useCallback((onChange: () => void) => watchTasks({ projectId: id }, onChange), [id]);
+  useLiveRefresh(reloadTasks, watch, 20_000);
 
   const onProjectChanged = useCallback(() => {
     reloadProject();

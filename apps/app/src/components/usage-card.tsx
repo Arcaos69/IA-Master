@@ -5,10 +5,13 @@ import { StyleSheet, View } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Chip } from '@/components/ui/chip';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Accent, Radius, Spacing } from '@/constants/theme';
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { useTheme } from '@/hooks/use-theme';
 import { errorMessage } from '@/lib/errors';
 import { listUsageRows } from '@/lib/quotas';
+import { screenCache } from '@/lib/screen-cache';
 
 const PERIODS = [
   { days: 1, label: '24 h' },
@@ -31,15 +34,19 @@ function tokens(n: number): string {
 export function UsageCard() {
   const theme = useTheme();
   const [days, setDays] = useState<number>(7);
-  const [rows, setRows] = useState<UsageRow[] | null>(null);
+  const [rows, setRows] = useState<UsageRow[] | null>(() => screenCache.get<UsageRow[]>('usage'));
+  const active = useScreenActive();
   const [error, setError] = useState<string | null>(null);
   // Lu une fois pour la période la plus longue ; la plus courte est filtrée ici.
   const [loadedAt, setLoadedAt] = useState(() => Date.now());
 
   const load = useCallback(async () => {
     const now = Date.now();
+    const ticket = screenCache.ticket();
     try {
-      setRows(await listUsageRows(new Date(now - 7 * DAY_MS).toISOString()));
+      const next = await listUsageRows(new Date(now - 7 * DAY_MS).toISOString());
+      screenCache.set('usage', next, ticket);
+      setRows(next);
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -48,13 +55,14 @@ export function UsageCard() {
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     const first = setTimeout(load, 0);
     const timer = setInterval(load, 5 * 60_000);
     return () => {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [load]);
+  }, [active, load]);
 
   const { lines, totalUsd } = useMemo(() => summarizeUsage(rows ?? [], loadedAt - days * DAY_MS), [rows, loadedAt, days]);
 
@@ -72,6 +80,7 @@ export function UsageCard() {
         Estimation de Claude Code au prix de l’API, pour comparer : ton abonnement ne te facture rien en plus.
       </ThemedText>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {rows === null && !error && <Skeleton count={3} height={62} />}
       {rows !== null && lines.length === 0 && !error && (
         <ThemedText type="small" themeColor="textSecondary">
           Aucune réponse d’IA sur cette période.

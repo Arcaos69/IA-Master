@@ -44,3 +44,5 @@ export * from './theme.ts';
 export * from './speech-text.ts';
 export * from './voice-mode.ts';
 export * from './agent-style.ts';
+export * from './screen-cache.ts';
+export * from './reuse-unchanged.ts';

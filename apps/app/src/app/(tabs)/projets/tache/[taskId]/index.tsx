@@ -14,8 +14,8 @@ import {
   type Task,
   workerAiLabel,
 } from '@ia-master/core';
-import { Link, Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { Link, Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { ChatView } from '@/components/chat-view';
@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Accent, LinkTap, projectColor, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { useLiveRefresh } from '@/hooks/use-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { abandonChantier, finishChantier, mergeChantier, pauseChantier, resumeChantier, retryChantier, watchTasks } from '@/lib/chantiers';
 import { findTaskChat } from '@/lib/chat';
@@ -50,24 +51,12 @@ async function loadChantier(taskId: string) {
 /** Un chantier du Master : son état, son prompt, ses rapports, sa PR et la conversation de Claude Code (en lecture). */
 export default function ChantierScreen() {
   const { taskId } = useLocalSearchParams<{ taskId: string }>();
-  const page = useAsync(useCallback(() => loadChantier(taskId), [taskId]));
+  const page = useAsync(useCallback(() => loadChantier(taskId), [taskId]), `chantier:${taskId}`);
   const reload = page.reload;
 
-  useFocusEffect(
-    useCallback(() => {
-      reload();
-    }, [reload]),
-  );
-
   // L'état avance tout seul (file, travail, rapport, fusion) : temps réel, avec une relecture de secours.
-  useEffect(() => {
-    const stop = watchTasks({ taskId }, reload);
-    const timer = setInterval(reload, 20_000);
-    return () => {
-      stop();
-      clearInterval(timer);
-    };
-  }, [taskId, reload]);
+  const watch = useCallback((onChange: () => void) => watchTasks({ taskId }, onChange), [taskId]);
+  useLiveRefresh(reload, watch, 20_000);
 
   if (page.error && !page.data) {
     return (
@@ -85,7 +74,17 @@ export default function ChantierScreen() {
   }
 
   const { task, project, chat } = page.data;
-  const header = <ChantierHeader task={task} project={project} chat={chat} onChanged={reload} />;
+  const header = (
+    <>
+      {/* Actualisation ratée : dite, sans effacer ce qui est affiché. */}
+      {page.error && (
+        <ThemedText style={styles.error} aria-live="polite">
+          {page.error}
+        </ThemedText>
+      )}
+      <ChantierHeader task={task} project={project} chat={chat} onChanged={reload} />
+    </>
+  );
 
   // Pas encore de conversation : la session de Claude Code naît au lancement du chantier.
   if (!chat) {

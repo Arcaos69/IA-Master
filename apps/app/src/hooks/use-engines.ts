@@ -1,18 +1,27 @@
-import { isEngineOnline, listTargets, type Engine } from '@ia-master/core';
+import { isEngineOnline, listTargets, reuseUnchanged, type Engine } from '@ia-master/core';
 import { useCallback, useEffect, useState } from 'react';
 
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { listEngines, watchEngines } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
+import { screenCache } from '@/lib/screen-cache';
 
-/** Moteurs d'Antoine, tenus à jour en temps réel (et réévalués chaque minute pour « hors ligne »). */
+/**
+ * Moteurs d'Antoine, tenus à jour en temps réel (et réévalués toutes les 30 s pour « hors ligne ») tant que l'écran est
+ * visible.
+ */
 export function useEngines() {
-  const [engines, setEngines] = useState<Engine[] | null>(null);
+  const [engines, setEngines] = useState<Engine[] | null>(() => screenCache.get<Engine[]>('engines'));
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const active = useScreenActive();
 
   const reload = useCallback(async () => {
+    const ticket = screenCache.ticket();
     try {
-      setEngines(await listEngines());
+      const next = await listEngines();
+      screenCache.set('engines', next, ticket);
+      setEngines((prev) => reuseUnchanged(prev, next));
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -21,6 +30,7 @@ export function useEngines() {
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     const first = setTimeout(reload, 0);
     const stop = watchEngines(reload);
     const timer = setInterval(reload, 30_000);
@@ -29,7 +39,7 @@ export function useEngines() {
       stop();
       clearInterval(timer);
     };
-  }, [reload]);
+  }, [active, reload]);
 
   const list = engines ?? [];
   return {

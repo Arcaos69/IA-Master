@@ -15,7 +15,7 @@ import { listNotes } from '@/lib/data';
  */
 export function NextSteps({ projectId, color }: { projectId: string; color: string }) {
   const theme = useTheme();
-  const notes = useAsync(useCallback(() => listNotes(projectId), [projectId]));
+  const notes = useAsync(useCallback(() => listNotes(projectId), [projectId]), `notes:${projectId}`);
   const list = (notes.data ?? [])
     .filter((n) => n.kind === 'step')
     .sort((a, b) => b.created_at.localeCompare(a.created_at));

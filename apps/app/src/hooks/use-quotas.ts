@@ -1,19 +1,28 @@
-import type { QuotaReading, ScheduledResume } from '@ia-master/core';
+import { reuseUnchanged, type QuotaReading, type ScheduledResume } from '@ia-master/core';
 import { useCallback, useEffect, useState } from 'react';
 
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { errorMessage } from '@/lib/errors';
 import { cancelResume, listQuotas, listResumes, watchQuotas, watchResumes } from '@/lib/quotas';
+import { screenCache } from '@/lib/screen-cache';
 
-/** Mesures de quotas et reprises programmées tenues à jour ; `now` avance chaque minute pour les comptes à rebours. */
+/**
+ * Mesures de quotas et reprises programmées tenues à jour tant que l'écran est visible ; `now` avance chaque minute pour
+ * les comptes à rebours.
+ */
 export function useQuotas() {
-  const [readings, setReadings] = useState<QuotaReading[] | null>(null);
-  const [resumes, setResumes] = useState<ScheduledResume[]>([]);
+  const [readings, setReadings] = useState<QuotaReading[] | null>(() => screenCache.get<QuotaReading[]>('quotas'));
+  const [resumes, setResumes] = useState<ScheduledResume[]>(() => screenCache.get<ScheduledResume[]>('resumes') ?? []);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const active = useScreenActive();
 
   const reload = useCallback(async () => {
+    const ticket = screenCache.ticket();
     try {
-      setReadings(await listQuotas());
+      const next = await listQuotas();
+      screenCache.set('quotas', next, ticket);
+      setReadings((prev) => reuseUnchanged(prev, next));
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -23,8 +32,11 @@ export function useQuotas() {
 
   // Les reprises sont un plus : sans elles (base pas encore à jour), l'écran des quotas marche quand même.
   const reloadResumes = useCallback(async () => {
+    const ticket = screenCache.ticket();
     try {
-      setResumes(await listResumes());
+      const next = await listResumes();
+      screenCache.set('resumes', next, ticket);
+      setResumes((prev) => reuseUnchanged(prev, next));
     } catch {
       setResumes([]);
     }
@@ -44,7 +56,9 @@ export function useQuotas() {
   );
 
   useEffect(() => {
+    if (!active) return;
     const first = setTimeout(() => {
+      setNow(Date.now());
       reload();
       reloadResumes();
     }, 0);
@@ -57,7 +71,7 @@ export function useQuotas() {
       stopResumes();
       clearInterval(tick);
     };
-  }, [reload, reloadResumes]);
+  }, [active, reload, reloadResumes]);
 
   return { readings: readings ?? [], resumes, cancel, loading: readings === null && !error, error, now, reload };
 }

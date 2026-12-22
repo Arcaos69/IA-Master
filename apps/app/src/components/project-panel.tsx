@@ -31,6 +31,7 @@ import { ColorPicker } from '@/components/ui/color-picker';
 import { StatusBar } from '@/components/ui/status-bar';
 import { TextField } from '@/components/ui/text-field';
 import { Accent, projectColor, Radius, Spacing, Tap } from '@/constants/theme';
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { useTheme } from '@/hooks/use-theme';
 import { updateProject } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
@@ -111,10 +112,16 @@ function ChantiersCard({ projectId, tasks, color }: { projectId: string; tasks: 
   const theme = useTheme();
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const active = useScreenActive();
   useEffect(() => {
+    if (!active) return;
+    const first = setTimeout(() => setNow(Date.now()), 0);
     const tick = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(tick);
-  }, []);
+    return () => {
+      clearTimeout(first);
+      clearInterval(tick);
+    };
+  }, [active]);
   const recent = tasks.filter((t) => !isArchived(t, now));
   const archived = tasks.length - recent.length;
   const open = recent.filter((t) => !isFinished(t.run_state));

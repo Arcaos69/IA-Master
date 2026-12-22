@@ -1,12 +1,13 @@
 import { activityStreak, RUN_STATE_LABELS, shortProfileLabel, viewQuota, type ActivityDay, type QuotaReading } from '@ia-master/core';
 import { Link } from 'expo-router';
 import { useEffect } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ProgressBar } from '@/components/ui/progress-bar';
+import { Touchable } from '@/components/ui/touchable';
 import { Accent, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { ReviewTask } from '@/lib/data';
@@ -35,7 +36,7 @@ export function QuotaStrip({
   if (accounts.length === 0) return null;
   return (
     <Link href="/quotas" asChild>
-      <Pressable style={({ pressed }) => pressed && styles.pressed} aria-label="Voir le détail des quotas">
+      <Touchable aria-label="Voir le détail des quotas">
         <ThemedView type="backgroundElement" style={styles.card}>
           {accounts.map(({ id, label }) => {
             const views = readings.filter((r) => r.profile_id === id).map((r) => viewQuota(r, now));
@@ -72,7 +73,7 @@ export function QuotaStrip({
             );
           })}
         </ThemedView>
-      </Pressable>
+      </Touchable>
     </Link>
   );
 }
@@ -149,7 +150,7 @@ export function ChantierList({ tasks, mode }: { tasks: ReviewTask[]; mode: 'atte
         const detail = mode === 'attention' ? why || 'Prêt à être relu' : RUN_STATE_LABELS[task.run_state];
         return (
           <Link key={task.id} href={`/projets/tache/${task.id}`} asChild>
-            <Pressable aria-label={`${task.title} : ${detail}`} style={({ pressed }) => pressed && styles.pressed}>
+            <Touchable aria-label={`${task.title} : ${detail}`}>
               <View style={[styles.reviewRow, { borderColor: theme.border }]}>
                 <View style={[styles.swatch, { backgroundColor: projectColor(task.projectColor) }]} />
                 <View style={styles.flex}>
@@ -165,7 +166,7 @@ export function ChantierList({ tasks, mode }: { tasks: ReviewTask[]; mode: 'atte
                   {mode === 'attention' ? 'Voir' : RUN_STATE_LABELS[task.run_state]}
                 </ThemedText>
               </View>
-            </Pressable>
+            </Touchable>
           </Link>
         );
       })}
@@ -219,5 +220,4 @@ const styles = StyleSheet.create({
   },
   swatch: { width: 4, alignSelf: 'stretch', borderRadius: 2 },
   flex: { flex: 1 },
-  pressed: { opacity: 0.7 },
 });

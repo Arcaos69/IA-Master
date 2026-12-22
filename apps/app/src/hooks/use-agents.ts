@@ -1,8 +1,7 @@
 import type { AgentInput, Project } from '@ia-master/core';
-import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
 
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { loadAgentsData, watchAgents } from '@/lib/agents';
 import { listProjects } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
@@ -13,22 +12,6 @@ import { errorMessage } from '@/lib/errors';
  * Supabase le 15/12/2026.
  */
 export const AGENTS_RELOAD_MIN_MS = 15_000;
-
-/** Vrai tant que l'app est au premier plan (onglet web visible, appli ouverte). */
-function useAppVisible(): boolean {
-  const web = Platform.OS === 'web' && typeof document !== 'undefined';
-  const [visible, setVisible] = useState(() => (web ? document.visibilityState === 'visible' : AppState.currentState === 'active'));
-  useEffect(() => {
-    if (web) {
-      const on = () => setVisible(document.visibilityState === 'visible');
-      document.addEventListener('visibilitychange', on);
-      return () => document.removeEventListener('visibilitychange', on);
-    }
-    const sub = AppState.addEventListener('change', (s) => setVisible(s === 'active'));
-    return () => sub.remove();
-  }, [web]);
-  return visible;
-}
 
 /**
  * Chantiers, messages et projets de l'écran « Agents », tenus à jour en direct, mais seulement quand l'écran est
@@ -44,9 +27,7 @@ export function useAgents() {
   const inFlight = useRef(false);
   const again = useRef(false);
   const lastLoad = useRef(0);
-  const focused = useIsFocused();
-  const visible = useAppVisible();
-  const active = focused && visible;
+  const active = useScreenActive();
 
   const reload = useCallback(async () => {
     if (inFlight.current) {
