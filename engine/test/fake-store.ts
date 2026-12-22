@@ -25,7 +25,7 @@ export function memoryStore(engineId = 'engine-1') {
   let clock = Date.parse('2026-12-09T10:00:00Z');
   const stamp = () => new Date((clock += 1000)).toISOString();
   const newId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
-  const state = { serverOnline: false };
+  const state = { serverOnline: false, serverSlots: null as number | null };
 
   const cloneTask = (t: Task): Task => ({ ...t });
 
@@ -114,6 +114,7 @@ export function memoryStore(engineId = 'engine-1') {
       return Promise.resolve();
     },
     serverOnline: () => Promise.resolve(state.serverOnline),
+    serverSlots: () => Promise.resolve(state.serverSlots),
     createWorkerChat(c: NewWorkerChat) {
       const id = newId();
       chats.set(id, { id, project_id: c.project_id, system_context: c.system_context, sessions: {}, effort: c.effort, kind: 'worker', title: c.title, task_id: c.task_id, profile_id: null, model: c.model });

@@ -52,11 +52,14 @@ test('le contexte du Master donne le rôle, le format exact des six blocs et les
   assert.match(text, /LANCER toi-même/);
   for (const kind of BLOCK_KINDS) assert.match(text, new RegExp('```' + kind + '\\n'), `exemple du bloc ${kind}`);
   // Règles demandées par Antoine.
-  assert.match(text, /Un seul chantier travaille en même temps/);
+  assert.match(text, /Plusieurs chantiers travaillent en même temps/);
+  assert.match(text, /lancent en parallèle, sans "apres"/);
+  assert.match(text, /modifient les mêmes fichiers ou si l’un a besoin du résultat de l’autre/);
+  assert.doesNotMatch(text, /Un seul chantier travaille/);
   assert.match(text, /consomme les crédits d’Antoine/);
   assert.match(text, /SEULEMENT après avoir relu le rapport/);
   assert.match(text, /crée tout de suite le ou les chantiers, en file/);
-  assert.match(text, /mets "apres": l’identifiant de cet autre/);
+  assert.match(text, /Mets "apres" \(l’identifiant de l’autre\) seulement si/);
   assert.match(text, /Ne garde jamais un chantier à lancer plus tard dans la conversation/);
   assert.doesNotMatch(text, /lance le second après la fusion du premier/);
   assert.match(text, /Clé facultative « apres »/);
@@ -153,7 +156,7 @@ test('l’état des chantiers dit exactement où en est chacun', () => {
   const note = buildMasterStateNote({ project: fixtureProject(), chantiers, notes: [fixtureNote({ body: 'Brancher les notifications' })] });
   assert.match(note, /^\[État automatique d’IA Master/);
   assert.match(note, /Fusion automatique : activée/);
-  assert.match(note, /Chantiers ouverts \(2, 1 en même temps au maximum\)/);
+  assert.match(note, /Chantiers ouverts \(2, 2 en même temps au maximum\)/);
   assert.match(note, /- \[3f9a1c2b\] « Connexion » : En cours · tentative 1/);
   assert.match(note, /- \[4a0b2d3c\] « Accueil » : Rapport reçu · tentative 2 · PR #12 · attend Antoine : Fusion refusée : tests en échec/);
   assert.match(note, /Derniers chantiers terminés :\n- \[5b1c3e4d\] « Ancien » : Fusionné · PR #3/);

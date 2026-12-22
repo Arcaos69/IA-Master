@@ -1,4 +1,4 @@
-// Les chantiers vus du moteur : la file d'attente (2 en même temps au maximum), le lancement de chaque session de
+// Les chantiers vus du moteur : la file d'attente (autant à la fois que de places), le lancement de chaque session de
 // travail, les rapports envoyés au Master, la fusion (avec attente des tests) et la reprise après un redémarrage.
 //
 // Rien n'est mémorisé uniquement en mémoire : l'état de chaque chantier est dans la base (tasks.run_state), les passages
@@ -14,7 +14,7 @@ import {
   stalledQueueMessage,
   type EngineProfile,
   masterAutoModelFor,
-  MAX_PARALLEL_CHANTIERS,
+  DEFAULT_PARALLEL_CHANTIERS,
   pickToStart,
   type QuotaReading,
   resolveAi,
@@ -33,7 +33,7 @@ import { runChantier, type WorkerDeps, type WorkerOutcome } from './worker.ts';
 
 export type ManagerDeps = Omit<WorkerDeps, 'busyProfiles' | 'onProfile'> & {
   engineKind: 'pc' | 'server';
-  /** Chantiers en même temps sur ce moteur (2 par défaut ; 1 sur les petites machines). */
+  /** Chantiers en même temps sur ce moteur (parallelChantiers : selon la machine). */
   maxParallel?: number;
   /** Délai entre deux essais de fusion quand les tests tournent encore. */
   mergeRetryMs?: number;
@@ -75,6 +75,8 @@ export type ChantierManager = {
   /** Demande au Master de répondre s'il reste un message sans réponse (rapport arrivé pendant qu'il répondait). */
   requestReply(projectId: string): Promise<string | null>;
   runningIds(): string[];
+  /** Places du moteur qui fait les chantiers : celui-ci, ou le serveur en ligne quand ce PC lui laisse la main. */
+  slots(): Promise<number>;
   /** Attend la fin des chantiers en cours (tests). */
   idle(): Promise<void>;
 };
@@ -106,7 +108,7 @@ const MAX_ATTEMPTS = 50;
 export function createChantierManager(deps: ManagerDeps): ChantierManager {
   const { store, log } = deps;
   const now = deps.now ?? Date.now;
-  const max = Math.max(1, deps.maxParallel ?? MAX_PARALLEL_CHANTIERS);
+  const max = Math.max(1, deps.maxParallel ?? DEFAULT_PARALLEL_CHANTIERS);
   const running = new Map<string, AbortController>();
   const profileOf = new Map<string, string>();
   const runs = new Set<Promise<void>>();
@@ -680,6 +682,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     },
     abort: (taskId) => running.get(taskId)?.abort(),
     runningIds: () => [...running.keys()],
+    slots: async () => (deps.engineKind === 'server' ? max : ((await store.serverSlots()) ?? max)),
     idle: async () => {
       while (runs.size > 0) await Promise.allSettled([...runs]);
     },

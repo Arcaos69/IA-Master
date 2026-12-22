@@ -6,9 +6,9 @@
 //   passages par chantier et du temps entre la fin du dernier passage et la fusion (relecture, tests, fusion).
 //   La fourchette prend les quartiles 25 % et 75 % des mêmes durées. Moins de 3 mesures pour une valeur : valeur par
 //   défaut (DEFAULT_REFERENCE) et `rough = true`.
-// - Le serveur fait UN chantier à la fois (MAX_PARALLEL_CHANTIERS) : seul un passage de Claude Code occupe la place. La
-//   relecture et la fusion d'un chantier se font pendant que le suivant travaille. Les passages s'additionnent donc
-//   dans l'ordre de passage (queueOrder), et chaque chantier finit à la fin de ses passages + « fin médiane ».
+// - Le moteur fait `slots` chantiers à la fois : seul un passage de Claude Code occupe une place. La relecture et la
+//   fusion d'un chantier se font pendant que le suivant travaille. Les passages s'enchaînent sur chaque place dans
+//   l'ordre de passage (queueOrder), et chaque chantier finit à la fin de ses passages + « fin médiane ».
 // - Reste à faire : en cours = max(passage − temps déjà passé, 5 min) + passages restants + fin ; en file = (passages
 //   attendus − passages déjà faits, au moins 1) + fin ; à relire = fin − temps déjà attendu (au moins 3 min) ; en
 //   fusion = 40 % de la fin − temps déjà passé (au moins 2 min). Un chantier relancé pour une correction est « en
@@ -233,6 +233,8 @@ export type EstimateInput = {
   history: readonly HistorySample[];
   readings: readonly QuotaReading[];
   now: number;
+  /** Chantiers que le moteur fait en même temps (publishedChantierSlots). Sans valeur : un seul. */
+  slots?: number;
   /** Projet filtré : la fin estimée est celle de son dernier chantier dans l'ordre global. */
   projectId?: string | null;
   /** Projection des limites Claude : sans elle, l'estimation est celle d'avant (seulement crédits à 100 % sur 5 h). */
@@ -252,37 +254,53 @@ function simulate(
   now: number,
   resumeAt: number | null,
   blocked: ReadonlySet<string>,
+  slots: number,
 ): Map<string, Timing> {
   const P = ref.pass[s];
   const A = Math.max(1, ref.attempts[s]);
   const T = ref.tail[s];
   const out = new Map<string, Timing>();
-  let workerFree = now;
+  /** Pour chaque place, le moment où elle se libère. */
+  const free: number[] = Array.from({ length: Math.max(1, Math.floor(slots) || 1) }, () => now);
+  const firstFree = () => free.indexOf(Math.min(...free));
   const put = (id: string, startAt: number, endAt: number, workStart: number, workEnd: number, passes: number, masterReplies: 1 | 2) =>
     out.set(id, { startAt, endAt, step: { id, workStart, workEnd, endAt, passes, masterReplies } });
 
-  // Le passage en cours occupe la place ; ses passages restants se suivent.
+  // Le passage en cours occupe une place ; ses passages restants se suivent.
   for (const c of ordered.running) {
     const left = Math.max(P - c.elapsedMs, MIN_PASS_LEFT) + Math.max(0, A - Math.max(1, c.attempt)) * P;
-    const passesEnd = Math.max(workerFree, now) + left;
-    put(c.id, now - c.elapsedMs, passesEnd + T, Math.max(workerFree, now), passesEnd, left / P, 2);
-    workerFree = passesEnd;
+    const slot = firstFree();
+    const start = Math.max(free[slot], now);
+    free[slot] = start + left;
+    put(c.id, now - c.elapsedMs, free[slot] + T, start, free[slot], left / P, 2);
   }
   // Relecture et fusion : pas de place de travail, elles avancent pendant que le suivant travaille.
   for (const c of ordered.review) {
     const left = c.state === 'merging' ? Math.max(T * MERGE_SHARE - c.elapsedMs, MIN_MERGE_LEFT) : Math.max(T - c.elapsedMs, MIN_REVIEW_LEFT);
     put(c.id, now, now + left, now, now, 0, 1);
   }
-  // La file : un chantier après l'autre ; « après X » attend la fusion de X.
-  for (const c of ordered.queue) {
-    let start = Math.max(workerFree, now);
+  // La file : chaque place libre prend le chantier suivant ; « après X » attend la fusion de X.
+  const pending = [...ordered.queue];
+  while (pending.length > 0) {
+    const slot = firstFree();
+    // Quand un chantier « après X » peut partir (jamais tant que X n'est pas lui-même placé).
+    const readyAt = (c: EstimateCard) =>
+      pending.some((p) => p.id === c.dependsOn) ? Infinity : ((c.dependsOn ? out.get(c.dependsOn)?.endAt : undefined) ?? now);
+    let next = 0;
+    // À plusieurs places, comme le moteur : un chantier qui attend laisse passer les indépendants.
+    if (free.length > 1) {
+      const times = pending.map(readyAt);
+      next = times.findIndex((t) => t <= free[slot]);
+      if (next < 0) next = Math.max(0, times.indexOf(Math.min(...times)));
+    }
+    const [c] = pending.splice(next, 1);
+    let start = Math.max(free[slot], now);
     const dep = c.dependsOn ? out.get(c.dependsOn) : undefined; // sa fin, sans attente de quota : le décalage se cumule ensuite
     if (dep) start = Math.max(start, dep.endAt);
     if (resumeAt !== null) start = Math.max(start, resumeAt);
     const passes = Math.max(1, A - Math.max(0, c.attempt));
-    const passesEnd = start + passes * P;
-    put(c.id, start, passesEnd + T, start, passesEnd, passes, 2);
-    workerFree = passesEnd;
+    free[slot] = start + passes * P;
+    put(c.id, start, free[slot] + T, start, free[slot], passes, 2);
   }
   for (const id of blocked) out.delete(id);
   return out;
@@ -349,7 +367,7 @@ export function estimateFinish(input: EstimateInput): Estimate | null {
   // Avec la projection des limites, l'attente des crédits (tous les comptes pleins) est comptée par elle, une seule fois.
   const queued = new Set(ordered.queue.map((c) => c.id));
   const run = (s: Scenario) =>
-    withQuota(simulate(ordered, ref, s, now, input.quota ? null : resumeAt, blocked), queued, input.quota, input.readings, now);
+    withQuota(simulate(ordered, ref, s, now, input.quota ? null : resumeAt, blocked, input.slots ?? 1), queued, input.quota, input.readings, now);
   const midRun = run('mid');
   const mid = midRun.times;
   const scoped = (m: Map<string, { endAt: number }>) => {

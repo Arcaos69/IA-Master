@@ -132,13 +132,14 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
       };
     }
   }
-  const waits = busy >= 2;
+  const slots = await deps.manager.slots();
+  const waits = busy >= slots;
   return {
     kind: 'chantier',
     status: waits ? 'queued' : 'done',
     chantier_id: task.id,
     message: waits
-      ? `Chantier ${label(task)} créé et mis en file : 2 chantiers travaillent déjà, il démarre dès qu’une place se libère.`
+      ? `Chantier ${label(task)} créé et mis en file : les ${slots} places sont prises, il démarre dès qu’une se libère.`
       : `Chantier ${label(task)} créé : Claude Code démarre.`,
   };
 }

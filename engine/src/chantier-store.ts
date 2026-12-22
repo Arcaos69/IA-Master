@@ -1,17 +1,18 @@
 // Accès aux chantiers (tâches), à leurs sessions de travail et à la conversation du Master.
 // Une interface mince : le moteur de chantiers (chantiers.ts, worker.ts, master-actions.ts) ne parle jamais à Supabase
 // directement, ce qui permet de le tester avec une base en mémoire (test/fake-store.ts).
-import type {
-  ActionResult,
-  AiChoice,
-  ChatEffort,
-  ChatMessage,
-  ChatMessageStatus,
-  MessageKind,
-  Note,
-  Project,
-  RunState,
-  Task,
+import {
+  type ActionResult,
+  type AiChoice,
+  type ChatEffort,
+  type ChatMessage,
+  type ChatMessageStatus,
+  type MessageKind,
+  type Note,
+  type Project,
+  type RunState,
+  type Task,
+  publishedChantierSlots,
 } from '@ia-master/core';
 
 import type { Db } from './supabase.ts';
@@ -88,6 +89,8 @@ export interface ChantierStore {
   patchTask(id: string, patch: TaskPatch): Promise<void>;
   /** Un autre moteur de type serveur est en ligne (alors les chantiers lui reviennent, pas à un PC). */
   serverOnline(): Promise<boolean>;
+  /** Places publiées par le serveur en ligne (null : aucun autre serveur en ligne). */
+  serverSlots(): Promise<number | null>;
   createWorkerChat(chat: NewWorkerChat): Promise<string>;
   lastMessage(chatId: string): Promise<ChatMessage | null>;
   /** Les derniers messages, du plus récent au plus ancien. */
@@ -202,6 +205,19 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
         .limit(1);
       fail('Moteurs illisibles', error);
       return (data?.length ?? 0) > 0;
+    },
+    async serverSlots() {
+      const since = new Date(Date.now() - SERVER_FRESH_MS).toISOString();
+      // select('*') : marche aussi tant que la colonne max_chantiers n'existe pas.
+      const { data, error } = await db
+        .from('engines')
+        .select('*')
+        .eq('kind', 'server')
+        .neq('id', engineId)
+        .gte('last_seen_at', since)
+        .limit(1);
+      fail('Moteurs illisibles', error);
+      return data?.length ? publishedChantierSlots(data) : null;
     },
     async createWorkerChat(chat) {
       const { data, error } = await db

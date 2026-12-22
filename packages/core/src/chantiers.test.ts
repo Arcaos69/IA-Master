@@ -15,7 +15,9 @@ import {
   findChantier,
   isChantierBranch,
   isFinished,
-  MAX_PARALLEL_CHANTIERS,
+  DEFAULT_PARALLEL_CHANTIERS,
+  parallelChantiers,
+  publishedChantierSlots,
   parseAutoMessage,
   abandonedDependencyMessage,
   dependencyStatus,
@@ -133,12 +135,50 @@ test('le Master désigne un chantier par son identifiant, complet ou court', () 
   assert.equal(findChantier('pas un id', [a, b]), null);
 });
 
-test('file d’attente : un seul chantier à la fois par défaut, les plus anciens d’abord', () => {
+test('places selon la machine : 1 sous 3 Go, 2 par défaut, 3 à partir de 4 processeurs et environ 16 Go', () => {
+  const GB = 1024 ** 3;
+  const of = (memoryGB: number, cpus: number, forced?: string, replies?: string) =>
+    parallelChantiers({ memoryBytes: memoryGB * GB, cpus, forced, replies });
+  assert.equal(of(1, 1), 1);
+  assert.equal(of(2, 8), 1);
+  assert.equal(of(8, 8), 2);
+  assert.equal(of(32, 2), 2);
+  assert.equal(of(15.5, 4), 3, 'un serveur de 16 Go annonce un peu moins');
+  assert.equal(of(64, 32), 3, 'jamais plus de 3');
+  // Mesure impossible : la valeur par défaut.
+  assert.equal(parallelChantiers({}), 2);
+  assert.equal(parallelChantiers({ memoryBytes: null, cpus: null }), 2);
+  assert.equal(parallelChantiers({ memoryBytes: 32 * GB, cpus: null }), 2);
+  // IA_MASTER_PARALLELE=1 limite toujours ; IA_MASTER_CHANTIERS impose la valeur, entre 1 et 3.
+  assert.equal(of(32, 8, undefined, '1'), 1);
+  assert.equal(of(32, 8, undefined, '4'), 3);
+  assert.equal(of(2, 1, '3'), 3);
+  assert.equal(of(32, 8, '1'), 1);
+  assert.equal(of(8, 2, '9'), 3);
+  for (const unreadable of ['', '0', '-1', 'deux', '1.5']) assert.equal(of(8, 2, unreadable), 2, unreadable);
+});
+
+test('places publiées : le serveur en ligne d’abord ; colonne absente ou vide, la valeur par défaut', () => {
+  const now = Date.parse('2026-12-22T10:00:00Z');
+  const engine = (kind: 'pc' | 'server', secondsAgo: number, max_chantiers?: number | null) => ({
+    kind,
+    last_seen_at: new Date(now - secondsAgo * 1000).toISOString(),
+    max_chantiers,
+  });
+  assert.equal(publishedChantierSlots([engine('pc', 1, 1), engine('server', 5, 3)], now), 3);
+  assert.equal(publishedChantierSlots([engine('pc', 1, 1), engine('server', 3600, 3)], now), 1, 'serveur éteint : le PC');
+  assert.equal(publishedChantierSlots([engine('server', 5)], now), DEFAULT_PARALLEL_CHANTIERS, 'colonne absente');
+  assert.equal(publishedChantierSlots([engine('server', 5, null)], now), DEFAULT_PARALLEL_CHANTIERS);
+  assert.equal(publishedChantierSlots([], now), DEFAULT_PARALLEL_CHANTIERS);
+});
+
+test('file d’attente : deux places par défaut, les plus anciens d’abord', () => {
   const q = (id: string, at: string | null) => fixtureTask({ id, run_state: 'queued', queued_at: at, created_at: '2026-12-09T09:00:00Z' });
   const queue = [q('c', '2026-12-09T10:03:00Z'), q('a', '2026-12-09T10:01:00Z'), q('b', '2026-12-09T10:02:00Z')];
-  assert.equal(MAX_PARALLEL_CHANTIERS, 1);
-  assert.deepEqual(pickToStart(queue, 0).map((t) => t.id), ['a']);
-  assert.deepEqual(pickToStart(queue, 1), []);
+  assert.equal(DEFAULT_PARALLEL_CHANTIERS, 2);
+  assert.deepEqual(pickToStart(queue, 0).map((t) => t.id), ['a', 'b']);
+  assert.deepEqual(pickToStart(queue, 1).map((t) => t.id), ['a']);
+  assert.deepEqual(pickToStart(queue, 0, 3).map((t) => t.id), ['a', 'b', 'c']);
   assert.deepEqual(pickToStart(queue, 0, 2).map((t) => t.id), ['a', 'b']);
   assert.deepEqual(pickToStart(queue, 1, 2).map((t) => t.id), ['a']);
   assert.deepEqual(pickToStart(queue, 2, 2), []);
@@ -147,7 +187,7 @@ test('file d’attente : un seul chantier à la fois par défaut, les plus ancie
   assert.deepEqual(pickToStart([], 0), []);
   // Sans date d'entrée en file, c'est la date de création qui compte.
   assert.deepEqual(
-    pickToStart([q('z', null), { ...q('y', null), created_at: '2026-12-09T08:00:00Z' }], 0).map((t) => t.id),
+    pickToStart([q('z', null), { ...q('y', null), created_at: '2026-12-09T08:00:00Z' }], 0, 1).map((t) => t.id),
     ['y'],
   );
 });
@@ -430,7 +470,8 @@ test('splitByDependency : les chantiers qui attendent sont écartés sans bloque
   assert.deepEqual(r.waiting.map((x) => x.id), ['a']);
   assert.deepEqual(r.abandoned.map((x) => [x.task.id, x.dep.title]), [['d', 'Mort']]);
   // Passée à pickToStart, la file saute le chantier en attente.
-  assert.deepEqual(pickToStart(r.ready, 0).map((x) => x.id).length, 1);
+  assert.deepEqual(pickToStart(r.ready, 0, 1).length, 1);
+  assert.ok(!pickToStart(r.ready, 0, 3).some((x) => x.id === 'a'), 'même avec des places libres, « après » attend');
 });
 
 test('hasPendingDecision : le Master est réveillé seulement s’il reste une décision dans le projet', () => {

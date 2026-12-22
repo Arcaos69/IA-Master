@@ -3,7 +3,8 @@
 // états, passages permis, correspondance avec tasks.status, file d'attente, noms de branche, rapport.
 // Les mêmes règles sont vérifiées côté base par la migration 20261209150000_master_chantiers.sql
 // (chantier_transition_allowed, chantier_status) : les tests des deux côtés attendent les mêmes tableaux.
-import type { Task } from './database.ts';
+import { isEngineOnline } from './chat.ts';
+import type { Engine, Task } from './database.ts';
 import type { TaskStatus } from './domain.ts';
 
 export const RUN_STATES = [
@@ -18,8 +19,8 @@ export const RUN_STATES = [
   'closed',
 ] as const;
 /**
- * draft : en attente, pas lancé (les anciennes parties). queued : lancé, attend une place (2 chantiers en même temps
- * au maximum). running : Claude Code travaille. reported : rapport reçu, le Master relit. merging : fusion demandée,
+ * draft : en attente, pas lancé (les anciennes parties). queued : lancé, attend une place (voir parallelChantiers).
+ * running : Claude Code travaille. reported : rapport reçu, le Master relit. merging : fusion demandée,
  * en attente des tests. merged : PR fusionnée. failed : le travail a planté. cancelled : abandonné (fermé sans
  * fusion). closed : terminé sans PR (anciennes parties finies).
  */
@@ -41,11 +42,10 @@ export function isRunState(value: unknown): value is RunState {
   return typeof value === 'string' && (RUN_STATES as readonly string[]).includes(value);
 }
 
-/**
- * Chantiers qui travaillent en même temps sur un serveur ; les autres attendent en file.
- * Un seul (choix d'Antoine, 09/12/2026) : deux chantiers vidaient ses deux comptes Claude en même temps.
- */
-export const MAX_PARALLEL_CHANTIERS = 1;
+/** Chantiers en même temps quand la machine n'a pas pu être mesurée, ou que le moteur ne publie pas sa limite. */
+export const DEFAULT_PARALLEL_CHANTIERS = 2;
+/** Plafond, quelle que soit la puissance du serveur. */
+export const PARALLEL_CHANTIERS_CEILING = 3;
 /** Chantiers non terminés par projet : au-delà, le Master doit d'abord en finir (garde-fou contre un emballement). */
 export const MAX_OPEN_CHANTIERS = 12;
 
@@ -76,7 +76,7 @@ export function isFinished(state: RunState): boolean {
   return state === 'merged' || state === 'closed' || state === 'cancelled';
 }
 
-/** Le chantier occupe une place ou attend son tour (il compte dans les 2 en même temps et dans le plafond). */
+/** Le chantier occupe une place ou attend son tour (il occupe une place ou compte dans le plafond). */
 export function isOpen(state: RunState): boolean {
   return !isFinished(state);
 }
@@ -303,7 +303,50 @@ export function findChantier<T extends { id: string }>(ref: string, chantiers: r
 }
 
 // ---------------------------------------------------------------------------
-// File d'attente : MAX_PARALLEL_CHANTIERS chantiers en même temps au maximum
+// Places : combien de chantiers travaillent en même temps (les autres attendent en file)
+// ---------------------------------------------------------------------------
+
+/** Seuils de mémoire, en octets (comme MemTotal, un peu sous la taille annoncée de la machine). */
+const SMALL_MACHINE_BYTES = 3_000_000 * 1024;
+const BIG_MACHINE_BYTES = 15_000_000 * 1024;
+
+const validSlots = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 ? Math.min(value, PARALLEL_CHANTIERS_CEILING) : null;
+
+/**
+ * Places d'une machine : 1 sous 3 Go, 3 à partir de 4 processeurs et environ 16 Go, 2 sinon (et si la mesure échoue).
+ * `forced` (IA_MASTER_CHANTIERS) impose la valeur ; `replies` (IA_MASTER_PARALLELE) à 1 garde une seule place.
+ */
+export function parallelChantiers(input: {
+  memoryBytes?: number | null;
+  cpus?: number | null;
+  forced?: string | null;
+  replies?: string | null;
+}): number {
+  const forced = validSlots(Number(input.forced?.trim() || NaN));
+  if (forced) return forced;
+  if (input.replies?.trim() === '1') return 1;
+  const memory = input.memoryBytes ?? 0;
+  if (!(memory > 0)) return DEFAULT_PARALLEL_CHANTIERS;
+  if (memory < SMALL_MACHINE_BYTES) return 1;
+  return (input.cpus ?? 0) >= 4 && memory >= BIG_MACHINE_BYTES ? PARALLEL_CHANTIERS_CEILING : DEFAULT_PARALLEL_CHANTIERS;
+}
+
+/**
+ * Places publiées par le moteur qui fait les chantiers : le serveur en ligne, sinon le moteur vu en dernier.
+ * Colonne absente (base pas à jour) ou vide (ancien moteur) : la valeur par défaut.
+ */
+export function publishedChantierSlots(
+  engines: readonly Pick<Engine, 'kind' | 'last_seen_at' | 'max_chantiers'>[],
+  now: number = Date.now(),
+): number {
+  const recent = [...engines].sort((a, b) => (b.last_seen_at ?? '').localeCompare(a.last_seen_at ?? ''));
+  const server = recent.find((e) => e.kind === 'server' && isEngineOnline(e, now));
+  return validSlots((server ?? recent[0])?.max_chantiers) ?? DEFAULT_PARALLEL_CHANTIERS;
+}
+
+// ---------------------------------------------------------------------------
+// File d'attente : autant de chantiers en même temps que de places
 // ---------------------------------------------------------------------------
 
 /**
@@ -313,7 +356,7 @@ export function findChantier<T extends { id: string }>(ref: string, chantiers: r
 export function pickToStart<T extends Pick<Task, 'id' | 'queued_at' | 'created_at'>>(
   queued: readonly T[],
   running: number,
-  max = MAX_PARALLEL_CHANTIERS,
+  max = DEFAULT_PARALLEL_CHANTIERS,
 ): T[] {
   const free = Math.max(0, max - Math.max(0, running));
   return [...queued]

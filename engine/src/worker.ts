@@ -335,6 +335,8 @@ export async function runChantier(
   const pinned = saved?.profileId && chosen.profile.id === saved.profileId ? chosen.profile : null;
   // Gemini : toujours le profil choisi, sans la bascule des comptes Claude (quotas, focus).
   let profile = !isClaude ? chosen.profile : pinned ?? pickWorkerProfile(deps.profiles(), chat.sessions, deps.busyProfiles()) ?? chosen.profile;
+  // Retenu tout de suite, avant toute attente : un chantier lancé dans le même passage doit voir ce compte pris.
+  if (isClaude) deps.onProfile?.(task.id, profile.id);
   if (isClaude && profile && deps.quotas) {
     // Le compte choisi est presque au bout (5 h ou semaine) et un autre est libre : on prend l'autre dès le départ.
     try {

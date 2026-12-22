@@ -81,7 +81,7 @@ Deno.test('chantier : le 3e attend sa place, refus sans dépôt, doublon, plafon
     const out = [];
     for (const titre of titles) out.push((await h.run(block('chantier', { titre, prompt: PROMPT }))).results[0]);
     assertEquals(out.map((r) => r.status), ['done', 'done', 'queued']);
-    assertMatch(out[2].message, /mis en file : 2 chantiers travaillent déjà/);
+    assertMatch(out[2].message, /mis en file : les 2 places sont prises/);
     // Doublon : un chantier ouvert porte déjà ce titre.
     const twin = (await h.run(block('chantier', { titre: 'chantier un', prompt: PROMPT }))).results[0];
     assertEquals(twin.status, 'refused');
