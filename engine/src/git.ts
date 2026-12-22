@@ -191,6 +191,46 @@ export async function mergeDefault(git: GitRunner, dir: string, defaultBranch: s
 }
 
 /**
+ * Dossiers de construction ou temporaires qu'un chantier peut laisser derrière lui. « dist » et ses variantes
+ * (dist-analyse, dist_web…), pas « distance » ni « distribution » : ce sont de vrais dossiers de code.
+ */
+const JUNK_DIR = /^(dist([-_.].*)?|build|coverage|node_modules)$/;
+
+/**
+ * Indexe tout ce qui a changé, sauf les dossiers de construction ou temporaires NON SUIVIS : un dossier qui contient
+ * déjà un fichier suivi (même nommé « build ») est un vrai dossier du projet, rien n'y est écarté.
+ */
+async function addAll(git: GitRunner, dir: string, log?: (message: string) => void): Promise<void> {
+  const untracked = await ok(git, 'La liste des nouveaux fichiers', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: dir });
+  const tracked = new Map<string, boolean>();
+  const junk = new Map<string, number>();
+  for (const file of untracked.stdout.split('\0').filter(Boolean)) {
+    const parts = file.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      // Le dernier élément est un fichier, sauf « node_modules » (qui peut être un lien vers un dossier).
+      if (!JUNK_DIR.test(parts[i]) || (i === parts.length - 1 && parts[i] !== 'node_modules')) continue;
+      const prefix = parts.slice(0, i + 1).join('/');
+      let known = tracked.get(prefix);
+      if (known === undefined) {
+        const r = await ok(git, 'La liste des fichiers suivis', ['ls-files', '-z', '--', `:(top,literal)${prefix}`], { cwd: dir });
+        tracked.set(prefix, (known = r.stdout.length > 0));
+      }
+      if (known) continue;
+      junk.set(prefix, (junk.get(prefix) ?? 0) + 1);
+      break;
+    }
+  }
+  await ok(git, 'L’ajout des fichiers', ['add', '-A', '--', '.', ...[...junk.keys()].map((p) => `:(exclude,top,literal)${p}`)], { cwd: dir });
+  if (junk.size) {
+    const list = [...junk].map(([p, n]) => `${p} (${n} fichier${n > 1 ? 's' : ''})`);
+    log?.(
+      `Écartés du commit (dossiers de construction ou temporaires non suivis) : ${list.slice(0, 10).join(', ')}` +
+        `${list.length > 10 ? ` et ${list.length - 10} autres` : ''}.`,
+    );
+  }
+}
+
+/**
  * Ce qui empêche de committer après une fusion : les fichiers encore en conflit, sinon ceux où une ligne ajoutée par
  * rapport à `origin/<défaut>` est un marqueur de conflit (<<<<<<<, ======= ou >>>>>>>). Indexe tout quand il n'y a plus
  * de conflit (comme le fait ensuite commitAll).
@@ -198,7 +238,7 @@ export async function mergeDefault(git: GitRunner, dir: string, defaultBranch: s
 export async function conflictLeftovers(git: GitRunner, dir: string, defaultBranch: string): Promise<string[]> {
   const unmerged = await unmergedFiles(git, dir);
   if (unmerged.length) return unmerged;
-  await ok(git, 'L’ajout des fichiers', ['add', '-A'], { cwd: dir });
+  await addAll(git, dir);
   // « diff --check » repère les marqueurs ; les erreurs d'espaces, qu'il signale aussi, sont coupées.
   const r = await git(
     ['-c', 'core.quotePath=false', '-c', 'core.whitespace=-trailing-space,-space-before-tab', 'diff','--cached', '--check', '--no-color', `origin/${defaultBranch}`],
@@ -211,14 +251,16 @@ export async function conflictLeftovers(git: GitRunner, dir: string, defaultBran
 }
 
 /**
- * Commit de tout ce qui a changé (nouveaux fichiers compris) ; termine aussi une fusion en cours. Renvoie faux s'il n'y
- * avait rien à committer.
+ * Commit de tout ce qui a changé (nouveaux fichiers compris, voir addAll) ; termine aussi une fusion en cours. Renvoie
+ * faux s'il n'y avait rien à committer.
  */
-export async function commitAll(git: GitRunner, dir: string, message: string): Promise<boolean> {
+export async function commitAll(git: GitRunner, dir: string, message: string, log?: (message: string) => void): Promise<boolean> {
   const status = await ok(git, 'La lecture de l’état du dépôt', ['status', '--porcelain'], { cwd: dir });
   // Une fusion résolue entièrement « de notre côté » ne montre aucun changement, mais reste à committer.
   if (!status.stdout.trim() && !(await mergeInProgress(git, dir))) return false;
-  await ok(git, 'L’ajout des fichiers', ['add', '-A'], { cwd: dir });
+  await addAll(git, dir, log);
+  // Seuls des fichiers écartés avaient changé : « git commit » échouerait faute de contenu.
+  if ((await git(['diff', '--cached', '--quiet'], { cwd: dir })).code === 0 && !(await mergeInProgress(git, dir))) return false;
   await ok(git, 'Le commit', [...COMMIT_ARGS, 'commit', '--no-verify', '-m', message], { cwd: dir });
   return true;
 }

@@ -145,7 +145,10 @@ export function createRelaunch(o: {
     if (busyError) throw new Error(`Messages illisibles : ${busyError.message}`);
     if ((busy?.length ?? 0) > 0) return;
     if (chat.kind === 'master') {
-      await o.store.addMessage(resume.chat_id, { role: 'user', content: RESUME_MESSAGE });
+      // Un essai précédent a pu écrire le message sans obtenir la réponse : on ne l'ajoute que si l'IA a répondu depuis.
+      const last = (await o.store.recentMessages(resume.chat_id, 20))
+        .find((m) => m.role === 'assistant' || (m.role === 'user' && m.content === RESUME_MESSAGE));
+      if (last?.role !== 'user') await o.store.addMessage(resume.chat_id, { role: 'user', content: RESUME_MESSAGE });
       // La reprise se fait toujours sur un compte Claude : le modèle du choix de l'utilisateur s'il est Claude, sinon Opus.
       const saved = savedChoice(await o.store.aiChoice?.().catch(() => null), 'master');
       const model = saved?.tool === 'claude' && saved.model ? saved.model : MASTER_MODEL;

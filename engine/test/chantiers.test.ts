@@ -800,6 +800,55 @@ Deno.test('redémarrage du serveur : les chantiers en cours repartent (même dos
   }
 });
 
+Deno.test('fusion : un chantier resté « fusion » sans surveillance (panne) est repris sans redémarrer le moteur', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'Orphelin', { run_state: 'merging', engine_id: 'engine-1', pr_number: 7 });
+    await h.manager.tick();
+    await h.manager.tick();
+    assertEquals(h.mem.stateOf(ID1), 'merged');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('fusion : l’appel à GitHub qui lève une erreur rend le chantier à « rapporté »', async () => {
+  const h = await harness({
+    github: {
+      merge: () => {
+        throw new Error('réseau coupé');
+      },
+    },
+  });
+  try {
+    h.queue(ID1, 'Panne', { run_state: 'reported', pr_number: 7 });
+    const r = await h.manager.startMerge(h.mem.tasks.get(ID1)!);
+    assertEquals(r.status, 'error');
+    assertEquals(h.mem.stateOf(ID1), 'reported');
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('fusion : la panne d’un chantier en attente ne bloque pas les autres', async () => {
+  const h = await harness();
+  try {
+    h.queue(ID1, 'En panne', { run_state: 'merging', engine_id: 'engine-1', pr_number: 7 });
+    h.queue(ID2, 'Sain', { run_state: 'merging', engine_id: 'engine-1', pr_number: 8 });
+    await h.manager.recover();
+    const read = h.mem.store.task.bind(h.mem.store);
+    h.mem.store.task = (id) => id === ID1 ? Promise.reject(new Error('base injoignable')) : read(id);
+    await h.manager.tick();
+    assertEquals(h.mem.stateOf(ID2), 'merged');
+    assertEquals(h.mem.stateOf(ID1), 'merging');
+    h.mem.store.task = read;
+    await h.manager.tick();
+    assertEquals(h.mem.stateOf(ID1), 'merged');
+  } finally {
+    await h.clean();
+  }
+});
+
 Deno.test('fusion : refus, attente des tests puis fusion tardive annoncée au Master, abandon au bout du délai', async () => {
   // Refus (conflit) : le chantier redevient « rapporté ».
   const refused = await harness({ github: { merge: () => ({ merged: false, code: 'conflict', retry: false, message: 'La PR a un conflit.' }) } });
