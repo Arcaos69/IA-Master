@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Radius, Spacing } from '@/constants/theme';
+import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 /** Durée pendant laquelle la raison d'un changement reste affichée. */
@@ -75,5 +75,5 @@ export function AgentsEstimate({ estimate, now, filterKey }: EstimateLineProps) 
 
 const styles = StyleSheet.create({
   quota: { borderTopWidth: 1, paddingTop: Spacing.one, marginTop: Spacing.one, gap: Spacing.half, minWidth: 0 },
-  box: { borderWidth: 1, borderRadius: Radius.large, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, gap: Spacing.half, minWidth: 0 },
+  box: { borderWidth: 1, borderBottomWidth: 3, borderRadius: 16, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, gap: Spacing.half, minWidth: 0 },
 });
