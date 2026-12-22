@@ -348,6 +348,9 @@ export function startEngine(o: {
   const resumes = startResumes({
     store: resumeStore,
     profiles: o.profiles,
+    quotas,
+    focus: focusSource.get,
+    settings: switchSettings,
     relaunch: createRelaunch({ db, store: chantierStore, manager, engineId }),
     log,
   });

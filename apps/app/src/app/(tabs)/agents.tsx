@@ -1,4 +1,15 @@
-import { batterySlots, buildCards, publishedChantierSlots, summarizeCapacity, waitingCards } from '@ia-master/core';
+import {
+  activeClaudeFocus,
+  batterySlots,
+  buildCards,
+  focusFromChoice,
+  publishedChantierSlots,
+  queueReasons,
+  resumeNowCheck,
+  summarizeCapacity,
+  waitingCards,
+  type WaitInfo,
+} from '@ia-master/core';
 import { Stack, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -7,11 +18,13 @@ import { ChantierSheet } from '@/components/agents-parts';
 import { AgentsEstimate } from '@/components/agents-estimate';
 import { AgentsStage } from '@/components/agents-stage';
 import { AgentsWaiting } from '@/components/agents-waiting';
+import { ResumeNowAction } from '@/components/resume-now';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Chip } from '@/components/ui/chip';
 import { Accent, Spacing, Tap } from '@/constants/theme';
 import { useAgents } from '@/hooks/use-agents';
+import { useAiChoice } from '@/lib/ai-choices';
 import { useEngines } from '@/hooks/use-engines';
 import { useEstimate } from '@/hooks/use-estimate';
 import { useQuotas } from '@/hooks/use-quotas';
@@ -27,8 +40,10 @@ export default function AgentsScreen() {
   const beside = width >= BESIDE_MIN;
   const router = useRouter();
   const { data, projects, error, loading, now } = useAgents();
-  const { readings, now: quotaNow } = useQuotas();
-  const { targets, engines } = useEngines();
+  const { readings, resumes, cancel, now: quotaNow } = useQuotas();
+  const { targets, engines, anyOnline, loading: enginesLoading } = useEngines();
+  const aiChoice = useAiChoice();
+  const focus = focusFromChoice(aiChoice.data);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -81,6 +96,22 @@ export default function AgentsScreen() {
   const opened = view && openId ? view.cards.find((c) => c.id === openId) : undefined;
   const openedTask = opened ? data?.tasks.find((t) => t.id === opened.id) : undefined;
 
+  // Raisons d'attente : sur tous les projets, car les places et la file sont celles du serveur.
+  const claudeIds = targets.filter((t) => t.profile.tool === 'claude').map((t) => t.profile.id);
+  const focusProfileId = activeClaudeFocus(focus, readings, claudeIds, now)?.profileId ?? null;
+  // Sans useMemo : React Compiler mémorise déjà, et refuse de garder celui écrit à la main ici.
+  const reasons = data
+    ? queueReasons(buildCards(data, { now }), data.tasks, {
+        now,
+        resumes,
+        maxParallel: places,
+        running: data.tasks.filter((t) => t.run_state === 'running').length,
+        engines,
+        focusProfileId,
+      })
+    : new Map<string, WaitInfo>();
+  const openedResume = opened?.state === 'queued' ? resumes.find((r) => r.task_id === opened.id) : undefined;
+
   return (
     <Screen title="Agents" wide>
       <Stack.Screen options={{ title: 'Agents' }} />
@@ -125,12 +156,13 @@ export default function AgentsScreen() {
             historyCount={historyCount}
             historyProjectId={filter}
             onOpen={setOpenId}
+            reasons={reasons}
           />
         </View>
         {/* Sous le Plateau sur écran étroit ou moyen, à côté dès qu'il reste assez de place pour les 5 stations. */}
         {hasWaiting && (
           <View style={beside ? styles.waitingBeside : undefined}>
-            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} estimates={estimates} clock={minuteNow} onOpen={setOpenId} />
+            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} estimates={estimates} clock={minuteNow} onOpen={setOpenId} reasons={reasons} />
           </View>
         )}
       </View>
@@ -142,6 +174,24 @@ export default function AgentsScreen() {
           input={data}
           projectName={projectNames.get(opened.projectId) ?? null}
           onClose={() => setOpenId(null)}
+          waitText={reasons.get(opened.id)?.text}
+          resume={
+            openedResume && (
+              <ResumeNowAction
+                key={opened.id}
+                check={resumeNowCheck({
+                  readings,
+                  claudeIds,
+                  resumeProfileId: openedResume.profile_id,
+                  now,
+                  focus,
+                  paused: opened.paused,
+                  offline: !enginesLoading && !anyOnline,
+                })}
+                onResume={() => cancel(openedResume.id)}
+              />
+            )
+          }
         />
       )}
     </Screen>

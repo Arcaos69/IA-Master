@@ -11,7 +11,7 @@ import {
   type Task,
 } from '@ia-master/core';
 import { useRouter } from 'expo-router';
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 
@@ -81,12 +81,18 @@ export function ChantierSheet({
   input,
   projectName,
   onClose,
+  waitText,
+  resume,
 }: {
   card: AgentCard;
   task: Task;
   input: AgentInput;
   projectName: string | null;
   onClose: () => void;
+  /** Chantier en file : pourquoi il n'a pas démarré. */
+  waitText?: string;
+  /** Chantier avec une reprise programmée : « Reprendre maintenant ». */
+  resume?: ReactNode;
 }) {
   const theme = useTheme();
   const router = useRouter();
@@ -125,6 +131,8 @@ export function ChantierSheet({
                 {card.attention}
               </ThemedText>
             )}
+            {waitText && waitText !== card.attention ? <ThemedText type="small">{waitText}</ThemedText> : null}
+            {resume}
 
             <View style={styles.links}>
               {task.pr_url ? (

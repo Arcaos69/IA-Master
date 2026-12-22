@@ -254,8 +254,11 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     }
     if (outcome.kind === 'paused') {
       // Reprise programmée : le chantier retourne dans la file mais n'en sort pas avant l'heure prévue (voir heldTaskIds).
+      // La pause ne compte pas comme un passage : sinon un quota souvent plein finirait par faire échouer le chantier.
+      const current = await store.task(task.id);
+      if (current?.run_state !== 'running') return;
       log(`⏸ Chantier « ${task.title} » en pause : reprise programmée.`);
-      await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '' });
+      await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '', attempt: Math.max(0, current.attempt - 1) });
       return;
     }
     if (outcome.kind === 'github_off') {

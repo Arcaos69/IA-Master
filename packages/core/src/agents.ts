@@ -5,7 +5,9 @@ import {
   MAX_OPEN_CHANTIERS,
   DEFAULT_PARALLEL_CHANTIERS,
   RUN_STATE_LABELS,
+  abandonedDependencyMessage,
   chantierTone,
+  dependencyStatus,
   finishedDate,
   isFinished,
   isPaused,
@@ -15,11 +17,19 @@ import {
   type ChantierTone,
   type RunState,
 } from './chantiers.ts';
-import { shortProfileLabel } from './chat.ts';
-import type { Chat, ChatMessage, QuotaReading, Task } from './database.ts';
+import { isEngineOnline, shortProfileLabel } from './chat.ts';
+import type { Chat, ChatMessage, Engine, QuotaReading, ScheduledResume, Task } from './database.ts';
 import { FREE_AI_CATALOG } from './free-ai.ts';
 import { isWorkerResumePrompt, WORKER_PAUSE_RESUME_PROMPT } from './master.ts';
-import { claudeFiveHourPct, formatDuration, viewQuota } from './quotas.ts';
+import {
+  activeClaudeFocus,
+  claudeFiveHourPct,
+  decideClaudeAccount,
+  formatDuration,
+  formatParisClock,
+  viewQuota,
+  type ClaudeFocus,
+} from './quotas.ts';
 
 // ---------------------------------------------------------------------------
 // Entrées
@@ -320,6 +330,8 @@ export type AgentCard = {
   dependsOn: string | null;
   /** Date de fin d'un chantier terminé, sinon null. */
   finishedAt: string | null;
+  /** Antoine l'a mis en pause : il ne démarre pas. */
+  paused: boolean;
 };
 
 function elapsedFor(task: Task, passes: readonly AgentMessage[], now: number): { ms: number; text: string } {
@@ -385,6 +397,7 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
       queuedAt: task.queued_at ?? task.created_at,
       dependsOn: task.depends_on,
       finishedAt: isFinished(task.run_state) ? finishedDate(task) : null,
+      paused: isPaused(task),
     });
   }
   return cards.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) * -1 || a.id.localeCompare(b.id));
@@ -485,12 +498,175 @@ export function afterLine(task: Pick<Task, 'depends_on'>, tasks: readonly Pick<T
   return dep ? `Après : ${dep.title} (${RUN_STATE_LABELS[dep.run_state]})` : `Après : chantier ${shortId(task.depends_on)}`;
 }
 
-/** Pourquoi ce chantier attend : le texte d'attention du moteur s'il y en a un, sinon la fusion de sa dépendance, sinon sa place. */
-export function waitReason(card: Pick<AgentCard, 'attention' | 'dependsOn'>, cards: readonly Pick<AgentCard, 'id' | 'title' | 'state'>[]): string {
-  if (card.attention) return card.attention;
-  const dep = card.dependsOn ? cards.find((c) => c.id === card.dependsOn) : undefined;
-  if (dep && dep.state !== 'merged' && dep.state !== 'closed') return `Attend la fusion de « ${dep.title} »`;
-  return 'Attend sa place';
+// ---------------------------------------------------------------------------
+// Pourquoi un chantier en file ne démarre pas
+// ---------------------------------------------------------------------------
+
+export type WaitCause = 'paused' | 'offline' | 'attention' | 'abandoned' | 'dependency' | 'resume' | 'full' | 'unknown';
+
+export type WaitInfo = {
+  cause: WaitCause;
+  /** Phrase courte affichée sous le chantier. */
+  text: string;
+  /** Cause « resume » : compte et heure de la reprise programmée. */
+  profileId?: string;
+  at?: string;
+  /** La reprise attend le compte du mode focus. */
+  focus?: boolean;
+  /** Cause « dependency » : titre du chantier attendu. */
+  title?: string;
+  /** Cause « offline » : « Serveur » ou « PC ». */
+  machine?: string;
+};
+
+export type WaitContext = {
+  now: number;
+  /** Reprises programmées encore à faire. */
+  resumes: readonly Pick<ScheduledResume, 'task_id' | 'profile_id' | 'prevue_a'>[];
+  maxParallel: number;
+  /** Chantiers en cours, tous projets confondus. */
+  running: number;
+  /** Liste vide : inconnue, on ne déclare aucun moteur hors ligne. */
+  engines: readonly Pick<Engine, 'id' | 'kind' | 'last_seen_at'>[];
+  /** Compte du mode focus actif, sinon null. */
+  focusProfileId: string | null;
+};
+
+type WaitTask = Pick<Task, 'id' | 'title' | 'run_state' | 'engine_id'>;
+
+/** « à 23 h 50 » (heure de Paris), précédé du jour quand ce n'est pas aujourd'hui : « le 25/12 à 8 h 00 ». */
+export function parisWhen(at: Date, now: number): string {
+  const day = (ms: number) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: '2-digit', month: '2-digit' }).format(ms);
+  const date = day(at.getTime());
+  return `${date === day(now) ? '' : `le ${date} `}à ${formatParisClock(at)}`;
+}
+
+/** Nom du moteur qui manque à ce chantier (« Serveur » ou « PC »), ou null s'il peut le prendre. */
+function offlineMachine(engineId: string | null, ctx: Pick<WaitContext, 'engines' | 'now'>): string | null {
+  // Un chantier déjà lié à un moteur n'est repris que par lui.
+  const able = engineId ? ctx.engines.filter((e) => e.id === engineId) : ctx.engines;
+  if (able.length === 0 || able.some((e) => isEngineOnline(e, ctx.now))) return null;
+  return able.every((e) => e.kind === 'pc') ? 'PC' : 'Serveur';
+}
+
+/**
+ * La raison de chaque chantier en file (clé = id) : sa pause, le moteur, son texte d'attention, sa dépendance, sa reprise
+ * programmée, puis les places. Faute de cause connue : « unknown », sans rien inventer.
+ */
+export function queueReasons(cards: readonly AgentCard[], tasks: readonly WaitTask[], ctx: WaitContext): Map<string, WaitInfo> {
+  const out = new Map<string, WaitInfo>();
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  let places = Math.max(0, ctx.maxParallel - ctx.running);
+  for (const card of waitingCards(cards)) {
+    const dep = card.dependsOn ? byId.get(card.dependsOn) : undefined;
+    const status = dependencyStatus(dep);
+    const resume = ctx.resumes.find((r) => r.task_id === card.id);
+    const machine = offlineMachine(byId.get(card.id)?.engine_id ?? null, ctx);
+    let info: WaitInfo;
+    if (card.paused) info = { cause: 'paused', text: 'En pause : tu l’as mis en pause.' };
+    else if (machine) info = { cause: 'offline', machine, text: `${machine} hors ligne : il démarrera à son retour.` };
+    else if (card.attention) info = { cause: 'attention', text: card.attention };
+    else if (dep && status === 'abandoned') info = { cause: 'abandoned', text: abandonedDependencyMessage(dep.title) };
+    else if (dep && status === 'waiting') info = { cause: 'dependency', title: dep.title, text: `Attend la fusion de « ${dep.title} »` };
+    else if (resume) {
+      const focus = resume.profile_id === ctx.focusProfileId;
+      const at = new Date(resume.prevue_a);
+      const when = at.getTime() > ctx.now ? parisWhen(at, ctx.now) : 'dans un instant';
+      info = {
+        cause: 'resume',
+        profileId: resume.profile_id,
+        at: resume.prevue_a,
+        focus,
+        text: `Reprise prévue ${when} sur ${accountLabel(resume.profile_id)}${focus ? ' (mode focus)' : ''}`,
+      };
+    } else if (places > 0) {
+      places -= 1;
+      info = { cause: 'unknown', text: 'En file, pas encore démarré.' };
+    } else {
+      const taken = ctx.running >= ctx.maxParallel;
+      info = {
+        cause: 'full',
+        text: taken ? `Aucune place libre (${ctx.running} sur ${ctx.maxParallel} occupées)` : 'Aucune place libre : d’autres passent avant lui.',
+      };
+    }
+    out.set(card.id, info);
+  }
+  return out;
+}
+
+const chantiers = (n: number, one: string, many: string) => (n > 1 ? `${n} chantiers ${many}` : `${n} chantier ${one}`);
+
+/** La raison principale de la file en une phrase : celle qui retient le plus de chantiers (à égalité, le premier de la file). */
+export function queueSummary(cards: readonly AgentCard[], reasons: ReadonlyMap<string, WaitInfo>, now: number): string | null {
+  const groups = new Map<string, WaitInfo[]>();
+  for (const card of waitingCards(cards)) {
+    const info = reasons.get(card.id);
+    if (!info) continue;
+    const key = info.cause === 'resume' ? `resume:${info.profileId}` : info.cause === 'attention' ? `attention:${info.text}` : info.cause;
+    groups.set(key, [...(groups.get(key) ?? []), info]);
+  }
+  // Le tri est stable : à égalité, le groupe du chantier le plus ancien reste devant.
+  const main = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  if (!main) return null;
+  const n = main.length;
+  const first = main[0];
+  switch (first.cause) {
+    case 'paused':
+      return chantiers(n, 'est en pause (par toi)', 'sont en pause (par toi)');
+    case 'offline':
+      return `${first.machine} hors ligne : ${chantiers(n, 'attend', 'attendent')}`;
+    case 'attention':
+      return n > 1 ? `${n} chantiers : ${first.text}` : first.text;
+    case 'abandoned':
+      return chantiers(n, 'attend une décision du Master', 'attendent une décision du Master');
+    case 'dependency':
+      return chantiers(n, `attend la fusion de « ${first.title} »`, 'attendent un autre chantier');
+    case 'resume': {
+      const times = main.map((i) => Date.parse(i.at as string)).sort((a, b) => a - b);
+      let when = times[0] > now ? parisWhen(new Date(times[0]), now) : 'dans un instant';
+      // Des heures différentes : la première, annoncée comme telle.
+      if (times[0] > now && times[0] !== times[n - 1]) when = when.startsWith('le ') ? `à partir du ${when.slice(3)}` : `à partir de ${when.slice(2)}`;
+      return `${chantiers(n, 'reprend', 'reprennent')} ${when} sur ${accountLabel(first.profileId)}${first.focus ? ' : mode focus' : ''}`;
+    }
+    case 'full':
+      return chantiers(n, 'attend une place', 'attendent une place');
+    default:
+      return chantiers(n, 'en file', 'en file');
+  }
+}
+
+export type ResumeNow = { ok: true } | { ok: false; reason: string };
+
+/**
+ * « Reprendre maintenant » aurait-il un effet ? Annuler la reprise rend le chantier à la file ; le moteur choisit alors le
+ * compte avec decideClaudeAccount. S'il reprogrammerait aussitôt, on l'explique au lieu de proposer le bouton.
+ */
+export function resumeNowCheck(input: {
+  readings: QuotaReading[];
+  /** Comptes Claude prêts. */
+  claudeIds: string[];
+  resumeProfileId: string;
+  now: number;
+  focus: ClaudeFocus | null;
+  paused?: boolean;
+  /** Aucun moteur en ligne pour le reprendre. */
+  offline?: boolean;
+}): ResumeNow {
+  const { readings, claudeIds, resumeProfileId, now, focus } = input;
+  if (input.paused) return { ok: false, reason: 'Ce chantier est en pause : relance-le d’abord.' };
+  if (input.offline) return { ok: false, reason: 'Serveur hors ligne : il ne peut pas reprendre maintenant.' };
+  if (claudeIds.length === 0) return { ok: true };
+  const on = activeClaudeFocus(focus, readings, claudeIds, now);
+  const decision = decideClaudeAccount(readings, claudeIds, on?.profileId ?? resumeProfileId, now, undefined, focus);
+  if (decision.action !== 'programmer') return { ok: true };
+  const account = accountLabel(decision.compte);
+  const when = parisWhen(decision.a, now);
+  return {
+    ok: false,
+    reason: on
+      ? `Mode focus : seul ${account} est autorisé, et il n’est pas libre. Reprise possible ${when}.`
+      : `Aucun compte Claude n’est libre. ${account} le sera ${when}.`,
+  };
 }
 
 /** Pose chaque carte active sur sa station. `capacity` : réservé à la mise en page. */
@@ -598,6 +774,7 @@ export function masterLine(
   cards: readonly AgentCard[],
   recent: readonly { id: string; at: number }[],
   now: number = Date.now(),
+  reasons?: ReadonlyMap<string, WaitInfo>,
 ): MasterLine {
   const active = cards.filter(isActiveCard);
   const say = (text: string, c: AgentCard): MasterLine => ({ text, idle: false, focus: c.id });
@@ -614,7 +791,8 @@ export function masterLine(
   // Un échec attend une décision à « À relire » : le Master le dit.
   const failed = active.find((c) => c.state === 'failed');
   if (failed) return say(`« ${failed.name} » a échoué`, failed);
-  return { text: 'Rien en cours', idle: true, focus: null };
+  const waiting = reasons ? queueSummary(active, reasons, now) : null;
+  return { text: waiting ?? 'Rien en cours', idle: true, focus: null };
 }
 
 export type BatteryTone = 'normal' | 'warning' | 'danger';

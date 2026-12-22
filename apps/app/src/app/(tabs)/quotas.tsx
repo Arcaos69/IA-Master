@@ -1,4 +1,4 @@
-import { bestClaudeAccount, focusFromChoice, formatDuration, formatParisClock, isApiTool, shortProfileLabel } from '@ia-master/core';
+import { bestClaudeAccount, focusFromChoice, formatDuration, formatParisClock, isApiTool, resumeNowCheck, shortProfileLabel } from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -6,6 +6,7 @@ import Animated from 'react-native-reanimated';
 import { CreditReportToggle } from '@/components/credit-report-toggle';
 import { FocusCard } from '@/components/focus-card';
 import { QuotaGauge } from '@/components/quota-gauge';
+import { ResumeNowAction } from '@/components/resume-now';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -22,7 +23,7 @@ import { useAiChoice } from '@/lib/ai-choices';
 /** Ce qu'il reste sur chaque compte, d'après les outils officiels uniquement. */
 export default function QuotasScreen() {
   const theme = useTheme();
-  const { targets } = useEngines();
+  const { targets, anyOnline, loading: enginesLoading } = useEngines();
   const { readings, resumes, cancel, loading, error, now } = useQuotas();
 
   // Un compte par profil connu (moteur) ou mesuré, Claude d'abord.
@@ -34,6 +35,8 @@ export default function QuotasScreen() {
   const label = (id: string) =>
     shortProfileLabel(targets.find((t) => t.profile.id === id)?.profile.label ?? (id === 'antigravity' ? 'Gemini' : id));
   const claudeIds = ids.filter((id) => id !== 'antigravity');
+  // Ceux sur lesquels le moteur peut démarrer un chantier.
+  const readyClaude = targets.filter((t) => t.profile.tool === 'claude').map((t) => t.profile.id);
   const aiChoice = useAiChoice();
   const focus = focusFromChoice(aiChoice.data);
   const best = bestClaudeAccount(readings, claudeIds, now, focus);
@@ -75,6 +78,7 @@ export default function QuotasScreen() {
             const at = new Date(r.prevue_a);
             return (
               <View key={r.id} style={styles.resume}>
+                {r.task ? <ThemedText type="smallBold">{r.task.title}</ThemedText> : null}
                 <ThemedText>
                   À {formatParisClock(at)} sur {label(r.profile_id)}
                   {at.getTime() > now ? ` (dans ${formatDuration(at.getTime() - now)})` : ' (dans un instant)'}
@@ -84,7 +88,22 @@ export default function QuotasScreen() {
                     {r.raison}
                   </ThemedText>
                 ) : null}
-                <Button label="Annuler" variant="outline" onPress={() => cancel(r.id)} />
+                {r.task_id ? (
+                  <ResumeNowAction
+                    check={resumeNowCheck({
+                      readings,
+                      claudeIds: readyClaude,
+                      resumeProfileId: r.profile_id,
+                      now,
+                      focus,
+                      paused: !!r.task?.paused_at,
+                      offline: !enginesLoading && !anyOnline,
+                    })}
+                    onResume={() => cancel(r.id)}
+                  />
+                ) : (
+                  <Button label="Annuler" variant="outline" onPress={() => cancel(r.id)} />
+                )}
               </View>
             );
           })}

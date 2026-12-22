@@ -1,5 +1,5 @@
 // Bascule entre comptes Claude AVANT la limite, reprise programmée, chantier mis en pause (sans réseau, base en mémoire).
-import { chantierBranch, CLAUDE_SWITCH_SETTINGS, type ChatMessage, type EngineProfile, type QuotaReading, type ScheduledResume } from '@ia-master/core';
+import { chantierBranch, CLAUDE_SWITCH_SETTINGS, type ChatMessage, type ClaudeFocus, type EngineProfile, type QuotaReading, type ScheduledResume } from '@ia-master/core';
 import { assert, assertEquals, assertRejects, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { createChantierManager } from '../src/chantiers.ts';
@@ -7,7 +7,7 @@ import type { GithubCall } from '../src/depot.ts';
 import { createGit } from '../src/git.ts';
 import { type ChatInfo, type JobStore, type MessagePatch, type NewResume, processJob, type ToolRequest, type ToolRunner } from '../src/job.ts';
 import type { ToolEvent } from '../src/events.ts';
-import { createRelaunch, RESUME_MESSAGE, type ResumeStore, resumeTick } from '../src/resumes.ts';
+import { createRelaunch, RESUME_MESSAGE, type ResumeStore, resumeTick, supabaseResumeStore } from '../src/resumes.ts';
 import { memoryStore } from './fake-store.ts';
 import { makeRemote, waitFor } from './helpers.ts';
 
@@ -354,6 +354,9 @@ function memoryResumes(rows: Partial<ScheduledResume>[]) {
       return Promise.resolve(true);
     },
     due: (nowIso) => Promise.resolve(all.filter((r) => r.etat === 'a_faire' && r.prevue_a <= nowIso).sort((a, b) => a.prevue_a.localeCompare(b.prevue_a))),
+    upcoming: (nowIso) => Promise.resolve(all.filter((r) => r.etat === 'a_faire' && r.prevue_a > nowIso)),
+    relaunchedEarly: (resume) =>
+      Promise.resolve(all.some((r) => r.chat_id === resume.chat_id && r.etat === 'faite' && r.prevue_a > resume.created_at)),
     claim: (id) => {
       const r = all.find((x) => x.id === id);
       if (!r || r.etat !== 'a_faire') return Promise.resolve(false);
@@ -456,6 +459,117 @@ Deno.test('reprises Master : la demande de réponse échoue puis réussit → «
   reply.status = 'done';
   await relaunch(resume, 'claude-1');
   assertEquals(sent(), 2);
+});
+
+// ---------------------------------------------------------------------------
+// Relance AVANT l'heure prévue, dès qu'un compte autorisé est réellement libre
+// ---------------------------------------------------------------------------
+
+const MIN = 60_000;
+/** Une reprise créée il y a 30 min, prévue dans 3 h. */
+const later = (extra: Partial<ScheduledResume> = {}) => ({
+  created_at: new Date(NOW - 30 * MIN).toISOString(),
+  prevue_a: new Date(NOW + 180 * MIN).toISOString(),
+  ...extra,
+});
+/** Les deux fenêtres d'un compte, mesurées `ageMin` minutes avant NOW. */
+const gauges = (id: string, five: number, week = 0, ageMin = 1): QuotaReading[] => {
+  const measured_at = new Date(NOW - ageMin * MIN).toISOString();
+  return [
+    { ...reading(id, five, 180), measured_at },
+    { ...reading(id, week, 3 * 24 * 60, NOW, 'seven_day'), measured_at },
+  ];
+};
+
+function earlySetup(rows: Partial<ScheduledResume>[], readings: QuotaReading[], focus: ClaudeFocus | null = null) {
+  const mem = memoryResumes(rows);
+  const launched: [string, string][] = [];
+  const deps = {
+    store: mem.store,
+    profiles: () => [claude1, claude2, gemini],
+    relaunch: (r: ScheduledResume, profileId: string) => (launched.push([r.id, profileId]), Promise.resolve()),
+    log: () => {},
+    now: () => NOW,
+    quotas: () => Promise.resolve(readings),
+    focus: () => Promise.resolve(focus),
+  };
+  return { ...mem, deps, launched };
+}
+
+Deno.test('relance avancée : compte libéré avant l’heure prévue → relancé tout de suite, une seule fois', async () => {
+  const t = earlySetup([later()], [...gauges('claude-1', 0), ...gauges('claude-2', 91)]);
+  const [a, b] = await Promise.all([resumeTick(t.deps), resumeTick(t.deps)]);
+  assertEquals(a + b, 1);
+  assertEquals(t.launched, [['r1', 'claude-1']]);
+  assertEquals(await resumeTick(t.deps), 0);
+  // Le compte prévu est encore plein : on prend l'autre, réellement libre.
+  const other = earlySetup([later()], [...gauges('claude-1', 95), ...gauges('claude-2', 10)]);
+  assertEquals(await resumeTick(other.deps), 1);
+  assertEquals(other.launched, [['r1', 'claude-2']]);
+});
+
+Deno.test('relance avancée : mesure absente, périmée, incomplète ou antérieure à la reprise → on garde l’heure', async () => {
+  for (const readings of [
+    [],
+    [reading('claude-1', 0, 180)].map((r) => ({ ...r, measured_at: new Date(NOW - MIN).toISOString() })), // pas de semaine
+    gauges('claude-1', 0, 0, 20), // plus de 15 min
+    gauges('claude-1', 0, 0, 45), // avant la création de la reprise
+    [...gauges('claude-1', 92), ...gauges('claude-2', 96)],
+    [...gauges('claude-1', 0, 96), ...gauges('claude-2', 96)],
+  ]) {
+    const t = earlySetup([later()], readings);
+    assertEquals(await resumeTick(t.deps), 0);
+    assertEquals(t.all[0].etat, 'a_faire');
+  }
+  const broken = earlySetup([later()], []);
+  assertEquals(await resumeTick({ ...broken.deps, quotas: () => Promise.reject(new Error('base en panne')) }), 0);
+  assertEquals(broken.all[0].etat, 'a_faire');
+});
+
+Deno.test('relance avancée : mode focus → jamais sur l’autre compte ; focus terminé → règle normale', async () => {
+  const focus = { profileId: 'claude-2', until: null };
+  const t = earlySetup([later()], [...gauges('claude-1', 0), ...gauges('claude-2', 91)], focus);
+  assertEquals(await resumeTick(t.deps), 0);
+  // Le compte du focus se libère (sa semaine à 97 % ne le bloque pas en focus).
+  const free = earlySetup([later()], [...gauges('claude-1', 0), ...gauges('claude-2', 10, 97)], focus);
+  assertEquals(await resumeTick(free.deps), 1);
+  assertEquals(free.launched, [['r1', 'claude-2']]);
+  // Focus expiré, ou semaine pleine : Claude 1 libre suffit.
+  const expired = earlySetup([later()], [...gauges('claude-1', 0), ...gauges('claude-2', 91)], { profileId: 'claude-2', until: NOW - MIN });
+  assertEquals(await resumeTick(expired.deps), 1);
+  const full = earlySetup([later()], [...gauges('claude-1', 0), ...gauges('claude-2', 10, 100)], focus);
+  assertEquals(await resumeTick(full.deps), 1);
+  assertEquals(full.launched, [['r1', 'claude-1']]);
+});
+
+Deno.test('relance avancée : rebloqué après une relance anticipée → pas de nouvel essai avant 1 h ; annulée reste annulée', async () => {
+  // r1 a été prise en avance (son heure est après la création de r2).
+  const first = later({ chat_id: 'c', etat: 'faite' });
+  const t = earlySetup([first, later({ chat_id: 'c' })], gauges('claude-1', 0));
+  assertEquals(await resumeTick(t.deps), 0);
+  assertEquals(await resumeTick({ ...t.deps, now: () => NOW + 2 * MIN }), 0);
+  // Plus d'une heure après : nouvel essai possible avec des mesures fraîches.
+  const old = { created_at: new Date(NOW - 61 * MIN).toISOString() };
+  const u = earlySetup([first, later({ chat_id: 'c', ...old })], gauges('claude-1', 0));
+  assertEquals(await resumeTick(u.deps), 1);
+  const cancelled = earlySetup([later({ etat: 'annulee' })], gauges('claude-1', 0));
+  assertEquals(await resumeTick(cancelled.deps), 0);
+  assertEquals(cancelled.all[0].etat, 'annulee');
+});
+
+Deno.test('reprises : moteur réenregistré (engine_id vidé par la base) → la reprise est quand même relancée', async () => {
+  const filters: string[] = [];
+  const q = {
+    select: () => q,
+    or: (f: string) => (filters.push(f), q),
+    eq: () => q,
+    lte: () => q,
+    order: () => q,
+    limit: () => Promise.resolve({ data: [], error: null }),
+  };
+  const db = { from: () => q } as unknown as Parameters<typeof supabaseResumeStore>[0];
+  await supabaseResumeStore(db, 'engine-2').due(new Date(NOW).toISOString());
+  assertEquals(filters, ['engine_id.eq.engine-2,engine_id.is.null']);
 });
 
 // ---------------------------------------------------------------------------
@@ -591,6 +705,70 @@ Deno.test('chantier : démarre sur un compte bloqué (remise à zéro proche) ma
     assertEquals(scheduled, []);
     assert(requests.length >= 1);
     assertEquals(requests[0].profile.id, 'claude-2');
+    await manager.stop();
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test('chantier : session sur le compte plein → il démarre bien sur le compte libre ; une pause pour quota ne use pas de passage', async () => {
+  const root = Deno.makeTempDirSync({ prefix: 'ia-bascule-' });
+  const id = '3f9a1c2b-0000-4000-8000-000000000003';
+  try {
+    const remote = await makeRemote(root);
+    const mem = memoryStore();
+    mem.addProject({ id: 'p1' });
+    mem.addMaster('p1');
+    mem.addTask({ id, project_id: 'p1', title: 'Écran', branch: chantierBranch(id, 'Écran'), run_state: 'queued', attempt: 49 });
+    const base = Date.now();
+    let readings: QuotaReading[] = [reading('claude-1', 96, 20, base), reading('claude-2', 96, 60, base)];
+    let held = new Set<string>();
+    const requests: ToolRequest[] = [];
+    const github: GithubCall = (body) =>
+      Promise.resolve(
+        body.action === 'push_token'
+          ? { ok: true, data: { token: `gho_${'a1B2c3D4e5'.repeat(4)}`, default_branch: 'main' } }
+          : body.action === 'pr'
+            ? { ok: true, data: { pr_number: 7, pr_url: 'https://github.com/antoine/recettes/pull/7' } }
+            : { ok: false, code: 'unknown', message: 'action inconnue' },
+      );
+    const manager = createChantierManager({
+      store: { ...mem.store, heldTaskIds: () => Promise.resolve(held) },
+      jobStore: mem.store,
+      engineId: 'engine-1',
+      engineKind: 'server',
+      profiles: () => [claude1, claude2],
+      runTool: (req) => {
+        requests.push(req);
+        Deno.writeTextFileSync(`${req.cwd}/connexion.ts`, 'export const connexion = true;\n');
+        req.onEvent({ kind: 'final', text: 'Fait.' });
+        return Promise.resolve({});
+      },
+      github,
+      git: createGit(root),
+      remoteUrl: () => remote,
+      chantierDir: (taskId) => `${root}/chantiers/${taskId}`,
+      log: () => {},
+      mergeRetryMs: 0,
+      flushEveryMs: 0,
+      quotas: () => Promise.resolve(readings),
+      scheduleResume: (r) => ((held = new Set([r.task_id!])), Promise.resolve(true)),
+    });
+
+    await manager.tick();
+    await manager.idle();
+    assertEquals(mem.stateOf(id), 'queued');
+    assertEquals(mem.tasks.get(id)!.attempt, 49, 'la pause pour quota ne compte pas comme un passage');
+
+    // La session du chantier est sur Claude 1, resté plein ; Claude 2 s'est libéré.
+    const chatId = mem.tasks.get(id)!.worker_chat_id!;
+    await mem.store.saveSession(chatId, 'claude-1', 's1');
+    readings = [reading('claude-1', 96, 20, base), reading('claude-2', 5, 180, base)];
+    held = new Set();
+    await manager.tick();
+    await waitFor(() => mem.stateOf(id) !== 'queued' && mem.stateOf(id) !== 'running', 'le chantier relancé');
+    assertEquals(requests.map((r) => r.profile.id), ['claude-2']);
+    assertEquals(mem.stateOf(id), 'reported');
     await manager.stop();
   } finally {
     Deno.removeSync(root, { recursive: true });

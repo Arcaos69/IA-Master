@@ -4,7 +4,18 @@
 // Tout est dans la base : un redémarrage du serveur retrouve les reprises à faire. Une reprise n'est relancée qu'une
 // fois : elle est « prise » (etat = faite) par une mise à jour atomique AVANT la relance, et la base refuse deux reprises
 // à faire pour la même discussion.
-import { type EngineProfile, MASTER_MODEL, savedChoice, type ScheduledResume } from '@ia-master/core';
+//
+// Elle peut aussi être relancée AVANT son heure, dès qu'un compte autorisé est réellement libre (freeClaudeAccount).
+import {
+  type ClaudeFocus,
+  type ClaudeSwitchSettings,
+  type EngineProfile,
+  freeClaudeAccount,
+  MASTER_MODEL,
+  type QuotaReading,
+  savedChoice,
+  type ScheduledResume,
+} from '@ia-master/core';
 
 import type { ChantierStore } from './chantier-store.ts';
 import type { NewResume } from './job.ts';
@@ -12,6 +23,8 @@ import { safeError } from './redact.ts';
 import type { Db } from './supabase.ts';
 
 export const RESUME_EVERY_MS = 60_000;
+/** Une reprise née d'une relance anticipée qui a rebloqué attend au moins ce temps avant d'être relancée en avance. */
+export const EARLY_RETRY_MS = 60 * 60_000;
 /** Message envoyé à l'IA quand la reprise se déclenche. */
 export const RESUME_MESSAGE = 'Continue la tâche en cours';
 
@@ -20,6 +33,10 @@ export interface ResumeStore {
   schedule(resume: NewResume): Promise<boolean>;
   /** Reprises à faire de ce moteur dont l'heure est venue, de la plus ancienne à la plus récente. */
   due(nowIso: string): Promise<ScheduledResume[]>;
+  /** Reprises à faire de ce moteur dont l'heure n'est pas encore venue. */
+  upcoming(nowIso: string): Promise<ScheduledResume[]>;
+  /** La discussion a-t-elle déjà été relancée en avance juste avant cette reprise (et a rebloqué) ? */
+  relaunchedEarly(resume: ScheduledResume): Promise<boolean>;
   /** Prend la reprise (à faire → faite). Vrai seulement pour l'appel qui l'a réellement prise : jamais deux relances. */
   claim(id: string): Promise<boolean>;
   /** Rend la reprise « à faire » (la relance a échoué : on réessaiera à la prochaine vérification). */
@@ -27,6 +44,10 @@ export interface ResumeStore {
 }
 
 export function supabaseResumeStore(db: Db, engineId: string): ResumeStore {
+  // Ce moteur, et les reprises sans moteur (sa ligne a été supprimée puis recréée) : sinon elles resteraient à faire pour
+  // toujours, et leur chantier retenu dans la file.
+  const pending = () =>
+    db.from('reprises_programmees').select('*').or(`engine_id.eq.${engineId},engine_id.is.null`).eq('etat', 'a_faire');
   return {
     async schedule(resume) {
       const { error } = await db.from('reprises_programmees').insert({ ...resume, engine_id: engineId });
@@ -36,16 +57,26 @@ export function supabaseResumeStore(db: Db, engineId: string): ResumeStore {
       throw new Error(`Reprise non programmée : ${error.message}`);
     },
     async due(nowIso) {
-      const { data, error } = await db
-        .from('reprises_programmees')
-        .select('*')
-        .eq('engine_id', engineId)
-        .eq('etat', 'a_faire')
-        .lte('prevue_a', nowIso)
-        .order('prevue_a')
-        .limit(20);
+      const { data, error } = await pending().lte('prevue_a', nowIso).order('prevue_a').limit(20);
       if (error) throw new Error(`Reprises illisibles : ${error.message}`);
       return data ?? [];
+    },
+    async upcoming(nowIso) {
+      const { data, error } = await pending().gt('prevue_a', nowIso).order('prevue_a').limit(100);
+      if (error) throw new Error(`Reprises illisibles : ${error.message}`);
+      return data ?? [];
+    },
+    async relaunchedEarly(resume) {
+      // Une reprise « faite » dont l'heure tombe après la création de celle-ci a forcément été prise en avance.
+      const { data, error } = await db
+        .from('reprises_programmees')
+        .select('id')
+        .eq('chat_id', resume.chat_id)
+        .eq('etat', 'faite')
+        .gt('prevue_a', resume.created_at)
+        .limit(1);
+      if (error) throw new Error(`Reprises illisibles : ${error.message}`);
+      return (data?.length ?? 0) > 0;
     },
     async claim(id) {
       const { data, error } = await db
@@ -70,27 +101,52 @@ export type ResumeDeps = {
   relaunch: (resume: ScheduledResume, profileId: string) => Promise<void>;
   log: (msg: string) => void;
   now?: () => number;
+  /** Dernières mesures de quotas ; sans elles, chaque reprise attend son heure. */
+  quotas?: () => Promise<QuotaReading[]>;
+  /** Mode focus réglé par Antoine. */
+  focus?: () => Promise<ClaudeFocus | null>;
+  settings?: () => ClaudeSwitchSettings;
 };
 
-/** Une vérification : relance chaque reprise due. Renvoie le nombre de reprises relancées. Ne lève jamais d'erreur. */
+/**
+ * Une vérification : relance chaque reprise due, puis celles dont un compte autorisé est déjà libre. Renvoie le nombre de
+ * reprises relancées. Ne lève jamais d'erreur.
+ */
 export async function resumeTick(deps: ResumeDeps): Promise<number> {
   let launched = 0;
+  const claude = () => deps.profiles().filter((p) => p.tool === 'claude' && p.ready);
+  const launch = async (resume: ScheduledResume, account: EngineProfile, early: boolean) => {
+    if (!(await deps.store.claim(resume.id))) return;
+    try {
+      await deps.relaunch(resume, account.id);
+      launched++;
+      deps.log(early ? `↻ Reprise avancée : ${account.label} est libre.` : `↻ Reprise lancée sur ${account.label}.`);
+    } catch (e) {
+      await deps.store.release(resume.id).catch(() => {});
+      deps.log(`✗ Reprise non relancée (nouvel essai dans une minute) : ${safeError(e, 200)}`);
+    }
+  };
   try {
-    const due = await deps.store.due(new Date(deps.now?.() ?? Date.now()).toISOString());
-    for (const resume of due) {
-      const claude = deps.profiles().filter((p) => p.tool === 'claude' && p.ready);
+    const now = deps.now?.() ?? Date.now();
+    const nowIso = new Date(now).toISOString();
+    for (const resume of await deps.store.due(nowIso)) {
       // Le compte prévu, sinon un autre compte Claude prêt (jamais Gemini). Aucun : on réessaie à la prochaine minute.
-      const account = claude.find((p) => p.id === resume.profile_id) ?? claude[0];
+      const account = claude().find((p) => p.id === resume.profile_id) ?? claude()[0];
+      if (account) await launch(resume, account, false);
+    }
+    if (!deps.quotas || claude().length === 0) return launched;
+    const upcoming = await deps.store.upcoming(nowIso);
+    if (upcoming.length === 0) return launched;
+    const readings = await deps.quotas();
+    const focus = (await deps.focus?.()) ?? null;
+    for (const resume of upcoming) {
+      const accounts = claude();
+      const created = Date.parse(resume.created_at) || 0;
+      const id = freeClaudeAccount(readings, accounts.map((p) => p.id), resume.profile_id, created, now, deps.settings?.(), focus);
+      const account = accounts.find((p) => p.id === id);
       if (!account) continue;
-      if (!(await deps.store.claim(resume.id))) continue;
-      try {
-        await deps.relaunch(resume, account.id);
-        launched++;
-        deps.log(`↻ Reprise lancée sur ${account.label}.`);
-      } catch (e) {
-        await deps.store.release(resume.id).catch(() => {});
-        deps.log(`✗ Reprise non relancée (nouvel essai dans une minute) : ${safeError(e, 200)}`);
-      }
+      if (now - created < EARLY_RETRY_MS && (await deps.store.relaunchedEarly(resume))) continue;
+      await launch(resume, account, true);
     }
   } catch (e) {
     deps.log(`Reprises programmées : ${safeError(e, 200)}`);

@@ -31,6 +31,7 @@ import {
   type Stage,
   type StageCharacter,
   type StagePacket,
+  type WaitInfo,
   type WallRow,
 } from '@ia-master/core';
 import { useIsFocused } from 'expo-router';
@@ -347,7 +348,7 @@ function Bubble({ text, idle }: { text: string; idle: boolean }) {
   return (
     <View style={styles.bubbleWrap}>
       <View style={styles.bubble}>
-        <ThemedText type="code" style={[styles.bubbleText, idle && { opacity: 0.8 }]} numberOfLines={2}>
+        <ThemedText type="code" style={[styles.bubbleText, idle && { opacity: 0.8 }]} numberOfLines={3}>
           {text}
         </ThemedText>
       </View>
@@ -551,6 +552,8 @@ export type AgentsStageProps = {
   historyCount: number | null;
   historyProjectId: string | null;
   onOpen: (id: string) => void;
+  /** Pourquoi les chantiers en file attendent : le Master le dit quand rien ne tourne. */
+  reasons?: ReadonlyMap<string, WaitInfo>;
 };
 
 type ViewEl = ComponentRef<typeof View>;
@@ -566,7 +569,7 @@ export function AgentsStage(props: AgentsStageProps) {
   const stage = useMemo(() => buildStage(cards, capacity), [cards, capacity]);
   const groups = useMemo(() => stationGroups(stage.characters), [stage.characters]);
   const events = useStageEvents(stage, `${filterKey}|${loading}`, now);
-  const line = masterLine(cards, events.recent, now);
+  const line = masterLine(cards, events.recent, now, props.reasons);
   const info = useMemo(() => new Map(projects.map((p) => [p.id, { name: p.name, color: projectColor(p.color) }])), [projects]);
   const wall = useMemo(() => fusionWall(cards, now), [cards, now]);
 
@@ -680,7 +683,7 @@ export function AgentsStage(props: AgentsStageProps) {
                     const w = e.nativeEvent.layout.width;
                     setMasterW((p) => (p === w ? p : w));
                   }}
-                  aria-label={line.idle ? 'Le Master se repose' : `Le Master : ${bubbleText}${whip ? ', fouette les sous-agents (pour rire)' : ''}`}
+                  aria-label={line.idle && line.text === 'Rien en cours' ? 'Le Master se repose' : `Le Master : ${bubbleText}${whip ? ', fouette les sous-agents (pour rire)' : ''}`}
                   accessible>
                   <View aria-hidden style={styles.floor} />
                   <PixelAgent master px={5} pose={masterPose} animate={focused} style={agentStyles.master} />
@@ -1253,7 +1256,8 @@ function makeStyles(p: StagePalette) {
   node: { position: 'absolute', width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: p.el },
   walker: { position: 'absolute', left: 0, top: 0 },
   character: { width: SLOT_W, height: SLOT_H, alignItems: 'center', minHeight: Touch },
-  nameText: { width: 108, maxWidth: 108, flexShrink: 0, textAlign: 'center', color: p.ink, marginTop: 2 },
+  // Plus large que sa place, mais pas assez pour atteindre le rail à sa gauche.
+  nameText: { width: SLOT_W + 16, maxWidth: SLOT_W + 16, flexShrink: 0, textAlign: 'center', color: p.ink, marginTop: 2 },
   gauge: { height: 12, marginTop: 2, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: Spacing.one },
   gaugeWide: { width: 108, maxWidth: 108, flexShrink: 0, justifyContent: 'center' },
   crans: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
