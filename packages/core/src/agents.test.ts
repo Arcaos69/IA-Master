@@ -30,7 +30,9 @@ import {
   parseVerdict,
   queueOrder,
   waitingCards,
-  waitReason,
+  queueReasons,
+  resumeNowCheck,
+  type WaitContext,
   reportSummary,
   sumTokens,
   summarizeCapacity,
@@ -348,27 +350,106 @@ test('buildStage : le rang suit l’ordre réel de passage, dépendants après l
   assert.deepEqual(rank, { 'q-3': 1, 'q-1': 2, 'q-2': 3 });
 });
 
-test('waitingCards et waitReason : file visible avec la raison de l’attente', () => {
-  const cards = cardsOf([
-    fixtureTask({ id: 'dep', title: 'Base', run_state: 'running', updated_at: at(5) }),
-    fixtureTask({ id: 'suite', title: 'Suite', run_state: 'queued', queued_at: at(10), depends_on: 'dep' }),
-    fixtureTask({ id: 'libre', title: 'Libre', run_state: 'queued', queued_at: at(20) }),
-    fixtureTask({ id: 'bloque', title: 'Bloqué', run_state: 'queued', queued_at: at(30), attention: 'Reprise prévue à 14 h 05' }),
-    fixtureTask({ id: 'fini', title: 'Fini', run_state: 'reported', updated_at: at(6) }),
-  ]);
-  const list = waitingCards(cards);
-  assert.deepEqual(list.map((c) => c.id), ['suite', 'libre', 'bloque']);
-  const reason = (id: string) => waitReason(list.find((c) => c.id === id)!, cards);
-  assert.equal(reason('suite'), 'Attend la fusion de « Base »');
-  assert.equal(reason('libre'), 'Attend sa place');
-  assert.equal(reason('bloque'), 'Reprise prévue à 14 h 05');
+const waitCtx = (over: Partial<WaitContext> = {}): WaitContext => ({
+  now: NOW,
+  resumes: [],
+  maxParallel: 3,
+  running: 0,
+  engines: [],
+  focusProfileId: null,
+  ...over,
+});
+const reasonsOf = (tasks: FixtureTask[], over: Partial<WaitContext> = {}) => queueReasons(cardsOf(tasks), tasks, waitCtx(over));
+const queued = (id: string, min: number, over: Partial<FixtureTask> = {}) =>
+  fixtureTask({ id, title: id, run_state: 'queued', queued_at: at(min), ...over });
+// NOW = 12 h 40 à Paris ; at(770) = 23 h 50 le même jour.
+const resume = (task_id: string, min = 770, profile_id = 'claude-2') => ({ task_id, profile_id, prevue_a: at(min) });
+
+test('queueReasons : dépendance ouverte, fusionnée, abandonnée', () => {
+  const tasks = [fixtureTask({ id: 'dep', title: 'Base', run_state: 'running' }), queued('suite', 10, { depends_on: 'dep' })];
+  assert.equal(reasonsOf(tasks).get('suite')!.text, 'Attend la fusion de « Base »');
+  const merged = [fixtureTask({ id: 'dep', title: 'Base', run_state: 'merged', finished_at: at(90) }), tasks[1]];
+  assert.equal(reasonsOf(merged).get('suite')!.cause, 'unknown');
+  const lost = [fixtureTask({ id: 'dep', title: 'Base', run_state: 'cancelled' }), tasks[1]];
+  assert.deepEqual(reasonsOf(lost).get('suite'), {
+    cause: 'abandoned',
+    text: 'Attend « Base », qui a été abandonné ou a échoué : le Master doit décider.',
+  });
+});
+
+test('queueReasons : reprise programmée (heure de Paris, autre jour, heure passée, mode focus)', () => {
+  const tasks = [queued('a', 1)];
+  const text = (over: Partial<WaitContext>) => reasonsOf(tasks, over).get('a')!.text;
+  assert.equal(text({ resumes: [resume('a')] }), 'Reprise prévue à 23 h 50 sur Claude 2');
+  assert.equal(text({ resumes: [resume('a', 2000)] }), 'Reprise prévue le 10/12 à 20 h 20 sur Claude 2');
+  assert.equal(text({ resumes: [resume('a', 0)] }), 'Reprise prévue dans un instant sur Claude 2');
+  assert.equal(text({ resumes: [resume('a')], focusProfileId: 'claude-2' }), 'Reprise prévue à 23 h 50 sur Claude 2 (mode focus)');
+});
+
+test('queueReasons : pause d’Antoine, moteur hors ligne, texte d’attention, places, cause inconnue', () => {
+  const paused = [queued('a', 1, { paused_at: at(2) })];
+  assert.equal(reasonsOf(paused, { resumes: [resume('a')] }).get('a')!.text, 'En pause : tu l’as mis en pause.');
+
+  const server = { id: 'e1', kind: 'server' as const, last_seen_at: new Date(NOW - 10 * 60_000).toISOString() };
+  const pc = { id: 'e2', kind: 'pc' as const, last_seen_at: new Date(NOW - 1000).toISOString() };
+  const tasks = [queued('lie', 1, { engine_id: 'e1' }), queued('libre', 2)];
+  const off = reasonsOf(tasks, { engines: [server, pc] });
+  assert.equal(off.get('lie')!.text, 'Serveur hors ligne : il démarrera à son retour.');
+  assert.equal(off.get('libre')!.cause, 'unknown');
+  assert.equal(reasonsOf(tasks, { engines: [server] }).get('libre')!.cause, 'offline');
+  assert.equal(reasonsOf(tasks).get('lie')!.cause, 'unknown'); // moteurs inconnus : rien n’est affirmé
+
+  assert.equal(reasonsOf([queued('a', 1, { attention: 'GitHub est déconnecté.' })]).get('a')!.text, 'GitHub est déconnecté.');
+  assert.equal(reasonsOf([queued('a', 1)], { running: 3 }).get('a')!.text, 'Aucune place libre (3 sur 3 occupées)');
+  const two = reasonsOf([queued('a', 1), queued('b', 2)], { running: 2 });
+  assert.equal(two.get('a')!.text, 'En file, pas encore démarré.');
+  assert.equal(two.get('b')!.cause, 'full');
+});
+
+test('masterLine : la raison principale de la file remplace « Rien en cours »', () => {
+  const say = (tasks: FixtureTask[], over: Partial<WaitContext> = {}) =>
+    masterLine(cardsOf(tasks), [], NOW, reasonsOf(tasks, over));
+  const four = ['a', 'b', 'c', 'd'].map((id, i) => queued(id, i));
+  const resumes = four.map((t) => resume(t.id));
+  assert.deepEqual(say(four, { resumes }), { text: '4 chantiers reprennent à 23 h 50 sur Claude 2', idle: true, focus: null });
+  assert.equal(say(four, { resumes, focusProfileId: 'claude-2' }).text, '4 chantiers reprennent à 23 h 50 sur Claude 2 : mode focus');
+  assert.equal(
+    say(four.slice(0, 2), { resumes: [resume('a'), resume('b', 800)] }).text,
+    '2 chantiers reprennent à partir de 23 h 50 sur Claude 2',
+  );
+  assert.equal(say([four[0]], { resumes: [resume('a')] }).text, '1 chantier reprend à 23 h 50 sur Claude 2');
+  assert.equal(say(four, { running: 3 }).text, '4 chantiers attendent une place');
+  assert.equal(say([queued('a', 1, { paused_at: at(2) })]).text, '1 chantier est en pause (par toi)');
+  assert.equal(say([queued('a', 1)]).text, '1 chantier en file');
+  assert.equal(say([]).text, 'Rien en cours');
+});
+
+test('resumeNowCheck : un bouton seulement s’il aurait un effet', () => {
+  const reading = (profile_id: string, window: string, used_pct: number): QuotaReading => ({
+    id: `${profile_id}-${window}`, owner_id: 'u', engine_id: 'e', profile_id, tool: 'claude', window, label: window,
+    status: 'allowed', used_pct, resets_at: new Date(NOW + 134 * 60_000).toISOString(), source: 'officiel',
+    measured_at: new Date(NOW - 60_000).toISOString(),
+  });
+  const full = reading('claude-2', 'five_hour', 100);
+  const free = [reading('claude-1', 'five_hour', 0), reading('claude-1', 'seven_day', 0)];
+  const base = { claudeIds: ['claude-1', 'claude-2'], resumeProfileId: 'claude-2', now: NOW, focus: null };
+  assert.deepEqual(resumeNowCheck({ ...base, readings: [full, ...free] }), { ok: true });
+  assert.deepEqual(resumeNowCheck({ ...base, readings: [full, reading('claude-1', 'five_hour', 100)] }), {
+    ok: false,
+    reason: 'Aucun compte Claude n’est libre. Claude 2 le sera à 14 h 55.',
+  });
+  assert.deepEqual(resumeNowCheck({ ...base, readings: [full, ...free], focus: { profileId: 'claude-2', until: null } }), {
+    ok: false,
+    reason: 'Mode focus : seul Claude 2 est autorisé, et il n’est pas libre. Reprise possible à 14 h 55.',
+  });
+  assert.equal(resumeNowCheck({ ...base, readings: free, paused: true }).ok, false);
+  assert.equal(resumeNowCheck({ ...base, readings: free, offline: true }).ok, false);
+});
+
+test('waitingCards : la file dans l’ordre', () => {
+  const cards = cardsOf([queued('b', 20), queued('a', 10), fixtureTask({ id: 'fini', run_state: 'reported' })]);
+  assert.deepEqual(waitingCards(cards).map((c) => c.id), ['a', 'b']);
   assert.deepEqual(waitingCards([]), []);
-  // Dépendance déjà fusionnée : elle n’est plus attendue.
-  const merged = cardsOf([
-    fixtureTask({ id: 'dep', title: 'Base', run_state: 'merged', finished_at: at(90), updated_at: at(90) }),
-    fixtureTask({ id: 'suite', title: 'Suite', run_state: 'queued', queued_at: at(10), depends_on: 'dep' }),
-  ]);
-  assert.equal(waitReason(merged.find((c) => c.id === 'suite')!, merged), 'Attend sa place');
 });
 
 test('afterLine : « Après : titre (état) » seulement avec une dépendance', () => {

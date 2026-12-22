@@ -13,11 +13,17 @@ export async function listQuotas(): Promise<QuotaReading[]> {
   return data;
 }
 
+/** Une reprise, avec le chantier concerné (null pour une discussion, ou si sa lecture a échoué). */
+export type ListedResume = ScheduledResume & { task: { title: string; paused_at: string | null } | null };
+
 /** Reprises programmées à venir (la plus proche d'abord). */
-export async function listResumes(): Promise<ScheduledResume[]> {
+export async function listResumes(): Promise<ListedResume[]> {
   const { data, error } = await client().from('reprises_programmees').select('*').eq('etat', 'a_faire').order('prevue_a');
   if (error) throw error;
-  return data;
+  const rows = data as ScheduledResume[];
+  const ids = rows.flatMap((r) => (r.task_id ? [r.task_id] : []));
+  const tasks = ids.length ? (await client().from('tasks').select('id, title, paused_at').in('id', ids)).data : null;
+  return rows.map((r) => ({ ...r, task: tasks?.find((t) => t.id === r.task_id) ?? null }));
 }
 
 /** Annule une reprise encore à faire (sans effet si le moteur l'a déjà relancée). */

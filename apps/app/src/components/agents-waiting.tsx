@@ -1,6 +1,6 @@
 // Section « En attente » de l'écran Agents : les chantiers en file, dans leur ordre réel de passage (un chantier « après X »
-// passe après X). Tout est en lecture : l'ordre et la raison viennent de @ia-master/core (waitingCards, waitReason).
-import { formatEstimateAt, waitingCards, waitReason, type AgentCard } from '@ia-master/core';
+// passe après X). Tout est en lecture : l'ordre et la raison viennent de @ia-master/core (waitingCards, queueReasons).
+import { formatEstimateAt, waitingCards, type AgentCard, type WaitInfo } from '@ia-master/core';
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -17,9 +17,11 @@ export type WaitingProps = {
   estimates?: ReadonlyMap<string, { startAt: number; endAt: number }>;
   clock?: number;
   onOpen: (id: string) => void;
+  /** Pourquoi chaque chantier en file n'a pas démarré (queueReasons). */
+  reasons: ReadonlyMap<string, WaitInfo>;
 };
 
-export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, onOpen }: WaitingProps) {
+export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, onOpen, reasons }: WaitingProps) {
   const theme = useTheme();
   const waiting = useMemo(() => waitingCards(cards), [cards]);
   // File vide : rien à montrer (la colonne « En file » du Plateau dit déjà « vide »).
@@ -29,10 +31,10 @@ export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, on
     <View style={[styles.box, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]} aria-label={title}>
       <ThemedText type="heading">{title}</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Déjà décidés par le Master. Ils démarreront dans cet ordre, dès qu’une place se libère.
+        Déjà décidés par le Master. Ils démarreront dans cet ordre, dès que possible.
       </ThemedText>
       {waiting.map((c, i) => {
-        const reason = waitReason(c, cards);
+        const reason = reasons.get(c.id)?.text ?? '';
         const project = multi ? projectNames.get(c.projectId) : undefined;
         const est = estimates?.get(c.id);
         const start = est && clock !== undefined ? `démarre ${formatEstimateAt(est.startAt, clock)}` : null;

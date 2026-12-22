@@ -274,8 +274,7 @@ export function decideClaudeAccount(
   const on = activeClaudeFocus(focus, readings, profileIds, now);
   if (on) {
     if (currentId !== on.profileId) return { action: 'basculer', vers: on.profileId, focus: true };
-    // Semaine à 100 % au lieu de 95 % / 99 % : seules les autres limites (5 h, refus) bloquent F.
-    const state = accountState(readings, on.profileId, now, { ...settings, weekSwitchAtUsedPct: 100, weekEndSwitchAtUsedPct: 100 });
+    const state = accountState(readings, on.profileId, now, focusSettings(settings));
     if (!state.blocked || state.freeInMs === null) return { action: 'continuer' };
     return { action: 'programmer', compte: on.profileId, a: new Date(now + state.freeInMs + settings.resumeMarginMinutes * 60_000), focus: true };
   }
@@ -295,6 +294,47 @@ export function decideClaudeAccount(
     .sort((a, b) => (a.state.freeInMs as number) - (b.state.freeInMs as number));
   if (waiting.length === 0) return { action: 'continuer' };
   return { action: 'programmer', compte: waiting[0].id, a: new Date(now + (waiting[0].state.freeInMs as number) + marginMs) };
+}
+
+/** Semaine à 100 % au lieu de 95 % / 99 % : en mode focus, seules les autres limites (5 h, refus) bloquent le compte. */
+function focusSettings(settings: ClaudeSwitchSettings): ClaudeSwitchSettings {
+  return { ...settings, weekSwitchAtUsedPct: 100, weekEndSwitchAtUsedPct: 100 };
+}
+
+/** Âge maximal d'une mesure pour relancer une reprise avant son heure. */
+export const EARLY_RESUME_FRESH_MS = 15 * 60_000;
+
+/**
+ * Compte Claude réellement libre pour relancer une reprise AVANT son heure, sinon null (on garde l'heure prévue).
+ * « Réellement » : ses fenêtres 5 h et 7 j ont toutes deux été mesurées il y a moins de 15 min ET après `sinceMs` (la
+ * création de la reprise), et il n'est pas bloqué (mêmes seuils que decideClaudeAccount). Le compte `preferred` d'abord,
+ * sinon le moins rempli. Mode focus actif : le compte du focus ou rien.
+ */
+export function freeClaudeAccount(
+  readings: QuotaReading[],
+  profileIds: readonly string[],
+  preferred: string,
+  sinceMs: number,
+  now: number = Date.now(),
+  settings: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+  focus?: ClaudeFocus | null,
+): string | null {
+  const on = activeClaudeFocus(focus, readings, profileIds, now);
+  const measured = (id: string) =>
+    SWITCH_WINDOWS.every((window) =>
+      readings.some((r) => {
+        if (r.profile_id !== id || r.tool !== 'claude' || r.window !== window) return false;
+        const at = Date.parse(r.measured_at);
+        const v = viewQuota(r, now);
+        return at > sinceMs && now - at <= EARLY_RESUME_FRESH_MS && (v.usedPct !== null || v.state === 'reset');
+      }),
+    );
+  const free = (on ? [on.profileId] : profileIds)
+    .filter(measured)
+    .map((id) => ({ id, state: accountState(readings, id, now, on ? focusSettings(settings) : settings) }))
+    .filter((a) => !a.state.blocked)
+    .sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || (a.state.usedPct ?? 0) - (b.state.usedPct ?? 0));
+  return free[0]?.id ?? null;
 }
 
 /** Pourcentage utilisé sur 5 h d'un compte (null si inconnu ou périmé). */
