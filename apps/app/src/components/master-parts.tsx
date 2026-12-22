@@ -15,6 +15,7 @@ import {
   UNCLOSED_BLOCK_ERROR,
 } from '@ia-master/core';
 import { Link } from 'expo-router';
+import { memo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { CodeBlock } from '@/components/code-block';
@@ -96,21 +97,28 @@ function actionTitle(parsed: ParsedBlock): string {
 export type QuestionAnswer = { blocked: string | null; onAnswer: (message: string) => void };
 
 /** Une action du Master : son type, ce qu'il a demandé, et le résultat écrit par le moteur. */
-export function ActionCard({
-  parsed,
-  result,
-  phase,
-  question,
-  answer,
-  given,
-}: {
+type ActionCardProps = {
   parsed: ParsedBlock;
   result?: ActionResult;
   phase: Phase;
   question?: QuestionState;
   answer?: QuestionAnswer;
   given?: GivenAnswer;
-}) {
+};
+
+/** Le bloc et la réponse donnée sont relus à chaque image : on les compare sur leur contenu, le reste tel quel. */
+function sameCard(a: ActionCardProps, b: ActionCardProps): boolean {
+  return (
+    a.result === b.result &&
+    a.phase === b.phase &&
+    a.question === b.question &&
+    a.answer === b.answer &&
+    JSON.stringify(a.parsed) === JSON.stringify(b.parsed) &&
+    JSON.stringify(a.given) === JSON.stringify(b.given)
+  );
+}
+
+export const ActionCard = memo(function ActionCard({ parsed, result, phase, question, answer, given }: ActionCardProps) {
   const theme = useTheme();
   const kind = parsed.lang;
   const look = actionLook(kind, parsed.ok ? result : { kind, status: 'invalid', message: parsed.error }, phase, question);
@@ -172,17 +180,21 @@ export function ActionCard({
       ) : null}
     </View>
   );
-}
+}, sameCard);
 
 /** Réponse du Master : texte, blocs de code avec « Copier », et cartes d'action à la place des blocs balisés. */
-export function MasterContent({
-  message,
+export const MasterContent = memo(function MasterContent({
+  content,
+  actions,
+  status,
   writing,
   question,
   answer,
   given,
 }: {
-  message: Pick<ChatMessage, 'content' | 'actions' | 'status'>;
+  content: string;
+  actions: ChatMessage['actions'];
+  status: ChatMessage['status'];
   /** Réponse déjà donnée par un choix à la dernière question de cette réponse. */
   given?: GivenAnswer;
   writing: boolean;
@@ -191,10 +203,10 @@ export function MasterContent({
   /** Pour répondre d'un appui aux choix de la question ouverte. */
   answer?: QuestionAnswer;
 }) {
-  const parts = splitMasterMessage(message.content ?? '');
+  const parts = splitMasterMessage(content);
   // Plusieurs questions dans la même réponse : seule la dernière compte, les précédentes sont remplacées.
-  const lastQuestion = (message.actions ?? []).map((a) => a.kind === 'question' && a.status === 'done').lastIndexOf(true);
-  const phase: Phase = message.status === 'pending' || message.status === 'running' ? 'writing' : message.status === 'done' ? 'waiting' : 'never';
+  const lastQuestion = (actions ?? []).map((a) => a.kind === 'question' && a.status === 'done').lastIndexOf(true);
+  const phase: Phase = status === 'pending' || status === 'running' ? 'writing' : status === 'done' ? 'waiting' : 'never';
   return (
     <>
       {parts.map((p, i) => {
@@ -204,7 +216,7 @@ export function MasterContent({
           );
         }
         if (p.kind === 'code') return <CodeBlock key={i} lang={p.lang} code={p.text} />;
-        const unfinished = !p.parsed.ok && p.parsed.error === UNCLOSED_BLOCK_ERROR && phase === 'writing';
+        const unfinished = !p.parsed.ok && p.parsed.error === UNCLOSED_BLOCK_ERROR && (writing || phase === 'writing');
         if (unfinished) {
           return (
             <ThemedText key={i} type="small" themeColor="textSecondary">
@@ -216,7 +228,7 @@ export function MasterContent({
           <ActionCard
             key={i}
             parsed={p.parsed}
-            result={message.actions?.[p.parsed.index]}
+            result={actions?.[p.parsed.index]}
             phase={phase}
             question={p.parsed.index === lastQuestion ? question : 'replaced'}
             answer={p.parsed.index === lastQuestion ? answer : undefined}
@@ -226,7 +238,7 @@ export function MasterContent({
       })}
     </>
   );
-}
+});
 
 /** Rapport d'un chantier arrivé dans la conversation : une carte, le rapport complet se déplie. */
 export function ReportCard({ message }: { message: Pick<ChatMessage, 'content' | 'chantier_id'> }) {

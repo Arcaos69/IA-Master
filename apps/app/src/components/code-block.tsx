@@ -1,4 +1,5 @@
 import { PROMPT_FENCE } from '@ia-master/core';
+import { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { CopyButton } from '@/components/copy-button';
@@ -7,7 +8,7 @@ import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 /** Bloc de code d'une réponse d'IA, avec un bouton Copier ; les prompts pour Claude Code ressortent en vermillon. */
-export function CodeBlock({ lang, code }: { lang: string; code: string }) {
+export const CodeBlock = memo(function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const theme = useTheme();
   const isPrompt = lang === PROMPT_FENCE;
   return (
@@ -32,7 +33,7 @@ export function CodeBlock({ lang, code }: { lang: string; code: string }) {
       </ThemedText>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   code: { borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },

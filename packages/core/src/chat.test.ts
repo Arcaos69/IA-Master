@@ -4,6 +4,9 @@ import { test } from 'node:test';
 import {
   chatTitleFrom,
   defaultChoice,
+  finishRate,
+  finishStep,
+  followBottom,
   isEngineOnline,
   listTargets,
   mergeMessage,
@@ -225,4 +228,32 @@ test('revealStep : lettre par lettre, rattrape le retard, jamais au-delà', () =
   assert.equal(revealStep(9, 10, 1000), 10);
   assert.equal(revealStep(12, 10, 16), 10);
   assert.equal(revealStep(0, 600, 300), 600);
+});
+
+test('fin de réponse : vitesse constante, terminée en une demi-seconde environ', () => {
+  const rate = finishRate(2000);
+  assert.equal(rate, 4);
+  assert.equal(finishRate(20), 0.4);
+  let shown = 0;
+  const steps: number[] = [];
+  while (shown < 2000) {
+    const next = finishStep(shown, 2000, 16, rate);
+    steps.push(next - shown);
+    shown = next;
+  }
+  assert.ok(steps.slice(0, -1).every((s) => s === 64), 'pas toujours égal, jamais tout d’un coup');
+  assert.equal(steps.length, 32);
+  assert.equal(finishStep(9, 10, 1000, rate), 10);
+  assert.equal(finishStep(12, 10, 16, rate), 10);
+  assert.equal(finishStep(3, 10, 0, rate), 4);
+});
+
+test('followBottom : remonter arrête le suivi, redescendre près du bas le reprend', () => {
+  assert.equal(followBottom(true, 500, 470, 30), false); // remonte un peu : on ne le ramène pas
+  assert.equal(followBottom(false, 470, 470, 200), false); // du texte arrive, sans défiler
+  assert.equal(followBottom(false, 300, 350, 400), false); // redescend, encore loin
+  assert.equal(followBottom(false, 470, 480, 90), true); // redescend près du bas
+  assert.equal(followBottom(true, 100, 300, 800), true); // glissement vers le bas en cours
+  assert.equal(followBottom(true, 500, 460, 0), true); // contenu raccourci ou clavier : toujours en bas
+  assert.equal(followBottom(false, 500, 520, -8), true); // rebond sur téléphone
 });

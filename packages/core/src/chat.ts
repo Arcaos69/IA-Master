@@ -220,3 +220,28 @@ export function revealStep(shown: number, total: number, elapsedMs: number): num
   const step = Math.max(1, Math.ceil((backlog * Math.max(0, elapsedMs)) / 300));
   return Math.min(total, shown + step);
 }
+
+/**
+ * Vitesse (caractères par milliseconde) pour finir d'écrire une réponse terminée : le reste passe en une demi-seconde
+ * au plus, et jamais plus lentement que 400 caractères par seconde. Elle se calcule une fois, puis reste constante.
+ */
+export function finishRate(backlog: number): number {
+  return Math.max(0.4, backlog / 500);
+}
+
+/**
+ * Faut-il continuer à suivre le bas de la discussion après ce défilement ? Remonter, même un peu, arrête le suivi ;
+ * il reprend quand on redescend près du bas. `distance` : ce qui reste à faire défiler pour atteindre le bas.
+ */
+export function followBottom(following: boolean, previousY: number, y: number, distance: number): boolean {
+  if (distance <= 2) return true;
+  if (y < previousY - 1) return false;
+  if (y > previousY && distance < 120) return true;
+  return following;
+}
+
+/** Comme `revealStep`, à vitesse régulière : la fin d'une réponse s'écrit sans accélérer ni freiner. */
+export function finishStep(shown: number, total: number, elapsedMs: number, rate: number): number {
+  if (shown >= total) return total;
+  return Math.min(total, shown + Math.max(1, Math.round(rate * Math.max(0, elapsedMs))));
+}
