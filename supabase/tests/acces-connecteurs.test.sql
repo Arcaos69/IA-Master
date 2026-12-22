@@ -10,10 +10,17 @@ set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000c1"}';
 insert into public.chats (title) values ('Privée');
 do $$ begin perform public.create_engine_pairing(); end; $$;
 
+insert into public.projects (id, name) values ('00000000-0000-0000-0000-00000000c1a1', 'Projet');
+insert into public.tasks (id, project_id, title)
+  values ('00000000-0000-0000-0000-00000000c1a2', '00000000-0000-0000-0000-00000000c1a1', 'Tâche');
+
 -- Même compte, avec le jeton d'un connecteur.
 set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-0000000000c1","client_id":"connecteur"}';
 do $$
-declare v_n int; v_project uuid; v_task uuid;
+declare
+  v_n int;
+  v_project uuid := '00000000-0000-0000-0000-00000000c1a1';
+  v_task uuid := '00000000-0000-0000-0000-00000000c1a2';
 begin
   begin
     perform public.create_engine_pairing();
@@ -28,9 +35,7 @@ begin
   exception when insufficient_privilege then null;
   end;
 
-  -- Ce que fait « mcp » reste possible.
-  insert into public.projects (name) values ('Projet') returning id into v_project;
-  insert into public.tasks (project_id, title) values (v_project, 'Tâche') returning id into v_task;
+  -- Ce que « mcp » fait avec le jeton reste possible (le reste : connecteurs-textes.test.sql).
   update public.tasks set status = 'in_progress' where id = v_task;
   get diagnostics v_n = row_count; assert v_n = 1, 'tâche mise à jour';
 
