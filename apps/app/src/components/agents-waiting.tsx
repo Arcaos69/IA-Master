@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Radius, Spacing, Touch } from '@/constants/theme';
+import { Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 export type WaitingProps = {
@@ -43,9 +43,9 @@ export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, on
             aria-label={`N° ${i + 1}, ${c.title}${project ? `, ${project}` : ''}. ${reason}. ${start ? `${start}. ` : ''}${c.elapsedText}. Ouvrir la fiche`}
             onPress={() => onOpen(c.id)}
             style={({ pressed }) => [styles.row, { borderTopColor: theme.border }, pressed && styles.pressed]}>
-            <ThemedText type="smallBold" style={styles.rank}>
-              {`n° ${i + 1}`}
-            </ThemedText>
+            <View style={[styles.rank, { borderColor: theme.border }]}>
+              <ThemedText type="smallBold">{`n° ${i + 1}`}</ThemedText>
+            </View>
             <View style={styles.body}>
               <ThemedText type="smallBold" numberOfLines={2}>
                 {c.title}
@@ -75,9 +75,9 @@ export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, on
 }
 
 const styles = StyleSheet.create({
-  box: { borderWidth: 1, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.two, minWidth: 0 },
+  box: { borderWidth: 1, borderBottomWidth: 3, borderRadius: 16, padding: Spacing.three, gap: Spacing.two, minWidth: 0 },
   row: { flexDirection: 'row', gap: Spacing.two, minHeight: Touch, paddingTop: Spacing.two, borderTopWidth: 1, alignItems: 'flex-start' },
-  rank: { width: 40 },
+  rank: { minWidth: 44, alignItems: 'center', borderWidth: 1, borderRadius: 999, paddingHorizontal: Spacing.one, paddingVertical: Spacing.half },
   body: { flex: 1, minWidth: 0, gap: Spacing.half },
   pressed: { opacity: 0.7 },
 });

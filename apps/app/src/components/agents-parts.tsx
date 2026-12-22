@@ -1,4 +1,4 @@
-// Éléments de l'écran « Agents » : fond quadrillé de la scène, fiche d'un chantier avec sa frise. Tout est en lecture : les données viennent de @ia-master/core (agents.ts).
+// Éléments de l'écran « Agents » : point d’activité, fiche d'un chantier avec sa frise. Tout est en lecture : les données viennent de @ia-master/core (agents.ts).
 import {
   afterLine,
   buildTimeline,
@@ -11,8 +11,8 @@ import {
   type Task,
 } from '@ia-master/core';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useEffect } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 
 import { Fold, StateDot } from '@/components/chantier-parts';
@@ -40,37 +40,6 @@ function CardDot({ card }: { card: Pick<AgentCard, 'working' | 'tone'> }) {
 }
 
 const who = (c: Pick<AgentCard, 'account' | 'model'>) => [c.account, c.model].filter(Boolean).join(' · ') || 'Compte pas encore connu';
-
-// ---------------------------------------------------------------------------
-// Schéma d'orchestration
-// ---------------------------------------------------------------------------
-
-export const CELL = 24;
-
-/** Quadrillage fin : un dégradé CSS sur le web, des traits en View sur mobile. La couleur suit le thème de la scène. */
-export function GridBackdrop({ color }: { color: string }) {
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  if (Platform.OS === 'web') {
-    const css = `linear-gradient(${color} 1px, transparent 1px), linear-gradient(90deg, ${color} 1px, transparent 1px)`;
-    return <View aria-hidden pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundImage: css, backgroundSize: `${CELL}px ${CELL}px` } as object]} />;
-  }
-  const cols = Math.ceil(size.w / CELL);
-  const rows = Math.ceil(size.h / CELL);
-  return (
-    <View
-      aria-hidden
-      pointerEvents="none"
-      style={StyleSheet.absoluteFill}
-      onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
-      {Array.from({ length: cols }, (_, i) => (
-        <View key={`v${i}`} style={{ position: 'absolute', top: 0, bottom: 0, left: i * CELL, width: 1, backgroundColor: color }} />
-      ))}
-      {Array.from({ length: rows }, (_, i) => (
-        <View key={`h${i}`} style={{ position: 'absolute', left: 0, right: 0, top: i * CELL, height: 1, backgroundColor: color }} />
-      ))}
-    </View>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Fiche d'un chantier
@@ -206,11 +175,11 @@ const styles = StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
   pressed: { opacity: 0.7 },
   backdrop: { flex: 1, backgroundColor: 'rgba(22,20,15,0.55)', justifyContent: 'center', alignItems: 'center', padding: Spacing.three },
-  sheet: { width: '100%', maxWidth: 640, maxHeight: '90%', borderWidth: 1, borderRadius: Radius.large, padding: Spacing.three, gap: Spacing.two },
+  sheet: { width: '100%', maxWidth: 640, maxHeight: '90%', borderWidth: 1, borderBottomWidth: 3, borderRadius: 18, padding: Spacing.three, gap: Spacing.two },
   sheetBody: { gap: Spacing.three, paddingBottom: Spacing.three },
   close: { ...Tap, alignItems: 'center', paddingHorizontal: Spacing.two },
   links: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, alignItems: 'center' },
-  link: { minHeight: Touch, paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: Radius.small, justifyContent: 'center' },
+  link: { minHeight: Touch, paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: Radius.large, justifyContent: 'center' },
   tlRow: { flexDirection: 'row', gap: Spacing.three },
   tlRail: { alignItems: 'center', width: 12, paddingTop: Spacing.one },
   tlLine: { width: 2, flex: 1, marginTop: Spacing.one },

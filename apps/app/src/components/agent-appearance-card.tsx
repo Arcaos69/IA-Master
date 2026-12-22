@@ -67,8 +67,8 @@ export function AgentAppearanceCard() {
         return (
           <View key={key} style={[styles.agent, { borderColor: theme.border }]}>
             <View style={styles.head}>
-              <View style={styles.preview} aria-label={`Aperçu : ${name}`}>
-                <PixelAgent px={5} pose="working" master={master} digit={master ? null : '1'} letter={LETTERS[key]} style={style} />
+              <View style={[styles.preview, { backgroundColor: theme.background, borderColor: theme.border }]} aria-label={`Aperçu : ${name}`}>
+                <PixelAgent px={5} pose={master ? 'idle' : 'working'} master={master} digit={master ? null : '1'} letter={LETTERS[key]} style={style} />
               </View>
               <ThemedText type="smallBold">{name}</ThemedText>
             </View>
@@ -112,10 +112,10 @@ const styles = StyleSheet.create({
   card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   agent: { borderTopWidth: 1, paddingTop: Spacing.three, gap: Spacing.one },
   head: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
-  // Le personnage fait 16 × 16 pixels de 5 px : on lui garde une place fixe.
-  preview: { width: 80, height: 80, alignItems: 'center', justifyContent: 'center' },
+  // Le personnage fait 80 px (90 pour le Master) : on lui garde une place fixe.
+  preview: { width: 100, height: 100, borderRadius: 50, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
   touch: { minWidth: Touch, minHeight: Touch, alignItems: 'center', justifyContent: 'center' },
-  swatch: { width: 32, height: 32, borderRadius: Radius.small },
+  swatch: { width: 32, height: 32, borderRadius: 16 },
   pressed: { opacity: 0.7 },
 });

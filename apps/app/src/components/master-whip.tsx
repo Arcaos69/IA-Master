@@ -1,38 +1,80 @@
-// Le fouet du Master (clin d'œil du Plateau) : un petit sprite en View, à côté du Master, qui déborde vers la ligne de
-// production. Trois images : fouet levé (repos), fouet tendu, claquement avec son éclat. Aucune violence montrée.
+// Le fouet du Master (clin d'œil du Plateau) : dessiné avec des vues arrondies, tenu dans sa main droite et débordant
+// vers la ligne de production. Trois images : fouet levé (repos), fouet tendu, claquement avec son éclat. Aucune violence
+// montrée.
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
-const PX = 4;
-const HANDLE = '#785A3C'; // le brun du manche (palette du sprite)
-const SPARK = '#E6B422'; // l'éclat du claquement (or de la scène)
-
-// 5 colonnes × 7 lignes. H : manche, L : lanière (encre du thème), g : éclat.
-const FRAMES: readonly (readonly string[])[] = [
-  ['.LLL.', 'L...L', 'L....', 'H....', 'H....', '.....', '.....'],
-  ['.....', '.....', '.....', 'HLLLL', 'H....', '.....', '.....'],
-  ['.....', '.....', '.....', 'HLLL.', 'H..gL', '..ggg', '...g.'],
-];
-
-export const WHIP_COLS = 5;
-export const WHIP_ROWS = 7;
+const HANDLE = '#8A5A33';
+const HANDLE_HI = '#C08A55';
+const EDGE = '#0A0908';
+const SPARK = '#E6B422';
+const SPARK_HI = '#F7D56A';
 
 /** Pose du claquement : 0 = levé (repos), 1 = tendu, 2 = claque avec l'éclat. */
 export type WhipFrame = 0 | 1 | 2;
 
-/** Le fouet, image figée. `ink` : la couleur de la lanière (lisible en thème clair comme en thème sombre). */
+/** Inclinaison du manche, en degrés, pour chaque image. */
+const ANGLE = [-62, -14, 8] as const;
+
+/**
+ * Le fouet. (`left`, `top`) est le centre de la main qui le tient ; `ink` : la couleur de la lanière (lisible en thème
+ * clair comme en thème sombre).
+ */
 export function MasterWhip({ frame, ink, left, top }: { frame: WhipFrame; ink: string; left: number; top: number }) {
-  const colors: Record<string, string> = { H: HANDLE, L: ink, g: SPARK };
+  const angle = useSharedValue<number>(ANGLE[frame]);
+  useEffect(() => {
+    angle.value = withTiming(ANGLE[frame], { duration: 110 });
+  }, [angle, frame]);
+  // La boîte est nulle : la rotation se fait autour de la main.
+  const swing = useAnimatedStyle(() => ({ transform: [{ rotate: `${angle.value}deg` }] }));
   return (
     <View
       aria-hidden
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={{ position: 'absolute', left, top, width: WHIP_COLS * PX, height: WHIP_ROWS * PX, pointerEvents: 'none' }}>
-      {FRAMES[frame].flatMap((row, y) =>
-        [...row].map((c, x) =>
-          colors[c] ? <View key={`${x}-${y}`} style={{ position: 'absolute', left: x * PX, top: y * PX, width: PX, height: PX, backgroundColor: colors[c] }} /> : null,
-        ),
+      style={{ position: 'absolute', left, top, width: 0, height: 0, pointerEvents: 'none' }}>
+      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width: 0, height: 0 }, swing]}>
+        <View style={{ position: 'absolute', left: -4, top: -3, width: 20, height: 6, borderRadius: 3, backgroundColor: HANDLE, borderWidth: 1, borderColor: EDGE }} />
+        <View style={{ position: 'absolute', left: 0, top: -2, width: 12, height: 1.5, borderRadius: 1, backgroundColor: HANDLE_HI }} />
+        <View style={{ position: 'absolute', left: 12, top: -3.5, width: 3, height: 7, borderRadius: 1.5, backgroundColor: SPARK }} />
+        {frame === 0 ? (
+          // Au repos, la lanière retombe en boucle.
+          <>
+            {/* L'attache : relie le manche au début de la boucle. */}
+            <View style={{ position: 'absolute', left: 14, top: -2, width: 10, height: 2.5, borderRadius: 1.5, backgroundColor: ink }} />
+            <View
+              style={{
+                position: 'absolute',
+                left: 14,
+                top: -2,
+                width: 16,
+                height: 20,
+                borderColor: ink,
+                borderWidth: 2.5,
+                borderLeftColor: 'transparent',
+                borderRadius: 10,
+              }}
+            />
+          </>
+        ) : (
+          <>
+            <View style={{ position: 'absolute', left: 15, top: -1.25, width: 14, height: 2.5, borderRadius: 1.5, backgroundColor: ink }} />
+            <View style={{ position: 'absolute', left: 27, top: 0.5, width: 12, height: 2, borderRadius: 1, backgroundColor: ink, transform: [{ rotate: '14deg' }] }} />
+          </>
+        )}
+      </Animated.View>
+      {frame === 2 && (
+        // L'éclat, au bout de la lanière.
+        <View style={{ position: 'absolute', left: 39, top: 8, width: 0, height: 0 }}>
+          {[0, 45, 90, 135].map((deg) => (
+            <View
+              key={deg}
+              style={{ position: 'absolute', left: -8, top: -1.25, width: 16, height: 2.5, borderRadius: 1.5, backgroundColor: SPARK, transform: [{ rotate: `${deg}deg` }] }}
+            />
+          ))}
+          <View style={{ position: 'absolute', left: -3.5, top: -3.5, width: 7, height: 7, borderRadius: 3.5, backgroundColor: SPARK_HI }} />
+        </View>
       )}
     </View>
   );
