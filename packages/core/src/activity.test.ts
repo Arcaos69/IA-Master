@@ -37,3 +37,13 @@ test('activityStreak compte les jours d’affilée, aujourd’hui vide toléré'
   assert.equal(activityStreak(days), 2);
   assert.equal(activityStreak(weekActivity([], NOW)), 0);
 });
+
+test('weekActivity : aucun jour sauté juste après le passage à l’heure d’été', () => {
+  // Lundi 30 mars 2026 à 0 h 30 à Paris ; le dimanche 29 n’a duré que 23 heures.
+  const days = weekActivity(['2026-03-29T10:00:00Z'], new Date('2026-03-29T22:30:00Z'));
+  assert.deepEqual(
+    days.map((d) => d.key),
+    ['2026-03-24', '2026-03-25', '2026-03-26', '2026-03-27', '2026-03-28', '2026-03-29', '2026-03-30'],
+  );
+  assert.equal(days[5].count, 1);
+});

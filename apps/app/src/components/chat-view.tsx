@@ -600,7 +600,12 @@ export function ChatView({
           isFirst: entry.isFirst,
           attachments: entry.attachments,
         });
-        if (queuedId) updateQueue((q) => removeFromQueue(q, queuedId));
+        if (queuedId) {
+          // Retiré du stockage tout de suite : si l'écran a été quitté pendant l'envoi, l'état ne s'écrit plus et le
+          // message repartirait une seconde fois à la réouverture.
+          writeQueue(entry.chatId, removeFromQueue(readQueue(entry.chatId), queuedId));
+          updateQueue((q) => removeFromQueue(q, queuedId));
+        }
         refreshQuestions();
         // Le vrai message est relu AVANT de passer le local à « sent » : un local « sent » sans vrai message en face n'est plus
         // affiché, et la carte d'une question perdait un instant son « Ta réponse » (choix tous grisés, aucun coché).

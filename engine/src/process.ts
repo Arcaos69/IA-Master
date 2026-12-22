@@ -139,6 +139,8 @@ function childEnv(env: Record<string, string> = {}, remove: string[] = [], clean
 }
 
 export async function runTool(o: RunOptions): Promise<RunResult> {
+  // Arrêt demandé avant le lancement : l'écouteur ci-dessous ne serait jamais appelé, l'outil irait au bout.
+  if (o.signal?.aborted) return { code: 130, stdout: '', stderr: '', aborted: true, timedOut: false };
   const { command, args, raw } = buildCommand(o.tool, o.args);
   const child = new Deno.Command(command, {
     args,

@@ -1,5 +1,5 @@
 import { errorMessage } from '@/lib/errors';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 type State<T> = { data: T | null; error: string | null; loading: boolean };
 
@@ -7,12 +7,22 @@ type State<T> = { data: T | null; error: string | null; loading: boolean };
 export function useAsync<T>(load: () => Promise<T>) {
   const [state, setState] = useState<State<T>>({ data: null, error: null, loading: true });
 
+  // Numéro des lectures lancées et de la dernière affichée : une réponse lente et plus ancienne (autre filtre, autre
+  // écran) n'écrase jamais une plus récente.
+  const order = useRef({ started: 0, shown: 0 });
+
   const reload = useCallback(async () => {
+    const n = ++order.current.started;
+    const latest = () => {
+      if (n < order.current.shown) return false;
+      order.current.shown = n;
+      return true;
+    };
     try {
       const data = await load();
-      setState({ data, error: null, loading: false });
+      if (latest()) setState({ data, error: null, loading: false });
     } catch (e) {
-      setState((s) => ({ ...s, error: errorMessage(e), loading: false }));
+      if (latest()) setState((s) => ({ ...s, error: errorMessage(e), loading: false }));
     }
   }, [load]);
 

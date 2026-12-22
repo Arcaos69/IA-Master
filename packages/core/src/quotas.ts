@@ -526,7 +526,8 @@ export function bestClaudeAccount(readings: QuotaReading[], profileIds: string[]
   const on = activeClaudeFocus(focus, readings, profileIds, now);
   if (on) return on.profileId;
   const scored = profileIds.map((id) => {
-    const own = readings.filter((r) => r.profile_id === id && r.tool === 'claude');
+    // Le crédit supplémentaire (« overage ») refusé ne bloque pas l'abonnement lui-même.
+    const own = readings.filter((r) => r.profile_id === id && r.tool === 'claude' && r.window !== 'overage');
     const views = own.map((r) => ({ r, v: viewQuota(r, now) }));
     const worst = Math.max(0, ...views.map((x) => RANK[x.v.state]));
     const five = claudeFullestWindow(readings, id, now)?.usedPct ?? null;

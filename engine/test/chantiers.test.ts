@@ -1127,3 +1127,17 @@ Deno.test('jamais de compte Gemini pour un chantier, même si c’est le seul pr
     await h.clean();
   }
 });
+
+Deno.test('chantier : une panne de la base pendant le passage ne laisse pas la réponse « en cours »', async () => {
+  const h = await harness();
+  try {
+    h.mem.store.loadHistory = () => Promise.reject(new Error('base injoignable'));
+    h.queue(ID1, 'Écran de connexion');
+    await h.run();
+    assertEquals(h.mem.stateOf(ID1), 'failed');
+    const replies = h.mem.messages.filter((m) => m.role === 'assistant' && m.chat_id !== h.masterId);
+    assertEquals(replies.map((m) => m.status), ['error']);
+  } finally {
+    await h.clean();
+  }
+});
