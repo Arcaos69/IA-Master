@@ -403,3 +403,34 @@ export function inlinePlainText(nodes: MdInline[]): string {
     .map((n) => (n.kind === 'text' || n.kind === 'code' ? n.text : n.kind === 'break' ? '\n' : inlinePlainText(n.children)))
     .join('');
 }
+
+/**
+ * Découpe un texte en morceaux indépendants, pour ne relire et redessiner que le dernier pendant qu'une réponse
+ * s'écrit. On coupe aux lignes vides, sauf au milieu d'une liste (elle continue après une ligne vide). Lire chaque
+ * morceau puis les mettre bout à bout donne les mêmes blocs que lire tout le texte.
+ */
+export function splitStableBlocks(text: string): string[] {
+  const lines = text.split(/\r\n?|\n/);
+  const segments: string[] = [];
+  const push = (from: number, to?: number) => {
+    const segment = lines.slice(from, to).join('\n');
+    if (segment.trim()) segments.push(segment);
+  };
+  let start = 0;
+  let list = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (LIST_ITEM.test(lines[i])) list = true;
+    if (lines[i].trim() !== '') continue;
+    let next = i + 1;
+    while (next < lines.length && lines[next].trim() === '') next++;
+    if (next === lines.length) break;
+    if (!(list && (LIST_ITEM.test(lines[next]) || /^[ \t]{2,}\S/.test(lines[next])))) {
+      push(start, i);
+      start = next;
+      list = false;
+    }
+    i = next - 1;
+  }
+  push(start);
+  return segments;
+}

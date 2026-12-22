@@ -1,4 +1,4 @@
-import { inlinePlainText, isNothingToDo, type MdAlign, type MdBlock, type MdInline, parseMarkdown } from '@ia-master/core';
+import { inlinePlainText, isNothingToDo, type MdAlign, type MdBlock, type MdInline, parseMarkdown, splitStableBlocks } from '@ia-master/core';
 import * as WebBrowser from 'expo-web-browser';
 import { Fragment, memo, type ReactNode, useMemo } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, Text, type TextStyle, View } from 'react-native';
@@ -20,16 +20,29 @@ function openLink(href: string) {
  * Tout est dessiné avec des composants natifs (aucun HTML), et le texte reste sélectionnable.
  */
 export const MarkdownView = memo(function MarkdownView({ text, cursor = false }: { text: string; cursor?: boolean }) {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  // Pendant l'écriture, seul le dernier morceau change : les morceaux finis ne sont ni relus ni redessinés.
+  const segments = useMemo(() => splitStableBlocks(text), [text]);
+  return (
+    <View style={styles.root}>
+      {segments.map((s, i) => (
+        <Segment key={i} source={s} cursor={cursor && i === segments.length - 1} />
+      ))}
+      {cursor && segments.length === 0 ? <ThemedText>{CURSOR.trim()}</ThemedText> : null}
+    </View>
+  );
+});
+
+const Segment = memo(function Segment({ source, cursor }: { source: string; cursor: boolean }) {
+  const blocks = useMemo(() => parseMarkdown(source), [source]);
   const last = blocks[blocks.length - 1];
   const cursorInside = cursor && last !== undefined && (last.kind === 'paragraph' || last.kind === 'heading' || last.kind === 'list');
   return (
-    <View style={styles.root}>
+    <>
       {blocks.map((b, i) => (
         <Block key={i} block={b} cursor={cursorInside && i === blocks.length - 1} />
       ))}
       {cursor && !cursorInside ? <ThemedText>{CURSOR.trim()}</ThemedText> : null}
-    </View>
+    </>
   );
 });
 

@@ -1,33 +1,48 @@
-import { revealStep } from '@ia-master/core';
+import { finishRate, finishStep, revealStep } from '@ia-master/core';
 import { useEffect, useRef, useState } from 'react';
 
 /**
- * Texte d'une réponse qui s'écrit, affiché lettre par lettre : le serveur l'envoie par paquets, l'écran le déroule
- * régulièrement au lieu de sauter d'un paquet à l'autre. Réponse finie (ou relue plus tard) : tout le texte d'un coup.
+ * Texte d'une réponse pendant qu'elle s'écrit : il arrive par paquets et s'affiche lettre par lettre. Quand la réponse
+ * se termine, ce qui reste s'écrit vite, à vitesse régulière, au lieu d'apparaître d'un coup.
+ * `revealing` reste vrai jusqu'à la dernière lettre.
  */
-export function useRevealedText(text: string, writing: boolean): string {
-  // Une réponse déjà commencée à l'ouverture de l'écran s'affiche telle quelle ; seule la suite se déroule.
+export function useRevealedText(text: string, writing: boolean): { content: string; revealing: boolean } {
   const [shown, setShown] = useState(() => text.length);
-  const target = useRef(text.length);
+  // Seule une réponse vue en train de s'écrire est animée : un message relu ou modifié s'affiche entier.
+  const [live, setLive] = useState(writing);
+  if (writing && !live) setLive(true);
+
+  const position = useRef(text.length);
+  const latest = useRef({ total: text.length, writing });
   useEffect(() => {
-    target.current = text.length;
-  }, [text.length]);
+    latest.current = { total: text.length, writing };
+  }, [text.length, writing]);
+
+  const revealing = live && (writing || shown < text.length);
 
   useEffect(() => {
-    if (!writing) return;
+    if (!revealing) return;
     let frame = 0;
     let last = Date.now();
+    let rate = 0;
     const tick = () => {
       const now = Date.now();
       const elapsed = now - last;
       last = now;
-      setShown((s) => revealStep(s, target.current, elapsed));
+      const { total, writing: stillWriting } = latest.current;
+      if (stillWriting) {
+        rate = 0;
+        position.current = revealStep(position.current, total, elapsed);
+      } else {
+        rate ||= finishRate(total - position.current);
+        position.current = finishStep(position.current, total, elapsed, rate);
+      }
+      setShown(position.current);
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [writing]);
+  }, [revealing]);
 
-  if (!writing) return text;
-  return text.slice(0, Math.min(shown, text.length));
+  return { content: revealing ? text.slice(0, shown) : text, revealing };
 }

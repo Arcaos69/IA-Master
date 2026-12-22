@@ -1,7 +1,9 @@
 import {
   attachmentKind,
   canEditMessage,
+  createDraft,
   editNotices,
+  followBottom,
   messagesRemovedByEdit,
   compareMessages,
   defaultChoice,
@@ -53,6 +55,7 @@ import {
 import { Link, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -61,19 +64,22 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Animated, { FadeInDown, FadeOutDown, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { targetKey } from '@/components/ai-picker';
 import { CodeBlock } from '@/components/code-block';
 import { ConversationBackdrop, textZoneProps } from '@/components/conversation-backdrop';
 import { MarkdownView } from '@/components/markdown-view';
-import { Composer, type PendingFile, type QuickAction } from '@/components/composer';
+import { type PendingFile, type QuickAction } from '@/components/composer';
+import { DraftComposer } from '@/components/draft-composer';
 import { VoiceConversation } from '@/components/voice-conversation';
 import { MessageAttachments } from '@/components/message-attachments';
 import { MessageEntrance } from '@/components/message-entrance';
 import { EditBox, EditButton } from '@/components/message-edit';
 import { CopyButton } from '@/components/copy-button';
 import { AutoNote, MasterContent, type QuestionAnswer, ReportCard } from '@/components/master-parts';
+import { WaitingDots } from '@/components/waiting-dots';
 import { type GivenAnswer, QuestionPanel } from '@/components/question-parts';
 import { SendQueueList } from '@/components/send-queue-list';
 import { ThemedText } from '@/components/themed-text';
@@ -223,7 +229,7 @@ export function ChatView({
   const [voiceChat, setVoiceChat] = useState<string | null>(null);
   const voiceOpen = voiceChat === chatId;
   const closeVoice = useCallback(() => setVoiceChat(null), []);
-  const [text, setText] = useState('');
+  const [draft] = useState(() => createDraft(readDraft, writeDraft));
   const [sending, setSending] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
   const [pending, setPending] = useState<PendingFile[]>([]);
@@ -242,23 +248,24 @@ export function ChatView({
   const [fresh, setFresh] = useState(false);
   const root = useRef<ComponentRef<typeof View>>(null);
   const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
   const frame = useRef<ComponentRef<typeof View>>(null);
   const kbGap = useAndroidKeyboardGap(frame);
 
-  // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page.
-  const draftReady = useRef<string | null>(null);
+  // Brouillon : le texte non envoyé revient si on change d'écran ou recharge la page. Il vit hors de l'état de cet
+  // écran (taper ne redessine pas les messages) et ses écritures sont regroupées, puis forcées au moindre départ.
   useEffect(() => {
-    draftReady.current = null;
-    const timer = setTimeout(() => {
-      setText(readDraft(chatId));
-      draftReady.current = chatId;
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [chatId]);
-  useEffect(() => {
-    // Tant que le brouillon n'est pas relu, on n'écrit rien (sinon le texte vide l'effacerait).
-    if (draftReady.current === chatId) writeDraft(chatId, text);
-  }, [chatId, text]);
+    draft.open(chatId);
+    const background = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') draft.flush();
+    });
+    if (isWeb) window.addEventListener('pagehide', draft.flush);
+    return () => {
+      background.remove();
+      if (isWeb) window.removeEventListener('pagehide', draft.flush);
+      draft.flush();
+    };
+  }, [draft, chatId]);
 
   // File d'attente : gardée par discussion, comme le brouillon. L'état porte l'id de sa discussion : jamais de mélange.
   const [queueState, setQueueState] = useState<{ chatId: string; items: QueuedMessage[] } | null>(null);
@@ -628,7 +635,7 @@ export function ChatView({
   }
 
   function send(preset?: string, answer = false, queued?: QueuedMessage): boolean {
-    const content = (queued ? queued.text : (preset ?? text)).trim();
+    const content = (queued ? queued.text : (preset ?? draft.get())).trim();
     const attached = queued ? queued.files : answer ? [] : files;
     if ((!content && attached.length === 0) || (!answer && !queued && pending.length > 0) || !chat || !target || !choice) return false;
     if (sendLock.current) return false;
@@ -656,7 +663,7 @@ export function ChatView({
     optimistic.add(entry);
     if (queued) setOutgoing(queued.id);
     else {
-      if (preset === undefined) setText('');
+      if (preset === undefined) draft.set('');
       if (!answer) {
         setPreviews({});
         setFiles([]);
@@ -714,8 +721,8 @@ export function ChatView({
   function discard(entry: LocalEntry) {
     optimistic.remove(entry.id);
     // Le texte revient dans la zone de saisie (si elle est vide) pour être corrigé ou renvoyé.
-    if (!text.trim() && entry.content) {
-      setText(entry.content);
+    if (!draft.get().trim() && entry.content) {
+      draft.set(entry.content);
       input.current?.focus();
     }
   }
@@ -723,13 +730,13 @@ export function ChatView({
   /** Pendant une réponse ou un envoi : le texte et les fichiers déjà téléversés partent dans la file. */
   function enqueueDraft() {
     if (!chat || pending.length > 0) return;
-    const content = text.trim();
+    const content = draft.get().trim();
     if (!content && files.length === 0) return;
     updateQueue((q) => enqueue(q, { id: `${Date.now()}-${Math.random()}`, text: content, files }));
     Object.values(previews).forEach((u) => forgetPreview(u));
     setPreviews({});
     setFiles([]);
-    setText('');
+    draft.set('');
     setError(null);
   }
 
@@ -745,9 +752,9 @@ export function ChatView({
   function editQueued(id: string) {
     const item = queue.find((q) => q.id === id);
     if (!item) return;
-    const back = restoreToDraft(text, files, item);
+    const back = restoreToDraft(draft.get(), files, item);
     updateQueue((q) => removeFromQueue(q, id));
-    setText(back.text);
+    draft.set(back.text);
     setFiles(back.files);
     input.current?.focus();
   }
@@ -833,18 +840,23 @@ export function ChatView({
             isWeb && { paddingTop: Spacing.six + Spacing.four + insets.top },
             compactTop && styles.messagesCompact,
           ]}
-          scrollEventThrottle={64}
+          // À chaque image : un début de remontée doit être vu avant que le texte qui arrive ne ramène en bas.
+          scrollEventThrottle={16}
           // Clavier du téléphone qui s'ouvre : la liste rétrécit, le dernier message reste en vue.
           onLayout={() => {
             if (stickToEnd && atEnd.current) scroll.current?.scrollToEnd({ animated: false });
           }}
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
+            atEnd.current = followBottom(atEnd.current, offsetY.current, contentOffset.y, distance);
             offsetY.current = contentOffset.y;
-            const near = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
-            atEnd.current = near;
-            setAway(!near);
-            if (near) setFresh(false);
+            // Défilement pendant le chargement des anciens messages : on gardera la position d'arrivée.
+            if (anchor.current && contentSize.height === anchor.current.height) anchor.current.y = contentOffset.y;
+            // L'état ne change que si la réponse change : défiler ne redessine pas l'écran.
+            const next = !atEnd.current && distance > 24;
+            if (next !== away) setAway(next);
+            if (atEnd.current && fresh) setFresh(false);
           }}
           onContentSizeChange={(_w, h) => {
             // Messages plus anciens ajoutés en haut : la hauteur gagnée est ajoutée au défilement, on reste sur le même message.
@@ -855,10 +867,15 @@ export function ChatView({
               if (h > before.height) scroll.current?.scrollTo({ y: before.y + (h - before.height), animated: false });
               return;
             }
-            const grew = h > lastHeight.current;
+            const previous = lastHeight.current;
             lastHeight.current = h;
-            // Suivi du texte qui s'écrit (sans animation, pas d'à-coups) seulement si Antoine est en bas.
-            if (stickToEnd && grew && atEnd.current) scroll.current?.scrollToEnd({ animated: false });
+            // Suivi du texte qui s'écrit, seulement si Antoine est en bas : une nouvelle ligne glisse, l'ouverture
+            // d'une discussion et les gros ajouts arrivent directement.
+            if (stickToEnd && h > previous && atEnd.current) {
+              scroll.current?.scrollToEnd({ animated: !reducedMotion && previous > 0 && h - previous < 160 });
+            } else if (h > previous && previous > 0 && !atEnd.current && !away) {
+              setAway(true); // Remonté de peu, et la réponse continue sous l'écran : proposer d'y revenir.
+            }
           }}
           keyboardShouldPersistTaps="handled">
           {header ?? (
@@ -954,19 +971,28 @@ export function ChatView({
         </ScrollView>
 
         {/* Hauteur nulle : le bouton flotte juste au-dessus de la zone de saisie sans la recouvrir. */}
-        {away && stickToEnd ? (
-          <View pointerEvents="box-none" style={styles.jumpHost}>
-            <Pressable
-              role="button"
-              aria-label={fresh ? 'Nouveau message, descendre en bas' : 'Descendre en bas'}
-              onPress={() => goToEnd(true)}
-              style={[styles.jump, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-              <ThemedText type="smallBold" style={{ color: Accent.primary }}>
-                {fresh ? '↓ Nouveau message' : '↓'}
-              </ThemedText>
-            </Pressable>
-          </View>
-        ) : null}
+        <View pointerEvents="box-none" style={styles.jumpHost}>
+          {(away || fresh) && stickToEnd ? (
+            <Animated.View
+              entering={FadeInDown.duration(160).reduceMotion(ReduceMotion.System)}
+              exiting={FadeOutDown.duration(140).reduceMotion(ReduceMotion.System)}
+              style={styles.jumpSlot}>
+              <Pressable
+                role="button"
+                aria-label={fresh ? 'Nouveau message, descendre en bas' : 'Descendre en bas'}
+                onPress={() => goToEnd(true)}
+                style={({ pressed }) => [
+                  styles.jump,
+                  { backgroundColor: theme.backgroundElement, borderColor: theme.border },
+                  pressed && styles.jumpPressed,
+                ]}>
+                <ThemedText type="smallBold" style={{ color: Accent.primary }}>
+                  {fresh ? '↓ Nouveau message' : '↓'}
+                </ThemedText>
+              </Pressable>
+            </Animated.View>
+          ) : null}
+        </View>
 
         {pinned && !readOnly ? (
           <QuestionPanel
@@ -995,16 +1021,16 @@ export function ChatView({
               onRemove={(id) => updateQueue((q) => removeFromQueue(q, id))}
               onResume={resumeQueue}
             />
-            <Composer
+            <DraftComposer
+              draft={draft}
               inputRef={input}
-              text={text}
-              onChangeText={setText}
               onSend={() => (active || sending ? enqueueDraft() : void send())}
               onQueue={queueDraft}
               onStop={stop}
               active={!!active}
               sending={sending}
-              canSend={(!!text.trim() || files.length > 0) && pending.length === 0 && (!!target || !!active || sending)}
+              hasFiles={files.length > 0}
+              ready={pending.length === 0 && (!!target || !!active || sending)}
               disabled={!chat}
               files={files}
               pending={pending}
@@ -1031,7 +1057,7 @@ export function ChatView({
               onQuickAction={(a) => {
                 if (a.send) send(a.send);
                 else if (a.prefill !== undefined) {
-                  setText(a.prefill);
+                  draft.set(a.prefill);
                   input.current?.focus();
                 }
               }}
@@ -1124,11 +1150,14 @@ const Bubble = memo(function Bubble({
   const copyText = messageCopyText(message);
   const mine = message.role === 'user';
   const status = message.status;
-  const content = useRevealedText(message.content ?? '', !mine && status === 'running');
+  const { content, revealing } = useRevealedText(message.content ?? '', !mine && status === 'running');
+  const writing = status === 'running' || revealing;
+  // Tant que rien n'est écrit, trois points animés tiennent la place de la première ligne.
+  let waiting: string | null = null;
+  if (!mine && status === 'pending' && engineOnline) waiting = 'Préparation de la réponse…';
+  else if (!mine && status === 'running' && !content) waiting = 'L’IA réfléchit…';
   let note: string | null = null;
-  if (status === 'pending') {
-    note = engineOnline ? 'Préparation de la réponse…' : 'En attente de ton serveur IA (hors ligne).';
-  } else if (status === 'running' && !message.content) note = 'L’IA réfléchit…';
+  if (status === 'pending' && !engineOnline) note = 'En attente de ton serveur IA (hors ligne).';
   else if (status === 'cancel_requested') note = 'Arrêt en cours…';
   else if (status === 'cancelled') note = 'Réponse arrêtée.';
 
@@ -1180,11 +1209,20 @@ const Bubble = memo(function Bubble({
               {message.content}
             </ThemedText>
           ) : master ? (
-            <MasterContent message={{ ...message, content }} writing={status === 'running'} question={question} answer={answer} given={given} />
+            <MasterContent
+              content={content}
+              actions={message.actions}
+              status={message.status}
+              writing={writing}
+              question={question}
+              answer={answer}
+              given={given}
+            />
           ) : (
-            <MessageContent text={content} writing={status === 'running'} />
+            <MessageContent text={content} writing={writing} />
           )
         ) : null}
+        {waiting ? <WaitingDots label={waiting} /> : null}
         {note && (
           <ThemedText type="small" themeColor="textSecondary">
             {note}
@@ -1269,10 +1307,10 @@ const styles = StyleSheet.create({
     gap: Spacing.three,
   },
   jumpHost: { height: 0, alignItems: 'center', zIndex: 2 },
+  jumpSlot: { position: 'absolute', bottom: Spacing.two },
+  jumpPressed: { opacity: 0.8, transform: [{ scale: 0.95 }] },
   jump: {
     ...Tap,
-    position: 'absolute',
-    bottom: Spacing.two,
     alignItems: 'center',
     paddingHorizontal: Spacing.three,
     borderRadius: Radius.large,

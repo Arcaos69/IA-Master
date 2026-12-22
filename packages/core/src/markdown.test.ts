@@ -1,7 +1,55 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { inlinePlainText, isNothingToDo, type MdBlock, parseInline, parseMarkdown, safeLinkHref } from './markdown.ts';
+import {
+  inlinePlainText,
+  isNothingToDo,
+  type MdBlock,
+  parseInline,
+  parseMarkdown,
+  safeLinkHref,
+  splitStableBlocks,
+} from './markdown.ts';
+
+test('splitStableBlocks : mêmes blocs que le texte entier, à chaque étape de l’écriture', () => {
+  const text = [
+    '# Titre',
+    '',
+    'Un paragraphe',
+    'sur deux lignes.',
+    '',
+    '- un',
+    '',
+    '- deux',
+    '',
+    '  suite indentée',
+    '',
+    '',
+    '> citation',
+    '',
+    '| a | b |',
+    '|---|---|',
+    '| 1 | 2 |',
+    '',
+    '1. premier',
+    '',
+    'Fin.',
+    '',
+  ].join('\r\n');
+  for (let i = 0; i <= text.length; i++) {
+    const part = text.slice(0, i);
+    assert.deepEqual(splitStableBlocks(part).flatMap(parseMarkdown), parseMarkdown(part), JSON.stringify(part));
+  }
+});
+
+test('splitStableBlocks : les morceaux finis ne changent plus', () => {
+  const before = splitStableBlocks('Un.\n\nDeux.\n\nTro');
+  const after = splitStableBlocks('Un.\n\nDeux.\n\nTrois.\n\nQuatre');
+  assert.deepEqual(before, ['Un.', 'Deux.', 'Tro']);
+  assert.deepEqual(after.slice(0, 2), before.slice(0, 2));
+  assert.deepEqual(splitStableBlocks('- a\n\n- b'), ['- a\n\n- b']);
+  assert.deepEqual(splitStableBlocks(''), []);
+});
 
 test('isNothingToDo : encadré « Tu n’as rien à faire »', () => {
   const yes = (s: string) => {

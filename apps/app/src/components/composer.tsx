@@ -10,7 +10,7 @@ import {
 } from '@ia-master/core';
 import * as DocumentPicker from 'expo-document-picker';
 import { Link } from 'expo-router';
-import { useEffect, type RefObject, type ComponentRef } from 'react';
+import { useLayoutEffect, type RefObject, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -22,6 +22,7 @@ import {
   View,
   type TextInputKeyPressEvent,
 } from 'react-native';
+import Animated, { ReduceMotion, ZoomIn, ZoomOut } from 'react-native-reanimated';
 
 import { AiPicker } from '@/components/ai-picker';
 import { ComposerAttachments } from '@/components/composer-attachments';
@@ -101,7 +102,8 @@ export function Composer({ inputRef, ...p }: Props) {
   const dictation = useDictation({ text: p.text, onChangeText: p.onChangeText, onError: p.onError });
 
   // Web : le champ prend la hauteur de son texte (le navigateur ne le fait pas tout seul), avec défilement au-delà du maximum.
-  useEffect(() => {
+  // Mesuré avant l'affichage : la zone ne passe jamais par une hauteur intermédiaire visible.
+  useLayoutEffect(() => {
     if (!isWeb) return;
     const el = inputRef.current as unknown as { style: Record<string, string>; scrollHeight: number } | null;
     if (!el?.style) return;
@@ -268,15 +270,19 @@ export function Composer({ inputRef, ...p }: Props) {
                 </Pressable>
               )}
               {p.active && (
-                <Pressable
-                  role="button"
-                  aria-label="Arrêter la réponse"
-                  onPress={p.onStop}
-                  style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-                  <View style={styles.send}>
-                    <View style={styles.stopSquare} />
-                  </View>
-                </Pressable>
+                <Animated.View
+                  entering={ZoomIn.duration(160).reduceMotion(ReduceMotion.System)}
+                  exiting={ZoomOut.duration(120).reduceMotion(ReduceMotion.System)}>
+                  <Pressable
+                    role="button"
+                    aria-label="Arrêter la réponse"
+                    onPress={p.onStop}
+                    style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+                    <View style={styles.send}>
+                      <View style={styles.stopSquare} />
+                    </View>
+                  </Pressable>
+                </Animated.View>
               )}
               {/* Pendant une réponse ou un envoi, le même bouton met le message en file d'attente. */}
               <Pressable
@@ -328,7 +334,14 @@ const styles = StyleSheet.create({
   choice: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   choiceNarrow: { flexDirection: 'column', alignItems: 'flex-start', gap: Spacing.half },
   // Zone touchable de 44 px autour d'un rond de 36 px.
-  touch: { width: Touch, height: Touch, margin: -Spacing.one, alignItems: 'center', justifyContent: 'center' },
+  touch: {
+    width: Touch,
+    height: Touch,
+    margin: -Spacing.one,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...(isWeb ? ({ transitionProperty: 'opacity, transform', transitionDuration: '120ms' } as object) : null),
+  },
   round: {
     width: 36,
     height: 36,
@@ -353,6 +366,6 @@ const styles = StyleSheet.create({
   arrow: { color: Accent.onPrimary, fontFamily: Fonts.bold, fontSize: 20, lineHeight: 24 },
   stopSquare: { width: 12, height: 12, borderRadius: 2, backgroundColor: Accent.onPrimary },
   off: { opacity: 0.4 },
-  pressed: { opacity: 0.7 },
+  pressed: { opacity: 0.7, transform: [{ scale: 0.92 }] },
   error: { color: Accent.danger },
 });

@@ -6,6 +6,7 @@ export * from './context.ts';
 export * from './models.ts';
 export * from './recommend.ts';
 export * from './chat.ts';
+export * from './draft.ts';
 export * from './chat-window.ts';
 export * from './layout.ts';
 export * from './keyboard.ts';
