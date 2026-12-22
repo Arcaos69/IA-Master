@@ -5,7 +5,6 @@ import {
   chantierActions,
   chantierTone,
   chatEffortFor,
-  effortLabelFr,
   isFinished,
   PILOT_ACTIONS,
   PILOT_EFFORT,
@@ -107,7 +106,7 @@ export default function ChantierScreen() {
         header={header}
         stickToEnd={false}
         {...(pilot
-          ? { pilot: { model: PILOT_MODEL, effortLabel: effortLabelFr(chatEffortFor(chat, PILOT_MODEL) ?? PILOT_EFFORT) }, quickActions: PILOT_QUICK_ACTIONS }
+          ? { pilot: { model: PILOT_MODEL, effort: chatEffortFor(chat, PILOT_MODEL) ?? PILOT_EFFORT }, quickActions: PILOT_QUICK_ACTIONS }
           : {
               readOnly: `Lecture seule : c’est le Master qui parle à ${ai}. Pour changer la consigne, écris au Master.`,
               userLabel: 'Consigne du Master',

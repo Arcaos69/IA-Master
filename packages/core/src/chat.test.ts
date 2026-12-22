@@ -3,10 +3,12 @@ import { test } from 'node:test';
 
 import {
   chatTitleFrom,
+  contentMove,
   defaultChoice,
   finishRate,
   finishStep,
   followBottom,
+  followScroll,
   isEngineOnline,
   listTargets,
   mergeMessage,
@@ -256,4 +258,23 @@ test('followBottom : remonter arrête le suivi, redescendre près du bas le repr
   assert.equal(followBottom(true, 100, 300, 800), true); // glissement vers le bas en cours
   assert.equal(followBottom(true, 500, 460, 0), true); // contenu raccourci ou clavier : toujours en bas
   assert.equal(followBottom(false, 500, 520, -8), true); // rebond sur téléphone
+});
+
+test('followScroll : ouverture et liste masquée ne changent pas le suivi', () => {
+  assert.equal(followScroll(true, true, 500, 100, 900, 600), true); // la liste recule toute seule à l'ouverture
+  assert.equal(followScroll(false, false, 400, 0, 0, 0), false); // masquée : la position de lecture est gardée
+  assert.equal(followScroll(true, false, 500, 470, 30, 600), false); // ouverture finie : remonter arrête le suivi
+});
+
+test('contentMove : collé en bas sans animation pendant l’ouverture', () => {
+  assert.equal(contentMove(true, true, 800, 900, false), 'jump'); // même un petit ajout
+  assert.equal(contentMove(true, true, 900, 850, false), 'jump'); // ou un contenu qui raccourcit
+  assert.equal(contentMove(true, true, 900, 900, false), 'none');
+  assert.equal(contentMove(false, true, 800, 900, false), 'glide'); // réponse qui s'écrit
+  assert.equal(contentMove(false, true, 800, 900, true), 'jump'); // animations réduites
+  assert.equal(contentMove(false, true, 800, 1200, false), 'jump'); // gros ajout
+  assert.equal(contentMove(false, true, 900, 850, false), 'none');
+  assert.equal(contentMove(false, false, 800, 900, false), 'offer'); // Antoine lit plus haut
+  assert.equal(contentMove(false, false, 0, 900, false), 'none');
+  assert.equal(contentMove(true, true, 900, 0, false), 'none'); // liste masquée
 });

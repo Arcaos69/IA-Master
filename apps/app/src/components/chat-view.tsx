@@ -4,7 +4,8 @@ import {
   createDraft,
   createLostSends,
   editNotices,
-  followBottom,
+  contentMove,
+  followScroll,
   messagesRemovedByEdit,
   compareMessages,
   defaultChoice,
@@ -42,12 +43,13 @@ import {
   type ReactionEmoji,
   MESSAGES_LOAD,
   MESSAGES_PAGE,
-  masterEffortLabel,
+  masterEffort,
   masterInitialChoice,
   questionState,
   savedChoice,
   type Attachment,
   type Chat,
+  type ChatEffort,
   type ChatMessage,
   type QuestionState,
   visibleFrom,
@@ -63,6 +65,7 @@ import {
   ScrollView,
   StyleSheet,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, { FadeInDown, FadeOutDown, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
@@ -163,7 +166,7 @@ type ChatViewProps = {
   /** Remplace le lien de retour et le titre en haut de la discussion. */
   header?: ReactNode;
   /** Ancienne conversation de pilotage : comptes Claude seulement, modèle imposé (le Master, lui, suit le choix de l'utilisateur). */
-  pilot?: { model: string; effortLabel: string };
+  pilot?: { model: string; effort: ChatEffort };
   quickActions?: readonly QuickAction[];
   /** Le Master d'un projet : les blocs d'action de ses réponses s'affichent comme des cartes avec leur état. */
   master?: boolean;
@@ -254,8 +257,17 @@ function ChatViewInner({
   /** Antoine a remonté : bouton « ↓ » ; `fresh` : du nouveau est arrivé pendant qu'il lisait plus haut. */
   const [away, setAway] = useState(false);
   const [fresh, setFresh] = useState(false);
-  const root = useRef<ComponentRef<typeof View>>(null);
+  /** Ouverture pas encore stabilisée : collé en bas sans animation, jusqu'au calme ou au premier geste d'Antoine. */
+  const sticking = useRef(stickToEnd);
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** La liste a été masquée (panneau « Infos du projet ») : sa position est à remettre. */
+  const wasHidden = useRef(false);
+  /** La conversation reste invisible le temps de se placer en bas : pas de saut à l'écran. */
+  const [revealed, setRevealed] = useState(!stickToEnd);
+  const root =useRef<ComponentRef<typeof View>>(null);
   const insets = useSafeAreaInsets();
+  // Téléphone : moins de marge autour de la zone de saisie, pour ne pas couper le nom de l'IA.
+  const narrow = useWindowDimensions().width < 480;
   const reducedMotion = useReducedMotion();
   const frame = useRef<ComponentRef<typeof View>>(null);
   const kbGap = useAndroidKeyboardGap(frame);
@@ -408,7 +420,8 @@ function ChatViewInner({
     const target = nextShown(shown, list.length, olderRef.current);
     const need = olderToFetch(list.length, target, olderRef.current);
     // Position de lecture avant l'ajout : la hauteur gagnée en haut est ajoutée au défilement pour ne pas sauter.
-    anchor.current = { height: lastHeight.current, y: offsetY.current };
+    sticking.current = false;
+    anchor.current ={ height: lastHeight.current, y: offsetY.current };
     let all = list;
     if (need > 0 && list[0]) {
       setLoadingOlder(true);
@@ -514,6 +527,35 @@ function ChatViewInner({
     }, 0);
     return () => clearTimeout(timer);
   }, [chatId]);
+
+  /** Un geste d'Antoine : le suivi forcé de l'ouverture s'arrête tout de suite. */
+  const release = useCallback(() => {
+    sticking.current = false;
+    setRevealed(true);
+  }, []);
+  /** L'ouverture est finie quand le contenu ne bouge plus depuis un moment. */
+  const opened = chat !== null || error !== null;
+  const armSettle = useCallback(() => {
+    if (!sticking.current) return;
+    if (settle.current) clearTimeout(settle.current);
+    settle.current = setTimeout(() => {
+      sticking.current = false;
+    }, 700);
+  }, []);
+  useEffect(() => {
+    // Au pire (réseau très lent), la conversation s'affiche quand même.
+    const fallback = setTimeout(() => setRevealed(true), 1500);
+    return () => {
+      clearTimeout(fallback);
+      if (settle.current) clearTimeout(settle.current);
+    };
+  }, []);
+  useEffect(() => {
+    if (!opened) return;
+    armSettle();
+    const timer = setTimeout(() => setRevealed(true), 150);
+    return () => clearTimeout(timer);
+  }, [opened, armSettle]);
 
   // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites).
   const last = messages[messages.length - 1];
@@ -862,7 +904,10 @@ function ChatViewInner({
         <ConversationBackdrop hostRef={root} tint={tint}>
         <ScrollView
           ref={scroll}
-          style={styles.flex}
+          style={[styles.flex, !revealed && styles.unrevealed]}
+          onScrollBeginDrag={release}
+          // Web : ni molette ni barre de défilement ne passent par onScrollBeginDrag.
+          {...(isWeb ? { onWheel: release, onTouchStart: release, onPointerDown: release } : null)}
           contentContainerStyle={[
             styles.messages,
             // Web : la barre d'onglets flottante descend de la hauteur de l'encoche, le contenu aussi.
@@ -872,13 +917,28 @@ function ChatViewInner({
           // À chaque image : un début de remontée doit être vu avant que le texte qui arrive ne ramène en bas.
           scrollEventThrottle={16}
           // Clavier du téléphone qui s'ouvre : la liste rétrécit, le dernier message reste en vue.
-          onLayout={() => {
+          onLayout={(e) => {
+            if (e.nativeEvent.layout.height <= 0) {
+              wasHidden.current = true;
+              return;
+            }
             if (stickToEnd && atEnd.current) scroll.current?.scrollToEnd({ animated: false });
+            else if (stickToEnd && wasHidden.current) scroll.current?.scrollTo({ y: offsetY.current, animated: false });
+            wasHidden.current = false;
           }}
           onScroll={(e) => {
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
             const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
-            atEnd.current = followBottom(atEnd.current, offsetY.current, contentOffset.y, distance);
+            // Liste masquée : sa position retombe à zéro, on garde celle de lecture.
+            if (layoutMeasurement.height <= 0) return;
+            atEnd.current = followScroll(
+              atEnd.current,
+              sticking.current,
+              offsetY.current,
+              contentOffset.y,
+              distance,
+              layoutMeasurement.height,
+            );
             offsetY.current = contentOffset.y;
             // Défilement pendant le chargement des anciens messages : on gardera la position d'arrivée.
             if (anchor.current && contentSize.height === anchor.current.height) anchor.current.y = contentOffset.y;
@@ -888,6 +948,8 @@ function ChatViewInner({
             if (atEnd.current && fresh) setFresh(false);
           }}
           onContentSizeChange={(_w, h) => {
+            if (h <= 0) return;
+            if (opened) armSettle();
             // Messages plus anciens ajoutés en haut : la hauteur gagnée est ajoutée au défilement, on reste sur le même message.
             const before = anchor.current;
             if (before) {
@@ -900,9 +962,10 @@ function ChatViewInner({
             lastHeight.current = h;
             // Suivi du texte qui s'écrit, seulement si Antoine est en bas : une nouvelle ligne glisse, l'ouverture
             // d'une discussion et les gros ajouts arrivent directement.
-            if (stickToEnd && h > previous && atEnd.current) {
-              scroll.current?.scrollToEnd({ animated: !reducedMotion && previous > 0 && h - previous < 160 });
-            } else if (h > previous && previous > 0 && !atEnd.current && !away) {
+            const move = contentMove(sticking.current, atEnd.current, previous, h, reducedMotion);
+            if (stickToEnd && (move === 'jump' || move === 'glide')) {
+              scroll.current?.scrollToEnd({ animated: move === 'glide' });
+            } else if (move === 'offer' && !away) {
               setAway(true); // Remonté de peu, et la réponse continue sous l'écran : proposer d'y revenir.
             }
           }}
@@ -1041,7 +1104,7 @@ function ChatViewInner({
           </View>
         ) : (
           // Web : barre du bas du téléphone (encoche) ajoutée à la marge.
-          <View style={[styles.composer, isWeb && { paddingBottom: Spacing.three + insets.bottom }]}>
+          <View style={[styles.composer, narrow && styles.composerNarrow, isWeb && { paddingBottom: Spacing.three + insets.bottom }]}>
             <SendQueueList
               queue={outgoing ? queue.filter((q) => q.id !== outgoing) : queue}
               paused={paused}
@@ -1072,12 +1135,12 @@ function ChatViewInner({
               enginesLoading={enginesLoading}
               choice={choice}
               onChoice={setChoice}
-              effortLabel={
+              effort={
                 master
                   ? target?.profile.tool === 'claude'
-                    ? masterEffortLabel(chat, choice?.model)
+                    ? masterEffort(chat, choice?.model)
                     : undefined
-                  : pilot?.effortLabel
+                  : pilot?.effort
               }
               canAddAi={!pilot}
               // Question en attente : les raccourcis laissent la place (et n'y répondent pas par mégarde).
@@ -1324,6 +1387,7 @@ function MessageContent({ text, writing }: { text: string; writing: boolean }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  unrevealed: { opacity: 0 },
   // Petit écran : « Supprimer la discussion » passe sous le titre au lieu de l'écraser.
   titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   title: { flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0 },
@@ -1362,6 +1426,7 @@ const styles = StyleSheet.create({
     paddingBottom: isWeb ? Spacing.four : bottomInset(Platform.OS, BottomTabInset, Spacing.two),
     gap: Spacing.two,
   },
+  composerNarrow: { paddingHorizontal: Spacing.three - Spacing.one },
   dim: { opacity: 0.55 },
   failedRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', columnGap: Spacing.three },
   failedButton: { ...Tap, paddingHorizontal: Spacing.one },

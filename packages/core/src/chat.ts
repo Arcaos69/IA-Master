@@ -240,6 +240,43 @@ export function followBottom(following: boolean, previousY: number, y: number, d
   return following;
 }
 
+/**
+ * `followBottom` pour un événement de défilement réel. Deux cas n'apprennent rien sur ce qu'Antoine veut et ne
+ * changent donc pas le suivi : l'ouverture pas encore stabilisée (`pinned` : le contenu arrive en plusieurs fois, la
+ * liste peut reculer toute seule) et une liste masquée (`viewport` nul : sa position retombe à zéro).
+ */
+export function followScroll(
+  following: boolean,
+  pinned: boolean,
+  previousY: number,
+  y: number,
+  distance: number,
+  viewport: number,
+): boolean {
+  if (pinned || viewport <= 0) return following;
+  return followBottom(following, previousY, y, distance);
+}
+
+/**
+ * Que faire quand la hauteur de la discussion change ?
+ * `jump` : aller en bas sans animation ; `glide` : y glisser (une ligne de plus) ; `offer` : Antoine lit plus haut et
+ * du texte s'ajoute dessous, proposer d'y revenir ; `none` : ne rien faire.
+ * Pendant l'ouverture (`pinned`), tout changement de hauteur ramène en bas, sans animation.
+ */
+export function contentMove(
+  pinned: boolean,
+  following: boolean,
+  previous: number,
+  height: number,
+  reducedMotion: boolean,
+): 'jump' | 'glide' | 'offer' | 'none' {
+  if (height <= 0) return 'none';
+  if (following && pinned) return height === previous ? 'none' : 'jump';
+  if (height <= previous) return 'none';
+  if (following) return !reducedMotion && previous > 0 && height - previous < 160 ? 'glide' : 'jump';
+  return previous > 0 ? 'offer' : 'none';
+}
+
 /** Comme `revealStep`, à vitesse régulière : la fin d'une réponse s'écrit sans accélérer ni freiner. */
 export function finishStep(shown: number, total: number, elapsedMs: number, rate: number): number {
   if (shown >= total) return total;

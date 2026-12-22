@@ -9,7 +9,9 @@ import {
   buildWorkerContext,
   chatEffortFor,
   effortLabelFr,
+  effortShortFr,
   ideaProposalMessage,
+  masterEffort,
   MASTER_EFFORT,
   MASTER_MODEL,
   masterTitle,
@@ -38,6 +40,9 @@ test('un niveau de réflexion choisi à la main gagne ; l’ancien « high » au
   assert.equal(chatEffortFor({ kind: 'free', effort: 'high' }, 'opus'), 'high');
   assert.equal(chatEffortFor({ kind: 'free', effort: null }, 'opus'), null);
   assert.equal(effortLabelFr('medium'), 'Réflexion moyenne');
+  assert.equal(effortShortFr('medium'), 'Moyen');
+  assert.equal(effortShortFr(masterEffort(null, 'opus')), 'Moyen');
+  assert.equal(masterEffort({ effort: 'max' }, 'opus'), 'max');
 });
 
 test('Master et chantiers reçoivent la consigne de recherches ciblées', () => {

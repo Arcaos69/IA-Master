@@ -9,6 +9,7 @@ import { Accent } from '@/constants/theme';
 import type { LevelRef } from '@/lib/dictation';
 
 const WAVE_HEIGHTS = [6, 12, 18, 12, 6];
+// Même épaisseur de trait que les autres icônes de la zone de saisie.
 
 /** Icône « conversation vocale » : cinq barres de hauteurs différentes, comme une onde. */
 export function VoiceIcon({ color }: { color: string }) {
@@ -120,7 +121,7 @@ export function VoiceOrb({
 
 const styles = StyleSheet.create({
   waveIcon: { width: 22, height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2 },
-  waveBar: { width: 3, borderRadius: 2 },
+  waveBar: { width: 2, borderRadius: 1 },
   pauseHost: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   slash: { position: 'absolute', width: 26, height: 2, borderRadius: 1, transform: [{ rotate: '-45deg' }] },
   cross: { position: 'absolute', width: 24, height: 2.5, borderRadius: 1 },

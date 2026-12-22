@@ -1,11 +1,13 @@
 // Zone de saisie d'une discussion, façon claude.ai : un seul cadre arrondi (pièces jointes, texte, puis la rangée
-// « + », choix de l'IA, micro, Envoyer/Arrêter). Pendant la dictée, la rangée devient ✕, onde + chrono, ✓.
+// « + », pastille de l'IA, micro, et un bouton principal : conversation vocale ou Envoyer, plus Arrêter pendant une
+// réponse). Pendant la dictée, la rangée devient ✕, onde + chrono, ✓.
 import {
   ACCEPTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
   enterAction,
   MAX_ATTACHMENTS,
   type Attachment,
+  type ChatEffort,
   type ChatTarget,
 } from '@ia-master/core';
 import * as DocumentPicker from 'expo-document-picker';
@@ -26,6 +28,7 @@ import Animated, { ReduceMotion, ZoomIn, ZoomOut } from 'react-native-reanimated
 
 import { AiPicker } from '@/components/ai-picker';
 import { ComposerAttachments } from '@/components/composer-attachments';
+import { ArrowUpIcon, CheckIcon, CrossIcon, PlusIcon } from '@/components/composer-icons';
 import { DictationStatus, DictationWave, MicIcon } from '@/components/dictation-parts';
 import { ThemedText } from '@/components/themed-text';
 import { VoiceIcon } from '@/components/voice-parts';
@@ -39,7 +42,7 @@ import { speechOutputAvailable } from '@/lib/voice-speech';
 import { useFilePaste } from '@/lib/web-files';
 
 const isWeb = Platform.OS === 'web';
-const FRAME_RADIUS = 18;
+const FRAME_RADIUS = 26;
 /** Le champ grandit avec le texte jusqu'à cette part de la hauteur de l'écran, puis défile. */
 const MAX_HEIGHT_RATIO = 0.4;
 const MIN_INPUT_HEIGHT = 28;
@@ -83,7 +86,8 @@ type Props = {
   enginesLoading: boolean;
   choice: { key: string; model: string } | null;
   onChoice: (choice: { key: string; model: string }) => void;
-  effortLabel?: string;
+  /** Niveau de réflexion affiché dans la pastille de l'IA (seulement quand il est imposé). */
+  effort?: ChatEffort;
   /** Le choix de l'IA propose d'en ajouter une. */
   canAddAi?: boolean;
   quickActions?: readonly QuickAction[];
@@ -94,8 +98,7 @@ type Props = {
 
 export function Composer({ inputRef, ...p }: Props) {
   const theme = useTheme();
-  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
-  const narrow = screenWidth < 480;
+  const { height: screenHeight } = useWindowDimensions();
   const maxHeight = Math.round(screenHeight * MAX_HEIGHT_RATIO);
   const full = p.files.length + p.pending.length >= MAX_ATTACHMENTS;
   useFilePaste(inputRef, !p.disabled, p.onFiles);
@@ -159,6 +162,11 @@ export function Composer({ inputRef, ...p }: Props) {
   }
 
   const queueing = p.active || p.sending;
+  // Un seul bouton principal : conversation vocale tant qu'il n'y a rien à envoyer, Envoyer sinon.
+  // Pendant une réponse, Arrêter reste là et Envoyer apparaît à côté dès qu'il y a quelque chose.
+  const hasContent = !!p.text.trim() || p.files.length > 0 || p.pending.length > 0;
+  const showVoice = !queueing && !hasContent && !!p.onVoice && dictation.supported && speechOutputAvailable();
+  const showSend = p.active ? hasContent : !showVoice;
   const noTarget = !p.enginesLoading && p.targets.length === 0;
 
   return (
@@ -193,10 +201,8 @@ export function Composer({ inputRef, ...p }: Props) {
               aria-label="Annuler la dictée"
               onPress={dictation.cancel}
               style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-              <View style={[styles.round, { borderColor: theme.border }]}>
-                <ThemedText themeColor="textSecondary" style={styles.cross}>
-                  ✕
-                </ThemedText>
+              <View style={[styles.round, { backgroundColor: theme.backgroundSelected }]}>
+                <CrossIcon color={theme.text} />
               </View>
             </Pressable>
             {dictation.statusText ? (
@@ -210,8 +216,8 @@ export function Composer({ inputRef, ...p }: Props) {
                 aria-label="Arrêter la dictée"
                 onPress={dictation.stop}
                 style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-                <View style={styles.send}>
-                  <ThemedText style={styles.check}>✓</ThemedText>
+                <View style={[styles.round, styles.main]}>
+                  <CheckIcon color={Accent.onPrimary} />
                 </View>
               </Pressable>
             )}
@@ -225,14 +231,11 @@ export function Composer({ inputRef, ...p }: Props) {
                 onPress={pickFiles}
                 disabled={p.disabled || full}
                 style={({ pressed }) => [styles.touch, (p.disabled || full) && styles.off, pressed && styles.pressed]}>
-                <View style={[styles.round, { borderColor: theme.border }]}>
-                  <ThemedText type="heading" themeColor="textSecondary" style={styles.plus}>
-                    +
-                  </ThemedText>
+                <View style={[styles.round, { backgroundColor: theme.backgroundSelected }]}>
+                  <PlusIcon color={theme.textSecondary} />
                 </View>
               </Pressable>
-              {/* Téléphone : le niveau de réflexion passe sous le choix de l'IA, sinon le bouton est écrasé. */}
-              <View style={[styles.choice, narrow && styles.choiceNarrow]}>
+              <View style={styles.choice}>
                 {noTarget ? (
                   <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
                     Aucune IA prête.{' '}
@@ -241,13 +244,8 @@ export function Composer({ inputRef, ...p }: Props) {
                     </Link>
                   </ThemedText>
                 ) : (
-                  <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} canAddAi={p.canAddAi} />
+                  <AiPicker compact targets={p.targets} choice={p.choice} onChange={p.onChoice} canAddAi={p.canAddAi} effort={p.effort} />
                 )}
-                {p.effortLabel ? (
-                  <ThemedText type="label" themeColor="textSecondary">
-                    {p.effortLabel}
-                  </ThemedText>
-                ) : null}
               </View>
             </View>
             <View style={styles.actions}>
@@ -257,16 +255,9 @@ export function Composer({ inputRef, ...p }: Props) {
                   aria-label="Dicter un message"
                   onPress={dictation.start}
                   style={({ pressed }) => [styles.touch, !dictation.supported && styles.off, pressed && styles.pressed]}>
-                  <MicIcon color={theme.textSecondary} />
-                </Pressable>
-              )}
-              {p.onVoice && dictation.supported && speechOutputAvailable() && (
-                <Pressable
-                  role="button"
-                  aria-label="Conversation vocale"
-                  onPress={p.onVoice}
-                  style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-                  <VoiceIcon color={theme.textSecondary} />
+                  <View style={[styles.round, { backgroundColor: theme.backgroundSelected }]}>
+                    <MicIcon color={theme.textSecondary} />
+                  </View>
                 </Pressable>
               )}
               {p.active && (
@@ -278,29 +269,46 @@ export function Composer({ inputRef, ...p }: Props) {
                     aria-label="Arrêter la réponse"
                     onPress={p.onStop}
                     style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-                    <View style={styles.send}>
+                    <View style={[styles.round, styles.main]}>
                       <View style={styles.stopSquare} />
                     </View>
                   </Pressable>
                 </Animated.View>
               )}
+              {showVoice && (
+                <Animated.View key="voice" entering={ZoomIn.duration(140).reduceMotion(ReduceMotion.System)}>
+                  <Pressable
+                    role="button"
+                    aria-label="Conversation vocale"
+                    onPress={p.onVoice}
+                    style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
+                    <View style={[styles.round, styles.main]}>
+                      <VoiceIcon color={Accent.onPrimary} />
+                    </View>
+                  </Pressable>
+                </Animated.View>
+              )}
               {/* Pendant une réponse ou un envoi, le même bouton met le message en file d'attente. */}
-              <Pressable
-                role="button"
-                aria-label={queueing ? 'Mettre en file d’attente (Ctrl + Entrée)' : SEND_LABEL}
-                {...(isWeb ? ({ title: SEND_LABEL } as object) : null)}
-                onPress={onSendPress}
-                onLongPress={() => send(true)}
-                disabled={!p.canSend || (p.sending && !queueing)}
-                style={({ pressed }) => [styles.touch, !p.canSend && styles.off, pressed && styles.pressed]}>
-                <View style={styles.send}>
-                  {p.sending && !p.canSend ? (
-                    <ActivityIndicator color={Accent.onPrimary} />
-                  ) : (
-                    <ThemedText style={styles.arrow}>↑</ThemedText>
-                  )}
-                </View>
-              </Pressable>
+              {showSend && (
+                <Animated.View key="send" entering={ZoomIn.duration(140).reduceMotion(ReduceMotion.System)}>
+                  <Pressable
+                    role="button"
+                    aria-label={queueing ? 'Mettre en file d’attente (Ctrl + Entrée)' : SEND_LABEL}
+                    {...(isWeb ? ({ title: SEND_LABEL } as object) : null)}
+                    onPress={onSendPress}
+                    onLongPress={() => send(true)}
+                    disabled={!p.canSend || (p.sending && !queueing)}
+                    style={({ pressed }) => [styles.touch, !p.canSend && styles.off, pressed && styles.pressed]}>
+                    <View style={[styles.round, styles.main]}>
+                      {p.sending && !p.canSend ? (
+                        <ActivityIndicator color={Accent.onPrimary} />
+                      ) : (
+                        <ArrowUpIcon color={Accent.onPrimary} />
+                      )}
+                    </View>
+                  </Pressable>
+                </Animated.View>
+              )}
             </View>
           </View>
         )}
@@ -316,54 +324,34 @@ const styles = StyleSheet.create({
   frame: {
     borderWidth: 1,
     borderRadius: FRAME_RADIUS,
-    paddingHorizontal: Spacing.three,
-    paddingTop: Spacing.three - Spacing.one,
-    paddingBottom: Spacing.two,
-    gap: Spacing.two,
+    padding: Spacing.two,
+    gap: Spacing.three - Spacing.one,
   },
   input: {
     fontSize: 16,
     fontFamily: Fonts.body,
-    paddingVertical: 0,
-    paddingHorizontal: 0,
+    paddingTop: Spacing.one,
+    paddingBottom: 0,
+    paddingHorizontal: Spacing.two,
     minWidth: 0,
     ...(isWeb ? ({ outlineStyle: 'none' } as object) : null),
   },
   toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   tools: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minWidth: 0 },
-  choice: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  choiceNarrow: { flexDirection: 'column', alignItems: 'flex-start', gap: Spacing.half },
-  // Zone touchable de 44 px autour d'un rond de 36 px.
+  choice: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
+  // Zone touchable de 44 px autour d'un rond de 40 px.
   touch: {
     width: Touch,
     height: Touch,
-    margin: -Spacing.one,
+    margin: -Spacing.half,
     alignItems: 'center',
     justifyContent: 'center',
     ...(isWeb ? ({ transitionProperty: 'opacity, transform', transitionDuration: '120ms' } as object) : null),
   },
-  round: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  plus: { lineHeight: 24 },
-  cross: { fontSize: 16, lineHeight: 20 },
+  round: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  main: { backgroundColor: Accent.primary },
   actions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  check: { color: Accent.onPrimary, fontFamily: Fonts.bold, fontSize: 18, lineHeight: 22 },
   noAi: { flexShrink: 1 },
-  send: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: Accent.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  arrow: { color: Accent.onPrimary, fontFamily: Fonts.bold, fontSize: 20, lineHeight: 24 },
   stopSquare: { width: 12, height: 12, borderRadius: 2, backgroundColor: Accent.onPrimary },
   off: { opacity: 0.4 },
   pressed: { opacity: 0.7, transform: [{ scale: 0.92 }] },
