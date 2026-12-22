@@ -300,24 +300,39 @@ async function parcoursQuestion() {
   );
   await etape('les autres choix de la carte ne sont plus cliquables', async () => {
     // Le rendu pose aria-disabled="true" (et disabled) sur tous les choix une fois la réponse donnée : on lit les deux.
-    const boutons = await carte.getByRole('button').evaluateAll((els) =>
-      els
-        .filter((el) => el.checkVisibility())
-        .map((el) => ({
-          nom: el.getAttribute('aria-label') || el.textContent || '',
-          desactive: el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled') || el.disabled === true,
-        })),
-    );
-    const resume = JSON.stringify(boutons, null, 2);
-    const mien = boutons.filter((b) => b.nom === `Ta réponse : ${conseille}`);
-    if (mien.length !== 1) throw new Error(`Attendu un seul bouton « Ta réponse : ${conseille} ». Boutons de la carte : ${resume}`);
-    const autres = boutons.filter((b) => b !== mien[0]);
-    if (autres.length < 2) throw new Error(`Attendu au moins 2 autres choix. Boutons de la carte : ${resume}`);
-    const actifs = autres.filter((b) => !b.desactive);
-    if (actifs.length) throw new Error(`Des choix sont encore cliquables. Boutons de la carte : ${resume}`);
+    // La carte change d'état juste après l'appui (envoi, relecture) : on relit jusqu'à ce que TOUT soit juste, au plus 15 s,
+    // et l'échec montre la dernière lecture. Rien n'est assoupli : la condition finale est la même qu'avant.
+    const lire = () =>
+      carte.getByRole('button').evaluateAll((els) =>
+        els
+          .filter((el) => el.checkVisibility())
+          .map((el) => ({
+            nom: el.getAttribute('aria-label') || el.textContent || '',
+            desactive: el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled') || el.disabled === true,
+          })),
+      );
+    const probleme = (boutons) => {
+      const mien = boutons.filter((b) => b.nom === `Ta réponse : ${conseille}`);
+      if (mien.length !== 1) return `Attendu un seul bouton « Ta réponse : ${conseille} ».`;
+      const autres = boutons.filter((b) => b !== mien[0]);
+      if (autres.length < 2) return 'Attendu au moins 2 autres choix.';
+      if (autres.some((b) => !b.desactive)) return 'Des choix sont encore cliquables.';
+      return null;
+    };
+    const fin = Date.now() + 15_000;
+    let boutons = await lire();
+    while (probleme(boutons) && Date.now() < fin) {
+      await page.waitForTimeout(100);
+      boutons = await lire();
+    }
+    const erreur = probleme(boutons);
+    if (erreur) throw new Error(`${erreur} Boutons de la carte : ${JSON.stringify(boutons, null, 2)}`);
   });
+  await etape('la réponse est partie : la carte n’affiche plus « Envoi… »', () =>
+    carte.getByText('Envoi…').filter({ visible: true }).first().waitFor({ state: 'hidden', timeout: 15_000 }),
+  );
   await etape('le message « Réponse à ta question… » n’est pas une bulle', async () => {
-    await page.waitForTimeout(500);
+    // Une fois la réponse relue (plus d'« Envoi… »), le vrai message est là : s'il devait faire une bulle, elle y serait.
     const n = await page.getByText(`Réponse à ta question « ${question} »`).count();
     if (n !== 0) throw new Error(`${n} élément(s) affichent encore le message de réponse`);
   });
