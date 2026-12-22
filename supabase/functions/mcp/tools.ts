@@ -1,4 +1,5 @@
-// Outils exposés aux IA via MCP. Tous passent par le client Supabase de l'utilisateur (RLS).
+// Outils exposés aux IA via MCP. Lectures et suivi passent par le client Supabase de l'utilisateur (RLS) ; les textes
+// repris dans les consignes et le dépôt sont écrits par le serveur (ecriture.ts).
 import {
   AI_PROVIDERS,
   buildProjectContext,
@@ -9,6 +10,8 @@ import {
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+
+import type { Ecriture } from './ecriture.ts';
 
 type Db = SupabaseClient<Database>;
 
@@ -36,7 +39,7 @@ async function loadProject(db: Db, projectId: string) {
   return { project: project.data, tasks: tasks.data, notes: notes.data };
 }
 
-export function registerTools(server: McpServer, db: Db) {
+export function registerTools(server: McpServer, db: Db, ecrire: Ecriture) {
   server.registerTool(
     'lister_projets',
     {
@@ -147,9 +150,7 @@ export function registerTools(server: McpServer, db: Db) {
       annotations: { readOnlyHint: false },
     },
     async ({ projet_id, titre, contenu, tache_id }) => {
-      const { error } = await db
-        .from('notes')
-        .insert({ project_id: projet_id, title: titre, body: contenu, task_id: tache_id ?? null });
+      const { error } = await ecrire.ajouterNote({ project_id: projet_id, title: titre, body: contenu, task_id: tache_id ?? null });
       fail(error);
       return text('Note ajoutée.');
     },
@@ -169,11 +170,7 @@ export function registerTools(server: McpServer, db: Db) {
       annotations: { readOnlyHint: false },
     },
     async ({ projet_id, titre, type, description }) => {
-      const { data, error } = await db
-        .from('tasks')
-        .insert({ project_id: projet_id, title: titre, kind: type, description: description ?? '' })
-        .select('id')
-        .single();
+      const { data, error } = await ecrire.creerTache({ project_id: projet_id, title: titre, kind: type, description: description ?? '' });
       fail(error);
       return json({ tache_id: data.id });
     },
@@ -199,17 +196,13 @@ export function registerTools(server: McpServer, db: Db) {
       annotations: { readOnlyHint: false },
     },
     async ({ nom, objectif, contexte, couleur, depot_github }) => {
-      const { data, error } = await db
-        .from('projects')
-        .insert({
-          name: nom,
-          goal: objectif ?? '',
-          context_summary: contexte ?? '',
-          color: couleur ?? 'ocre',
-          repo_url: depot_github ?? '',
-        })
-        .select('id')
-        .single();
+      const { data, error } = await ecrire.creerProjet({
+        name: nom,
+        goal: objectif ?? '',
+        context_summary: contexte ?? '',
+        color: couleur ?? 'ocre',
+        repo_url: depot_github ?? '',
+      });
       fail(error);
       return json({ projet_id: data.id });
     },
@@ -242,7 +235,7 @@ export function registerTools(server: McpServer, db: Db) {
         ...(depot_github !== undefined && { repo_url: depot_github }),
       };
       if (Object.keys(changes).length === 0) return text('Rien à modifier.');
-      const { error } = await db.from('projects').update(changes).eq('id', projet_id).select('id').single();
+      const { error } = await ecrire.modifierProjet(projet_id, changes);
       fail(error);
       return text('Projet modifié.');
     },

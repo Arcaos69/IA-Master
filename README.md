@@ -67,7 +67,9 @@ confirmés d'office, d'où la fermeture des inscriptions.
 ## Serveur MCP
 
 `supabase/functions/mcp` : outils `lister_projets`, `contexte_projet`, `prochaine_tache`, `deposer_resultat`,
-`ajouter_note`, `creer_tache`. Chaque appel utilise le jeton OAuth de l'utilisateur, donc la RLS s'applique.
+`ajouter_note`, `creer_tache`, `creer_projet`, `modifier_projet`. Chaque appel utilise le jeton OAuth de l'utilisateur
+(RLS), sauf les créations et la modification de projet : la base refuse à un connecteur d'écrire directement le dépôt et
+les textes repris dans les consignes, donc la fonction les écrit avec le rôle serveur, limitées à l'utilisateur identifié.
 
 ```bash
 cd supabase/functions/mcp && deno test --allow-env --allow-read .
