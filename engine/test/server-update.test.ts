@@ -6,6 +6,14 @@ import { installMissingTools } from '../src/server.ts';
 
 const here = new URL('.', import.meta.url).pathname;
 
+/** Copie le faux claude dans un dossier temporaire, avec le droit d'exécution (indépendant du bit git). */
+function fakeCopy(): string {
+  const copy = `${Deno.makeTempDirSync()}/claude`;
+  Deno.copyFileSync(`${here}fixtures/fake-claude-update.sh`, copy);
+  Deno.chmodSync(copy, 0o755);
+  return copy;
+}
+
 function cfg(claude: boolean): EngineConfig {
   return { claudeProfiles: claude ? [{ id: 'claude-1', label: 'Claude' }] : [], antigravity: false } as unknown as EngineConfig;
 }
@@ -16,7 +24,7 @@ async function withEnv(mode: string, fn: (o: { logFile: string; messages: string
   const keys = ['IA_MASTER_CLAUDE_CMD', 'FAKE_LOG', 'FAKE_VERSION_FILE', 'FAKE_UPDATE_MODE'];
   const saved = keys.map((k) => [k, Deno.env.get(k)] as const);
   Deno.writeTextFileSync(`${dir}/version`, '2.1.0\n');
-  Deno.env.set('IA_MASTER_CLAUDE_CMD', `${here}fixtures/fake-claude-update.sh`);
+  Deno.env.set('IA_MASTER_CLAUDE_CMD', fakeCopy());
   Deno.env.set('FAKE_LOG', `${dir}/log`);
   Deno.env.set('FAKE_VERSION_FILE', `${dir}/version`);
   Deno.env.set('FAKE_UPDATE_MODE', mode);
@@ -72,7 +80,18 @@ Deno.test('serveur : délai dépassé → journalisé, le démarrage continue', 
   });
 });
 
-Deno.test('serveur : claude absent → installation (pas de mise à jour), comme avant', async () => {
+Deno.test('serveur : claude absent → installation (pas de mise à jour), comme avant', async (t) => {
+  // resolveCommand regarde aussi /usr/local/bin et /opt/homebrew/bin : un vrai claude là fausserait le test.
+  if (['/usr/local/bin/claude', '/opt/homebrew/bin/claude'].some((p) => {
+    try {
+      return Deno.statSync(p).isFile;
+    } catch {
+      return false;
+    }
+  })) {
+    await t.step('ignoré : un claude système existe sur cette machine', () => {});
+    return;
+  }
   const dir = Deno.makeTempDirSync();
   const bin = `${dir}/bin`;
   Deno.mkdirSync(bin);
@@ -80,7 +99,7 @@ Deno.test('serveur : claude absent → installation (pas de mise à jour), comme
   // Faux curl : l'« installateur » dépose un faux claude dans ~/.local/bin.
   Deno.writeTextFileSync(
     `${bin}/curl`,
-    `#!/bin/bash\necho 'mkdir -p "$HOME/.local/bin"; cp "${here}fixtures/fake-claude-update.sh" "$HOME/.local/bin/claude"'\n`,
+    `#!/bin/bash\necho 'mkdir -p "$HOME/.local/bin"; cp "${fakeCopy()}" "$HOME/.local/bin/claude"'\n`,
   );
   Deno.chmodSync(`${bin}/curl`, 0o755);
   const keys = ['IA_MASTER_CLAUDE_CMD', 'HOME', 'PATH', 'FAKE_LOG'];
