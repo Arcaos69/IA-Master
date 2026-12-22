@@ -29,13 +29,14 @@ export function weekActivity(
 ): ActivityDay[] {
   const out: ActivityDay[] = [];
   const index = new Map<string, ActivityDay>();
+  // On recule en jours de calendrier depuis midi UTC de la date locale : retirer 24 h à « maintenant »
+  // sautait un jour juste après un changement d'heure.
+  const [y, m, dd] = dayKey(now, timeZone).split('-').map(Number);
+  const noon = Date.UTC(y, m - 1, dd, 12);
   for (let i = days - 1; i >= 0; i--) {
-    // Midi UTC du jour visé : évite les sauts d'heure d'été.
-    const d = new Date(now.getTime() - i * 86_400_000);
-    const key = dayKey(d, timeZone);
-    if (index.has(key)) continue;
-    const [y, m, dd] = key.split('-').map(Number);
-    const weekday = new Date(Date.UTC(y, m - 1, dd, 12)).getUTCDay();
+    const d = new Date(noon - i * 86_400_000);
+    const key = d.toISOString().slice(0, 10);
+    const weekday = d.getUTCDay();
     const day = { key, letter: LETTERS[weekday], count: 0, isToday: i === 0 };
     index.set(key, day);
     out.push(day);

@@ -382,7 +382,14 @@ export async function runChantier(
       endFocus: deps.endFocus,
     },
     signal,
-  );
+  ).catch(async (e) => {
+    // Panne hors de la réponse elle-même (base injoignable…) : sans cela le message reste « en cours » jusqu'au
+    // redémarrage du moteur, et la mise à jour automatique l'attend.
+    await deps.jobStore
+      .updateMessage(job.id, { status: 'error', error: e instanceof Error ? e.message : String(e) })
+      .catch(() => {});
+    throw e;
+  });
   // Compte presque au bout : rien n'est committé ni poussé, le dossier et les modifications restent tels quels pour la reprise.
   if (outcome === 'scheduled' && !signal.aborted) return { kind: 'paused' };
   if (signal.aborted || seen.status === 'cancelled') return { kind: 'cancelled' };

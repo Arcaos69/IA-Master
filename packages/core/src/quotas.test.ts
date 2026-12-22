@@ -76,6 +76,15 @@ test('compte Claude conseillé : pas bloqué, puis le moins chargé', () => {
   assert.equal(bestClaudeAccount([...r, reading({ profile_id: 'claude-1', status: 'rejected' })].slice(1), ids, now), null);
 });
 
+test('compte Claude conseillé : un crédit supplémentaire refusé ne rend pas le compte plein', () => {
+  const r = [
+    reading({ profile_id: 'claude-1', used_pct: 20 }),
+    reading({ profile_id: 'claude-1', window: 'overage', status: 'rejected' }),
+    reading({ profile_id: 'claude-2', used_pct: 70 }),
+  ];
+  assert.equal(bestClaudeAccount(r, ['claude-1', 'claude-2'], now), 'claude-1');
+});
+
 // ---------------------------------------------------------------------------
 // decideClaudeAccount
 // ---------------------------------------------------------------------------
