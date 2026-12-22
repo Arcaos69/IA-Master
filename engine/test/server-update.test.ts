@@ -95,11 +95,23 @@ Deno.test('serveur : claude absent → installation (pas de mise à jour), comme
   const dir = Deno.makeTempDirSync();
   const bin = `${dir}/bin`;
   Deno.mkdirSync(bin);
-  Deno.symlinkSync('/bin/bash', `${bin}/bash`);
+  // PATH ne contient que ce dossier : on y lie les seules commandes externes du faux installateur (bash, cp).
+  for (const tool of ['bash', 'cp']) {
+    const real = ['/bin', '/usr/bin'].map((d) => `${d}/${tool}`).find((p) => {
+      try {
+        return Deno.statSync(p).isFile;
+      } catch {
+        return false;
+      }
+    });
+    if (!real) throw new Error(`${tool} introuvable dans /bin ou /usr/bin`);
+    Deno.symlinkSync(real, `${bin}/${tool}`);
+  }
+  Deno.mkdirSync(`${dir}/.local/bin`, { recursive: true });
   // Faux curl : l'« installateur » dépose un faux claude dans ~/.local/bin.
   Deno.writeTextFileSync(
     `${bin}/curl`,
-    `#!/bin/bash\necho 'mkdir -p "$HOME/.local/bin"; cp "${fakeCopy()}" "$HOME/.local/bin/claude"'\n`,
+    `#!/bin/bash\necho 'cp "${fakeCopy()}" "$HOME/.local/bin/claude"'\n`,
   );
   Deno.chmodSync(`${bin}/curl`, 0o755);
   const keys = ['IA_MASTER_CLAUDE_CMD', 'HOME', 'PATH', 'FAKE_LOG'];
