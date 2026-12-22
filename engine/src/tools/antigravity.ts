@@ -91,7 +91,7 @@ function resultEvents(r: Record<string, unknown>): ToolEvent[] {
 export function explainAntigravityError(raw: string): string {
   const t = raw.toLowerCase();
   if (/authentication required|not signed in|login|unauthenticated|credentials/.test(t)) {
-    return 'Antigravity n’est pas connecté à ton compte Google sur ton PC. Relance le moteur et choisis « Connecter mes comptes ».';
+    return 'Antigravity n’est pas connecté à ton compte Google. Reconnecte-le dans Réglages, « Mon serveur IA » (moteur sur ton PC : relance-le et choisis « Connecter mes comptes »).';
   }
   if (/quota|rate limit|resource_exhausted|limit/.test(t)) {
     return `Limite d’utilisation de ton abonnement Google atteinte pour l’instant. (${raw.trim().slice(0, 200)})`;

@@ -12,7 +12,6 @@ import {
   type Chat,
   type ChatMessage,
   type Engine,
-  MASTER_EFFORT,
   MASTER_MODEL,
   masterEffortFor,
   masterTitle,
@@ -115,7 +114,7 @@ export async function createChat(scope: { projectId?: string; taskId?: string } 
 /**
  * Le Master d'un projet (une seule conversation par projet) : créé au premier passage, contexte remis à jour à chaque
  * ouverture (il ne sert qu'au début d'une session de l'outil). Un nouveau Master prend l'IA choisie dans Réglages ; sans
- * choix : Claude Opus, effort élevé, comme l'ancien pilotage. Un Master déjà créé n'est pas modifié.
+ * choix : Claude Opus, effort moyen. Un Master déjà créé n'est pas modifié.
  */
 export async function getOrCreateMasterChat(projectId: string): Promise<Chat> {
   const db = client();
@@ -144,7 +143,7 @@ export async function getOrCreateMasterChat(projectId: string): Promise<Chat> {
     .insert({
       project_id: projectId,
       kind: 'master',
-      effort: claude ? (saved ? masterEffortFor(model) : MASTER_EFFORT) : null,
+      effort: claude ? masterEffortFor(model) : null,
       model,
       title: masterTitle(project),
       system_context: systemContext,

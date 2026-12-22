@@ -97,8 +97,8 @@ Deno.test('Master sur Groq : accepté, historique et contexte transmis, aucun ni
   assertStringIncludes(req.prompt, 'Tu ne peux PAS lire le code du projet');
 });
 
-Deno.test('Master sur Claude : le niveau de réflexion suit le modèle (Opus élevé, Sonnet moyen), comme avant', async () => {
-  for (const [model, effort] of [['opus', 'high'], ['sonnet', 'medium']] as const) {
+Deno.test('Master sur Claude : réflexion moyenne, avec Opus comme avec Sonnet', async () => {
+  for (const [model, effort] of [['opus', 'medium'], ['sonnet', 'medium']] as const) {
     const { job, store } = masterJob(claude, model);
     const calls: ToolRequest[] = [];
     await processJob(

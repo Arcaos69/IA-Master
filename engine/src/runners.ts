@@ -86,7 +86,7 @@ type DevTools = () => Promise<string[]>;
 
 async function runClaude(req: ToolRequest, devTools: DevTools, browser: Browser): Promise<{ error?: string }> {
   const tool = resolveCommand('claude');
-  if (!tool) return { error: 'Claude Code n’est pas installé sur ton PC.' };
+  if (!tool) return { error: 'Claude Code n’est pas installé sur la machine du moteur.' };
   Deno.mkdirSync(req.cwd, { recursive: true });
   const worker = req.mode === 'worker';
   const toolDirs = worker ? await waitForTools(devTools, req.signal) : [];
@@ -129,7 +129,7 @@ const MAX_INLINE_PROMPT = 6000;
 
 async function runAntigravity(req: ToolRequest, devTools: DevTools): Promise<{ error?: string }> {
   const tool = resolveCommand('agy');
-  if (!tool) return { error: 'Antigravity CLI n’est pas installé sur ton PC.' };
+  if (!tool) return { error: 'Antigravity CLI n’est pas installé sur la machine du moteur.' };
   const worker = req.mode === 'worker';
   // Un chantier ne se lance qu'avec les options d'écriture choisies par le serveur : jamais d'options devinées.
   const workerArgs = worker ? antigravityWorkerArgs() : undefined;

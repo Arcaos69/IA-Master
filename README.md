@@ -75,7 +75,7 @@ cd supabase/functions/mcp && deno test --allow-env --allow-read .
 
 ## Le Master et les chantiers
 
-La page d'un projet s'ouvre sur la conversation « Master » : Claude Opus (réflexion élevée) qui s'occupe de tout le
+La page d'un projet s'ouvre sur la conversation « Master » : Claude Opus (réflexion moyenne) qui s'occupe de tout le
 projet. Il discute avec Antoine, découpe le travail en **chantiers** (la table `tasks`), écrit le prompt de chacun et
 les lance lui-même sur le serveur : 2 sessions Claude Code au maximum en même temps, les autres attendent en file.
 Chaque chantier a sa branche `ia-master/<id>-<titre>`, sa PR et sa conversation de travail (lue en lecture).

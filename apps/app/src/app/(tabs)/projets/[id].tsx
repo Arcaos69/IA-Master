@@ -1,7 +1,8 @@
 import {
   aiName,
   chantierTone,
-  masterEffortFor,
+  type Chat,
+  masterEffortLabel,
   type Project,
   resolveAi,
   savedChoice,
@@ -32,7 +33,7 @@ const isWeb = Platform.OS === 'web';
 
 /**
  * La page d'un projet s'ouvre sur la conversation « Master » : l'IA choisie dans Réglages (sans choix : Claude Opus,
- * réflexion élevée) qui discute avec Antoine, découpe le travail en chantiers, lance Claude Code, relit les rapports et fusionne. Les infos du projet sont à côté
+ * réflexion moyenne) qui discute avec Antoine, découpe le travail en chantiers, lance Claude Code, relit les rapports et fusionne. Les infos du projet sont à côté
  * (grand écran) ou repliables au-dessus (téléphone).
  */
 export default function ProjetScreen() {
@@ -92,7 +93,7 @@ export default function ProjetScreen() {
           : 'Choisis d’abord le dépôt GitHub du projet (carte « GitHub »). Ensuite, dis au Master ce que tu veux faire : il s’occupe du reste.'
       }
       compactTop={!wide && isWeb}
-      header={<MasterHeader project={project.data} error={error} />}
+      header={<MasterHeader project={project.data} chat={master.data} error={error} />}
     />
   );
 
@@ -119,7 +120,7 @@ export default function ProjetScreen() {
 }
 
 /** En-tête de la conversation : retour aux projets, rôle du Master, alertes (dépôt manquant, chantiers qui attendent). */
-function MasterHeader({ project, error }: { project: Project; error: string | null }) {
+function MasterHeader({ project, chat, error }: { project: Project; chat: Chat; error: string | null }) {
   const color = projectColor(project.color);
   const { targets, loading } = useEngines();
   const choice = useAiChoice();
@@ -146,7 +147,7 @@ function MasterHeader({ project, error }: { project: Project; error: string | nu
                       ? aiName(resolved.profile, resolved.model).replace(/^Claude \d+/, 'Claude')
                       : aiName(resolved.profile, resolved.model)
                   }${
-                    resolved.profile.tool === 'claude' ? `, réflexion ${masterEffortFor(resolved.model) === 'high' ? 'élevée' : 'moyenne'}` : ''
+                    resolved.profile.tool === 'claude' ? `, ${masterEffortLabel(chat, resolved.model).toLowerCase()}` : ''
                   }. `
                 : ''}
             Il discute avec toi, écrit les prompts, lance Claude Code, relit les rapports et fusionne les PR.

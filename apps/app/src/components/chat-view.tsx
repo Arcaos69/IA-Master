@@ -39,7 +39,7 @@ import {
   type ReactionEmoji,
   MESSAGES_LOAD,
   MESSAGES_PAGE,
-  masterEffortFor,
+  masterEffortLabel,
   masterInitialChoice,
   questionState,
   savedChoice,
@@ -1015,9 +1015,7 @@ export function ChatView({
               effortLabel={
                 master
                   ? target?.profile.tool === 'claude'
-                    ? masterEffortFor(choice?.model) === 'high'
-                      ? 'Réflexion élevée'
-                      : 'Réflexion moyenne'
+                    ? masterEffortLabel(chat, choice?.model)
                     : undefined
                   : pilot?.effortLabel
               }
