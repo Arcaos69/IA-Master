@@ -15,6 +15,7 @@ import { runMasterActions } from './master-actions.ts';
 import type { QuotaWrite } from './quotas.ts';
 import { createRelaunch, startResumes, supabaseResumeStore } from './resumes.ts';
 import { claudeBusy } from './runners.ts';
+import { engineIsFree } from './auto-update.ts';
 import type { Db } from './supabase.ts';
 
 const HEARTBEAT_MS = 30_000;
@@ -122,6 +123,8 @@ export type EngineHandle = {
   stop: () => Promise<void>;
   /** Enregistre une mesure de quota en gardant le pourcentage déjà relevé (pour le « hello » du matin). */
   saveQuota: (q: QuotaWrite) => Promise<void>;
+  /** Rien ne tourne (chantier, réponse de chat, commande) : le serveur peut se redémarrer sans rien casser. */
+  isFree: () => Promise<boolean>;
 };
 
 export function startEngine(o: {
@@ -320,6 +323,7 @@ export function startEngine(o: {
 
   return {
     saveQuota: store.saveQuota,
+    isFree: () => engineIsFree({ db, engineId, runningIds: manager.runningIds, inFlight: () => running.size }),
     async stop() {
       stopped = true;
       timers.forEach(clearInterval);

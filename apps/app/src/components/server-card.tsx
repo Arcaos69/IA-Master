@@ -226,7 +226,7 @@ function ServerItem({
       )}
       {online && (
         <ThemedText type="small" themeColor="textSecondary">
-          « Mettre à jour » redémarre le serveur avec la dernière version du moteur et de Claude Code.
+          « Mettre à jour » redémarre le serveur avec la dernière version du moteur et de Claude Code. Le serveur se met aussi à jour tout seul quand rien ne tourne.
         </ThemedText>
       )}
       {!online && (

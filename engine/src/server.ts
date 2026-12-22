@@ -3,6 +3,8 @@
 // installe lui-même les outils officiels, et les comptes se connectent depuis l'app (Réglages).
 import type { EngineProfile } from '@ia-master/core';
 
+import { fetchPublishedVersion, fileAutoUpdateState, startAutoUpdate } from './auto-update.ts';
+import { BUILD_INFO } from './build-info.ts';
 import { type EngineConfig, loadConfig, saveConfig } from './config.ts';
 import { say, time } from './console.ts';
 import { defaultLoginSpec, defaultLogout, startCommands } from './commands.ts';
@@ -186,10 +188,33 @@ export async function runServer(): Promise<void> {
   browser.enable();
   void browser.ensure();
 
+  // Mise à jour automatique : nouveau moteur publié + rien ne tourne = redémarrage ; Claude Code toutes les 6 h.
+  const autoUpdate = startAutoUpdate({
+    currentVersion: BUILD_INFO.version,
+    fetchVersion: () => fetchPublishedVersion(supabaseSettings(cfg)!.url),
+    isFree: engine.isFree,
+    restart: () => setTimeout(() => stop(0), 500),
+    updateClaude: async () => {
+      const claude = resolveCommand('claude');
+      if (!claude) return false;
+      const before = await claudeVersion(claude);
+      await updateClaudeCode(claude, log);
+      const after = await claudeVersion(claude);
+      return !!before && !!after && before !== after;
+    },
+    redetect: async () => {
+      const list = await redetect();
+      await db.from('engines').update({ profiles: list, last_seen_at: new Date().toISOString() }).eq('id', engineId);
+    },
+    state: fileAutoUpdateState(),
+    log,
+  });
+
   let stopping = false;
   const stop = async (code = 0) => {
     if (stopping) return;
     stopping = true;
+    autoUpdate.stop();
     gemini.stop();
     hello.stop();
     await commands.stop().catch(() => {});
