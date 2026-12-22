@@ -224,6 +224,11 @@ function ServerItem({
           )}
         </View>
       )}
+      {online && (
+        <ThemedText type="small" themeColor="textSecondary">
+          « Mettre à jour » redémarre le serveur avec la dernière version du moteur et de Claude Code.
+        </ThemedText>
+      )}
       {!online && (
         <Button variant="secondary" label="Retirer ce serveur" onPress={() => act(() => deleteEngine(server.id))} />
       )}
