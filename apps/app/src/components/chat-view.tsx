@@ -600,10 +600,13 @@ export function ChatView({
           isFirst: entry.isFirst,
           attachments: entry.attachments,
         });
-        optimistic.patch(entry.id, { state: 'sent' });
         if (queuedId) updateQueue((q) => removeFromQueue(q, queuedId));
         refreshQuestions();
+        // Le vrai message est relu AVANT de passer le local à « sent » : un local « sent » sans vrai message en face n'est plus
+        // affiché, et la carte d'une question perdait un instant son « Ta réponse » (choix tous grisés, aucun coché).
+        // `reload` ne lève jamais d'erreur : l'envoi, déjà réussi, ne peut pas être marqué « Pas envoyé » par erreur.
         await reload();
+        optimistic.patch(entry.id, { state: 'sent' });
       } catch (e) {
         if (queuedId) {
           // Message de la file refusé : il reste en tête de la file (le message local disparaît), la file attend qu'Antoine la relance.
