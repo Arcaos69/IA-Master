@@ -3,10 +3,13 @@ import {
   claudeAccountNote,
   claudeFullestWindow,
   claudeUsageLine,
+  effortLabelFr,
+  effortShortFr,
   focusFromChoice,
   profileDetail,
   shortModelLabel,
   shortProfileLabel,
+  type ChatEffort,
   type ChatTarget,
   type QuotaReading,
 } from '@ia-master/core';
@@ -35,13 +38,15 @@ type Props = {
   compact?: boolean;
   /** Lien « + Ajouter une IA » (pas dans une conversation réservée à Claude). */
   canAddAi?: boolean;
+  /** Niveau de réflexion, affiché en gris à côté du modèle. */
+  effort?: ChatEffort;
 };
 
 /**
- * Choix de l'IA en un seul bouton compact (« Claude 1 · Opus ▾ »).
+ * Choix de l'IA en une seule pastille (« Opus Moyen » ; sur grand écran « Claude 1 · Opus Moyen »).
  * Le toucher ouvre la liste des comptes puis, pour le compte choisi, ses modèles.
  */
-export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props) {
+export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort }: Props) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
   const window = useWindowDimensions();
@@ -53,6 +58,10 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
   const summary = current
     ? `${shortProfileLabel(current.profile.label)}${model && model.id ? ` · ${shortModelLabel(model.label)}` : ''}`
     : 'Choisir une IA';
+  // Dans la pastille, le modèle d'abord ; sur téléphone le compte la quitte pour que le modèle ne soit pas coupé.
+  const modelName = model?.id ? shortModelLabel(model.label) : null;
+  const pill = current && modelName && window.width < 480 ? modelName : summary;
+  const offline = current && !current.online;
 
   const { readings, now } = useQuotas();
   const focus = focusFromChoice(useAiChoice().data);
@@ -183,20 +192,25 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi }: Props
       <Pressable
         role="button"
         aria-expanded={open}
-        aria-label={`IA : ${summary}. Changer`}
+        aria-label={`IA : ${summary}${effort ? `, ${effortLabelFr(effort).toLowerCase()}` : ''}${offline ? ', hors ligne' : ''}. Changer`}
         onPress={() => {
           setWarning(null);
           setOpen((v) => !v);
         }}
         style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-        <View style={[styles.trigger, { borderColor: theme.border }]}>
-          {current && <OnlineDot online={current.online} />}
-          <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
-            {summary}
-          </ThemedText>
-          <ThemedText type="small" style={{ color: theme.accentText }}>
-            {open ? '▴' : '▾'}
-          </ThemedText>
+        <View style={[styles.trigger, { backgroundColor: theme.backgroundSelected }]}>
+          {offline && <OnlineDot online={false} />}
+          {/* Faute de place, la réflexion passe à la ligne (rognée) avant que le nom ne soit tronqué. */}
+          <View style={[styles.triggerLine, { height: 20 * window.fontScale }]}>
+            <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
+              {pill}
+            </ThemedText>
+            {effort && (
+              <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                {effortShortFr(effort)}
+              </ThemedText>
+            )}
+          </View>
         </View>
       </Pressable>
     </View>
@@ -261,8 +275,8 @@ const styles = StyleSheet.create({
   wrapper: { gap: Spacing.two, alignItems: 'flex-start' },
   wrapperCompact: { position: 'relative', flexShrink: 1, minWidth: 0, maxWidth: '100%' },
   // Largeur chiffrée (pas de maxWidth en %, qui se mesurerait sur le petit bouton). Alignée sur le bord gauche de la
-  // zone de saisie (le bouton « + » prend 36 px et 8 px d'écart avant ce choix).
-  panelCompact: { position: 'absolute', bottom: '100%', left: -(36 + Spacing.two), marginBottom: Spacing.two, zIndex: 20 },
+  // zone de saisie (le bouton « + » prend 40 px et 8 px d'écart avant ce choix).
+  panelCompact: { position: 'absolute', bottom: '100%', left: -(40 + Spacing.two), marginBottom: Spacing.two, zIndex: 20 },
   panel: {
     alignSelf: 'stretch',
     borderWidth: 1,
@@ -286,18 +300,27 @@ const styles = StyleSheet.create({
   warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
   warningActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   models: { gap: Spacing.one },
-  // Zone touchable de 44 px autour d'un bouton de 36 px.
-  touch: { ...Tap, maxWidth: '100%', marginVertical: -Spacing.one },
+  // Zone touchable de 44 px autour d'une pastille de 40 px.
+  touch: { ...Tap, maxWidth: '100%', marginVertical: -Spacing.half },
   trigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
-    minHeight: 36,
+    minHeight: 40,
     maxWidth: '100%',
-    paddingHorizontal: Spacing.three,
-    borderRadius: Radius.medium,
-    borderWidth: 1,
+    paddingHorizontal: Spacing.three - Spacing.half,
+    borderRadius: 20,
   },
-  triggerText: { flexShrink: 1 },
+  // Une seule ligne visible (hauteur du texte « small ») : ce qui passe à la suivante est rogné.
+  triggerLine: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignContent: 'flex-start',
+    columnGap: 6,
+    overflow: 'hidden',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  triggerText: { flexShrink: 1, minWidth: 0 },
   pressed: { opacity: 0.7 },
 });

@@ -84,9 +84,26 @@ export function effortLabelFr(effort: ChatEffort): string {
   return EFFORT_LABELS[effort];
 }
 
-/** Niveau de réflexion affiché pour le Master (conversation pas encore chargée : le défaut). */
+const EFFORT_SHORT: Record<ChatEffort, string> = {
+  low: 'Léger',
+  medium: 'Moyen',
+  high: 'Élevé',
+  xhigh: 'Très élevé',
+  max: 'Maximal',
+};
+
+/** Version courte, pour la pastille de la zone de saisie (« Opus Moyen »). */
+export function effortShortFr(effort: ChatEffort): string {
+  return EFFORT_SHORT[effort];
+}
+
+/** Niveau de réflexion du Master (conversation pas encore chargée : le défaut). */
+export function masterEffort(chat: Pick<Chat, 'effort'> | null | undefined, model: string | null | undefined): ChatEffort {
+  return chatEffortFor({ kind: 'master', effort: chat?.effort ?? null }, model) ?? MASTER_EFFORT;
+}
+
 export function masterEffortLabel(chat: Pick<Chat, 'effort'> | null | undefined, model: string | null | undefined): string {
-  return effortLabelFr(chatEffortFor({ kind: 'master', effort: chat?.effort ?? null }, model) ?? MASTER_EFFORT);
+  return effortLabelFr(masterEffort(chat, model));
 }
 
 export function masterTitle(project: Pick<Project, 'name'>): string {
