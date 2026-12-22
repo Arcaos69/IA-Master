@@ -1,3 +1,0 @@
-__d(function(g,r,i,a,m,e,d){"use strict";Object.defineProperty(e,'__esModule',{value:!0}),Object.defineProperty(e,"default",{enumerable:!0,get:function(){return s}});var t=r(d[0]),n=r(d[1]),c=r(d[2]),o=r(d[3]);function s(){const s=(0,t.c)(4),{id:l,modele:u}=(0,n.useLocalSearchParams)();let f,_;return s[0]===Symbol.for("react.memo_cache_sentinel")?(f=(0,o.jsx)(n.Stack.Screen,{options:{title:"Discussion"}}),s[0]=f):f=s[0],s[1]!==l||s[2]!==u?(_=(0,o.jsxs)(o.Fragment,{children:[f,(0,o.jsx)(c.ChatView,{chatId:l,recommendedModelId:u})]}),s[1]=l,s[2]=u,s[3]=_):_=s[3],_}},767,[790,806,822,6]);
-//# sourceMappingURL=/_expo/static/js/web/[id]-93b6fd230a770a556aa87afdf00cf596.js.map
-//# debugId=70a0d6cc-7f86-494e-9cea-9cba3c3cc326

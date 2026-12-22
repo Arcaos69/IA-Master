@@ -1,3 +1,0 @@
-__d(function(g,r,i,a,m,e,d){"use strict";Object.defineProperty(e,'__esModule',{value:!0}),Object.defineProperty(e,"default",{enumerable:!0,get:function(){return o}});var t=r(d[0]),n=r(d[1]),c=r(d[2]);function o(){const o=(0,t.c)(1);let u;return o[0]===Symbol.for("react.memo_cache_sentinel")?(u=(0,c.jsx)(n.Redirect,{href:"/atelier"}),o[0]=u):u=o[0],u}},770,[790,806,6]);
-//# sourceMappingURL=/_expo/static/js/web/index-3ded3dc3864fcc4b17a66f44a744692c.js.map
-//# debugId=8401765f-f666-424d-96f8-6c8eef1a5daa
