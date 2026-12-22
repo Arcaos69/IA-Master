@@ -2,6 +2,7 @@ import {
   attachmentKind,
   canEditMessage,
   createDraft,
+  createLostSends,
   editNotices,
   followBottom,
   messagesRemovedByEdit,
@@ -153,6 +154,8 @@ function writeQueue(chatId: string, items: QueuedMessage[]) {
   }
 }
 const ACTIVE = ['pending', 'running', 'cancel_requested'];
+/** Envois échoués après le départ de l'écran (partagé entre les écrans : la discussion a pu être rouverte). */
+const lostSends = createLostSends(readDraft, writeDraft);
 
 type ChatViewProps = {
   chatId: string;
@@ -178,7 +181,12 @@ type ChatViewProps = {
   tint?: string;
 };
 
-export function ChatView({
+/** Une discussion = un écran neuf : aucun envoi, fichier ou choix d'IA ne passe de l'une à l'autre. */
+export function ChatView(props: ChatViewProps) {
+  return <ChatViewInner key={props.chatId} {...props} />;
+}
+
+function ChatViewInner({
   chatId,
   recommendedModelId,
   header,
@@ -364,6 +372,26 @@ export function ChatView({
   const hidden = hiddenCount(messages.length, visible.length, olderOnServer);
   const optimistic = useOptimisticMessages(chatId, messages, visible);
   const { items } = optimistic;
+  // Envoi échoué et écran quitté (avant ou après l'échec) : le message revient dans la zone de saisie de sa discussion.
+  // Placé après le brouillon : au départ, il est d'abord enregistré, puis complété.
+  const onScreen = useRef(true);
+  const locals = useRef(optimistic.locals);
+  useEffect(() => {
+    locals.current = optimistic.locals;
+  });
+  useEffect(() => {
+    onScreen.current = true;
+    const leave = lostSends.attach(chatId, (lost) => {
+      if (lost.text) draft.set(restoreToDraft(draft.get(), [], { id: '', ...lost, files: [] }).text);
+      setFiles((list) => restoreToDraft('', list, { id: '', text: '', files: lost.files }).files);
+    });
+    return () => {
+      onScreen.current = false;
+      leave();
+      for (const l of locals.current)
+        if (l.state === 'failed') lostSends.recover(l.chatId, { text: l.content, files: l.attachments });
+    };
+  }, [chatId, draft]);
   // Ce qui est déjà affiché ne s'anime plus jamais (seuls les nouveaux messages entrent en glissant).
   useEffect(() => {
     for (const it of items) {
@@ -625,7 +653,8 @@ export function ChatView({
           optimistic.remove(entry.id);
           setError(errorMessage(e));
           setPaused(true);
-        } else optimistic.patch(entry.id, { state: 'failed', error: errorMessage(e) });
+        } else if (onScreen.current) optimistic.patch(entry.id, { state: 'failed', error: errorMessage(e) });
+        else lostSends.recover(entry.chatId, { text: entry.content, files: entry.attachments });
       } finally {
         if (queuedId) setOutgoing((id) => (id === queuedId ? null : id));
         inFlight.current -= 1;

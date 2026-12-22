@@ -309,6 +309,43 @@ Deno.test('diffText : le diff n’est pas masqué (sinon un secret ne serait jam
   }
 });
 
+Deno.test('commitAll : les dossiers de construction non suivis sont écartés et journalisés, jamais un fichier déjà suivi', async () => {
+  const t = setup();
+  try {
+    const remote = await makeRemote(t.root);
+    const dir = `${t.root}/code`;
+    await cloneForChantier(t.git, { remote, dir, defaultBranch: 'main', branch: BRANCH, token: TOKEN, parent: t.root });
+    const write = (path: string, text = 'x\n') => {
+      Deno.mkdirSync(`${dir}/${path.slice(0, path.lastIndexOf('/') + 1)}`, { recursive: true });
+      Deno.writeTextFileSync(`${dir}/${path}`, text);
+    };
+    // Un dossier « build » déjà suivi est un vrai dossier du projet.
+    write('scripts/build/suivi.ts', 'un\n');
+    await sh(dir, 'add', '-A');
+    await sh(dir, 'commit', '-m', 'Dossier suivi');
+
+    const junk = ['apps/app/dist-analyse/a b.js', 'apps/app/dist-analyse/sous/b.js', 'dist/c.js', 'coverage/d.info', 'node_modules/e/index.js'];
+    for (const path of junk) write(path);
+    const kept = ['scripts/build/suivi.ts', 'scripts/build/nouveau.ts', 'src/distance/f.ts', 'src/build.ts', 'docs/coverage'];
+    write('scripts/build/suivi.ts', 'deux\n');
+    for (const path of kept.slice(1)) write(path);
+
+    const logs: string[] = [];
+    assertEquals(await conflictLeftovers(t.git, dir, 'main'), []);
+    assert(await commitAll(t.git, dir, 'Travail', (m: string) => logs.push(m)));
+    const committed = (await sh(dir, 'show', '--name-only', '--format=', 'HEAD')).split('\n').filter(Boolean).sort();
+    assertEquals(committed, [...kept].sort());
+    assertEquals(logs.length, 1);
+    assertStringIncludes(logs[0], 'apps/app/dist-analyse (2 fichiers)');
+    assertStringIncludes(logs[0], 'node_modules (1 fichier)');
+
+    // Il ne reste que des fichiers écartés : pas de commit, pas d'erreur.
+    assertFalse(await commitAll(t.git, dir, 'Vide'));
+  } finally {
+    t.clean();
+  }
+});
+
 Deno.test('findSecrets : jetons, clés et clés privées ajoutés dans le diff, jamais les lignes retirées ni le contexte', () => {
   const diff = [
     '--- a/.env',

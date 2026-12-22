@@ -416,7 +416,7 @@ export async function runChantier(
           `${leftovers.length > 20 ? ` et ${leftovers.length - 20} autres` : ''}. Rien n’a été committé ni poussé.`,
       );
     }
-    await commitAll(git, code,`${task.title}\n\nChantier IA Master ${shortId(task.id)}`);
+    await commitAll(git, code, `${task.title}\n\nChantier IA Master ${shortId(task.id)}`, (m) => deps.log(`↳ ${redact(m)}`));
     const ahead = await commitsAhead(git, code, defaultBranch);
     if (ahead === 0) {
       problems.push(`${aiLabel} n’a rien changé dans le dépôt : aucune branche poussée, aucune PR.`);

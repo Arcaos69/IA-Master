@@ -1,13 +1,13 @@
 // Bascule entre comptes Claude AVANT la limite, reprise programmée, chantier mis en pause (sans réseau, base en mémoire).
 import { chantierBranch, CLAUDE_SWITCH_SETTINGS, type ChatMessage, type EngineProfile, type QuotaReading, type ScheduledResume } from '@ia-master/core';
-import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
+import { assert, assertEquals, assertRejects, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { createChantierManager } from '../src/chantiers.ts';
 import type { GithubCall } from '../src/depot.ts';
 import { createGit } from '../src/git.ts';
 import { type ChatInfo, type JobStore, type MessagePatch, type NewResume, processJob, type ToolRequest, type ToolRunner } from '../src/job.ts';
 import type { ToolEvent } from '../src/events.ts';
-import { type ResumeStore, resumeTick } from '../src/resumes.ts';
+import { createRelaunch, RESUME_MESSAGE, type ResumeStore, resumeTick } from '../src/resumes.ts';
 import { memoryStore } from './fake-store.ts';
 import { makeRemote, waitFor } from './helpers.ts';
 
@@ -428,6 +428,34 @@ Deno.test('reprises : compte prévu absent → un autre compte Claude ; aucun co
   assertEquals(await resumeTick({ ...base, profiles: () => [claude1, gemini] }), 1);
   assertEquals(launched, ['claude-1']);
   assertEquals(all[0].etat, 'faite');
+});
+
+Deno.test('reprises Master : la demande de réponse échoue puis réussit → « Continue la tâche » une seule fois', async () => {
+  const mem = memoryStore();
+  // Base factice : la discussion est celle du Master, sans réponse en cours.
+  const query = (data: unknown) => {
+    const q = { select: () => q, eq: () => q, in: () => q, single: () => Promise.resolve({ data, error: null }), limit: () => Promise.resolve({ data: [], error: null }) };
+    return q;
+  };
+  const db = { from: (table: string) => query(table === 'chats' ? { kind: 'master', model: null } : null) };
+  const request = mem.store.requestMasterReply.bind(mem.store);
+  let fail = true;
+  mem.store.requestMasterReply = (...args) => fail ? Promise.reject(new Error('base en panne')) : request(...args);
+  const relaunch = createRelaunch({ db: db as unknown as Parameters<typeof createRelaunch>[0]['db'], store: mem.store, manager: { kick: () => {} }, engineId: 'engine-1' });
+  const resume = { chat_id: 'm1' } as ScheduledResume;
+  const sent = () => mem.messagesOf('m1').filter((m) => m.content === RESUME_MESSAGE).length;
+
+  await assertRejects(() => relaunch(resume, 'claude-1'));
+  fail = false;
+  await relaunch(resume, 'claude-1');
+  assertEquals(sent(), 1);
+  const reply = mem.messagesOf('m1').find((m) => m.role === 'assistant')!;
+  assertEquals(reply.status, 'pending');
+
+  // Une fois la réponse donnée, une reprise suivante renvoie bien le message.
+  reply.status = 'done';
+  await relaunch(resume, 'claude-1');
+  assertEquals(sent(), 2);
 });
 
 // ---------------------------------------------------------------------------

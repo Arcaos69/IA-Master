@@ -111,6 +111,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   const profileOf = new Map<string, string>();
   const runs = new Set<Promise<void>>();
   const watches = new Map<string, { since: number; next: number }>();
+  /** Fusions en train de démarrer : pas encore surveillées, mais pas abandonnées. */
+  const starting = new Set<string>();
   let timers: ReturnType<typeof setInterval>[] = [];
   let kickTimer: ReturnType<typeof setTimeout> | undefined;
   let ticking = false;
@@ -479,6 +481,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     try {
       await stopCancelled();
       await mergeTick();
+      await adoptMerging(deps.mergeRetryMs ?? RETRY_MS).catch((e) => log(`Fusions non vérifiées : ${safeError(e)}`));
       await announceMerged().catch((e) => log(`Fusions non annoncées : ${safeError(e)}`));
       if (running.size >= max) return;
       // Un serveur toujours allumé prend les chantiers ; un PC ne les prend que si aucun serveur n'est en ligne.
@@ -526,7 +529,13 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   // -------------------------------------------------------------------------
 
   async function attemptMerge(taskId: string): Promise<MergeAttempt> {
-    const reply = await deps.github({ action: 'merge', task_id: taskId, by: 'master' });
+    // Une erreur levée (réseau…) compte comme une panne ordinaire : sinon le chantier resterait « fusion ».
+    let reply: Awaited<ReturnType<typeof deps.github>>;
+    try {
+      reply = await deps.github({ action: 'merge', task_id: taskId, by: 'master' });
+    } catch (e) {
+      return { status: 'error', message: safeError(e) };
+    }
     if (!reply.ok) return { status: 'error', message: reply.message };
     const data = reply.data;
     const message = String(data.message ?? '');
@@ -538,6 +547,15 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   async function startMerge(task: Task): Promise<MergeAttempt> {
     const claimed = await store.moveTask(task.id, ['reported'], { run_state: 'merging' });
     if (!claimed) return { status: 'refused', code: 'busy', message: 'Ce chantier n’est plus en attente de fusion.' };
+    starting.add(claimed.id);
+    try {
+      return await finishStartMerge(claimed);
+    } finally {
+      starting.delete(claimed.id);
+    }
+  }
+
+  async function finishStartMerge(claimed: Task): Promise<MergeAttempt> {
     const result = await attemptMerge(claimed.id);
     if (result.status === 'waiting') {
       watches.set(claimed.id, { since: now(), next: now() + (deps.mergeRetryMs ?? RETRY_MS) });
@@ -552,36 +570,51 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     return result;
   }
 
-  /** Reprend les fusions qui attendent les tests. */
+  /** Reprend les fusions qui attendent les tests. La panne d'un chantier ne bloque pas les autres. */
   async function mergeTick(): Promise<void> {
     for (const [id, watch] of [...watches]) {
       if (now() < watch.next) continue;
       watch.next = now() + (deps.mergeRetryMs ?? RETRY_MS);
-      const task = await store.task(id);
-      if (!task || task.run_state !== 'merging') {
-        watches.delete(id);
-        if (task?.run_state === 'merged') await cleanup(id);
-        continue;
-      }
-      const result = await attemptMerge(id);
-      if (result.status === 'merged') {
-        watches.delete(id);
-        await store.moveTask(id, ['merging', 'reported'], { run_state: 'merged', attention: '' });
-        await cleanup(id);
-        await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event', await wakeAfterMerge(task));
-      } else if (result.status === 'refused') {
-        watches.delete(id);
-        await store.moveTask(id, ['merging'], { run_state: 'reported' });
-        await announce(task, `fusion refusée. ${result.message}`, 'event');
-      } else if (now() - watch.since > (deps.mergeGiveUpMs ?? GIVE_UP_MS)) {
-        watches.delete(id);
-        await store.moveTask(id, ['merging'], { run_state: 'reported' });
-        await announce(
-          task,
-          `la fusion est abandonnée : les tests ne se sont pas terminés après ${Math.round((deps.mergeGiveUpMs ?? GIVE_UP_MS) / 60_000)} minutes. ${result.message}`,
-          'event',
-        );
-      }
+      await checkMerge(id, watch.since).catch((e) => log(`Fusion non vérifiée : ${safeError(e)}`));
+    }
+  }
+
+  async function checkMerge(id: string, since: number): Promise<void> {
+    const task = await store.task(id);
+    if (!task || task.run_state !== 'merging') {
+      watches.delete(id);
+      if (task?.run_state === 'merged') await cleanup(id);
+      return;
+    }
+    const result = await attemptMerge(id);
+    // La surveillance n'est levée qu'une fois l'état écrit : si l'écriture échoue, on réessaiera.
+    if (result.status === 'merged') {
+      await store.moveTask(id, ['merging', 'reported'], { run_state: 'merged', attention: '' });
+      watches.delete(id);
+      await cleanup(id);
+      await announce(task, `la PR est fusionnée (les tests sont terminés). ${result.message}`, 'event', await wakeAfterMerge(task));
+    } else if (result.status === 'refused') {
+      await store.moveTask(id, ['merging'], { run_state: 'reported' });
+      watches.delete(id);
+      await announce(task, `fusion refusée. ${result.message}`, 'event');
+    } else if (now() - since > (deps.mergeGiveUpMs ?? GIVE_UP_MS)) {
+      await store.moveTask(id, ['merging'], { run_state: 'reported' });
+      watches.delete(id);
+      await announce(
+        task,
+        `la fusion est abandonnée : les tests ne se sont pas terminés après ${Math.round((deps.mergeGiveUpMs ?? GIVE_UP_MS) / 60_000)} minutes. ${result.message}`,
+        'event',
+      );
+    }
+  }
+
+  /**
+   * Un chantier « fusion » que personne ne surveille (moteur ou fonction « github » interrompus en pleine fusion) est repris
+   * après le même délai qu'une fusion en attente, sans attendre un redémarrage.
+   */
+  async function adoptMerging(delayMs: number): Promise<void> {
+    for (const task of await store.myTasks(['merging'])) {
+      if (!watches.has(task.id) && !starting.has(task.id)) watches.set(task.id, { since: now(), next: now() + delayMs });
     }
   }
 
@@ -618,9 +651,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       await store.moveTask(task.id, ['running'], { run_state: 'queued', attention: '' });
       log(`↻ Chantier « ${task.title} » remis en file après un redémarrage.`);
     }
-    for (const task of await store.myTasks(['merging'])) {
-      if (!watches.has(task.id)) watches.set(task.id, { since: now(), next: now() });
-    }
+    await adoptMerging(0);
   }
 
   return {
