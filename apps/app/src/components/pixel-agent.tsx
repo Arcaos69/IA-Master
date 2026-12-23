@@ -310,8 +310,66 @@ function Crown({ box, u, line }: { box: Box; u: number; line: number }) {
   );
 }
 
+/** Coin droit de chaque bouche : le point où le tuyau de la pipe est tenu. */
+const PIPE_CORNER: Record<PoseDef['mouth'], [number, number]> = {
+  smile: [34.5, 34.6],
+  flat: [34.5, 35.4],
+  o: [33.2, 35.4],
+  frown: [34.6, 36.4],
+  grin: [36, 34.6],
+};
+
+/** Avec la pipe, la main droite (et ce qu'elle tient) s'écarte pour ne jamais toucher le fourneau, mouvements compris. */
+const PIPE_HAND: Partial<Record<AgentPoseId, [number, number]>> = {
+  review: [50, 32],
+  fixing: [51, 34],
+  merging: [49, 43],
+};
+
+/** La pipe du mini-agent le plus gourmand : un tuyau tenu au coin de la bouche, qui descend vers un petit fourneau. */
+function Pipe({ box, u, line, mouth, grey }: { box: Box; u: number; line: number; mouth: PoseDef['mouth']; grey: boolean }) {
+  const edge = { borderWidth: line, borderColor: AGENT_OUTLINE };
+  const [x, y] = PIPE_CORNER[mouth];
+  const wood = grey ? '#8C847C' : WOOD;
+  return (
+    <>
+      <View style={box(x - 0.5, y - 0.3, 9, 4, { backgroundColor: wood, borderRadius: 2 * u, transform: [{ rotate: '22deg' }], ...edge })} />
+      <View
+        style={box(x + 6, y + 0.8, 7, 6.5, {
+          backgroundColor: wood,
+          borderTopLeftRadius: u,
+          borderTopRightRadius: u,
+          borderBottomLeftRadius: 3.5 * u,
+          borderBottomRightRadius: 3.5 * u,
+          ...edge,
+        })}
+      />
+      {/* La braise, au ras du fourneau. */}
+      <View style={box(x + 7.5, y + 0.3, 4, 2.2, { backgroundColor: grey ? '#57534E' : '#F97316', borderRadius: 1.1 * u })} />
+    </>
+  );
+}
+
+/** Trois bouffées qui montent du fourneau en s'écartant du visage : la seule animation de la pipe. */
+function Smoke({ box, u, mouth, run }: { box: Box; u: number; mouth: PoseDef['mouth']; run: boolean }) {
+  const t = usePhase(2200, -1, run);
+  const style = useAnimatedStyle(() => ({ opacity: 1 - t.value * 0.85, transform: [{ translateX: t.value * 3 * u }, { translateY: -t.value * 6 * u }] }));
+  const [x, y] = PIPE_CORNER[mouth];
+  return (
+    <Animated.View style={[FILL, style]}>
+      {[
+        [9.5, -5, 4.5],
+        [12, -11, 5.5],
+        [14.5, -18.5, 7],
+      ].map(([dx, dy, size]) => (
+        <View key={size} style={box(x + dx, y + dy, size, size, { backgroundColor: '#D6D3D1', borderRadius: (size / 2) * u })} />
+      ))}
+    </Animated.View>
+  );
+}
+
 /** Le meuble ou l'objet propre à la pose. */
-function Prop({ box, u, line, pose, t }: { box: Box; u: number; line: number; pose: AgentPoseId; t: SharedValue<number> }) {
+function Prop({ box, u, line, pose, t, smoking }: { box: Box; u: number; line: number; pose: AgentPoseId; t: SharedValue<number>; smoking: boolean }) {
   const edge = { borderWidth: line, borderColor: AGENT_OUTLINE };
   const move = useAnimatedStyle(() => {
     const a = t.value * Math.PI * 2;
@@ -351,7 +409,9 @@ function Prop({ box, u, line, pose, t }: { box: Box; u: number; line: number; po
           <View style={box(0, 15, 13, 3, { backgroundColor: WOOD, borderRadius: u, ...edge })} />
         </Animated.View>
       );
-    case 'review':
+    case 'review': {
+      // La loupe monte un peu au-dessus du fourneau.
+      const [dx, dy] = smoking ? [1, -3] : [0, 0];
       return (
         <>
           <View style={box(0.5, 27, 14, 17, { backgroundColor: PAPER, borderRadius: 2 * u, ...edge })}>
@@ -360,12 +420,13 @@ function Prop({ box, u, line, pose, t }: { box: Box; u: number; line: number; po
             ))}
           </View>
           <Animated.View style={[FILL, move]}>
-            <View style={box(54.5, 34, 3.5, 10, { backgroundColor: WOOD, borderRadius: 2 * u, transform: [{ rotate: '-35deg' }], ...edge })} />
-            <View style={box(45, 23, 14, 14, { borderRadius: 7 * u, borderWidth: 2.5 * u, borderColor: GOLD, backgroundColor: 'rgba(186,230,253,0.55)' })} />
-            <View style={box(48.5, 26, 4, 2, { backgroundColor: '#FFFFFF', borderRadius: u, transform: [{ rotate: '-35deg' }] })} />
+            <View style={box(54.5 + dx, 34 + dy, 3.5, 10, { backgroundColor: WOOD, borderRadius: 2 * u, transform: [{ rotate: '-35deg' }], ...edge })} />
+            <View style={box(45 + dx, 23 + dy, 14, 14, { borderRadius: 7 * u, borderWidth: 2.5 * u, borderColor: GOLD, backgroundColor: 'rgba(186,230,253,0.55)' })} />
+            <View style={box(48.5 + dx, 26 + dy, 4, 2, { backgroundColor: '#FFFFFF', borderRadius: u, transform: [{ rotate: '-35deg' }] })} />
           </Animated.View>
         </>
       );
+    }
     case 'fixing':
       return (
         <Animated.View style={[box(48, 17, 14, 26, { transformOrigin: 'bottom' }), move]}>
@@ -384,9 +445,10 @@ function Prop({ box, u, line, pose, t }: { box: Box; u: number; line: number; po
     case 'merging':
       return (
         <Animated.View style={[FILL, move]}>
-          <View style={box(46, 31, 17, 15, { backgroundColor: WOOD_HI, borderRadius: 2.5 * u, ...edge })} />
-          <View style={box(52.5, 31.8, 4, 13.4, { backgroundColor: GOLD })} />
-          <View style={box(47, 34, 15, 1.2, { backgroundColor: WOOD })} />
+          {/* Avec la pipe, le carton est plus étroit et poussé à droite, à distance du fourneau. */}
+          <View style={box(smoking ? 51 : 46, 31, smoking ? 12 : 17, 15, { backgroundColor: WOOD_HI, borderRadius: 2.5 * u, ...edge })} />
+          <View style={box(smoking ? 55.5 : 52.5, 31.8, smoking ? 3 : 4, 13.4, { backgroundColor: GOLD })} />
+          <View style={box(smoking ? 52 : 47, 34, smoking ? 10 : 15, 1.2, { backgroundColor: WOOD })} />
         </Animated.View>
       );
     case 'idle':
@@ -482,9 +544,11 @@ export type PixelAgentProps = {
   animate?: boolean;
   live?: boolean;
   style?: AgentStyle;
+  /** La pipe du plus gourmand du moment. */
+  smoking?: boolean;
 };
 
-function Figure({ pose, px = 4, digit = null, letter = null, band = null, master = false, animate = true, live = true, style, appear }: PixelAgentProps & { appear: boolean }) {
+function Figure({ pose, px = 4, digit = null, letter = null, band = null, master = false, animate = true, live = true, style, smoking = false, appear }: PixelAgentProps & { appear: boolean }) {
   const reduced = useReducedMotion();
   const def = POSES[pose];
   const run = animate && !reduced && (!def.needsLive || live);
@@ -608,16 +672,23 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
         <Mouth box={box} u={u} kind={def.mouth} />
         {master ? <Crown box={box} u={u} line={line} /> : null}
         {(!master || accessory.id === 'glasses') && <Accessory box={box} u={u} line={line} id={accessory.id} c={accessory.c} q={accessory.q} />}
+        {smoking && <Pipe box={box} u={u} line={line} mouth={def.mouth} grey={failed} />}
       </Animated.View>
 
-      <Prop box={box} u={u} line={line} pose={pose} t={t} />
+      {/* La fumée passe derrière les mains, les objets tenus et les effets, et suit les mouvements du corps. */}
+      {smoking && (
+        <Animated.View style={[FILL, { transformOrigin: 'bottom' }, bodyStyle]}>
+          <Smoke box={box} u={u} mouth={def.mouth} run={animate && !reduced} />
+        </Animated.View>
+      )}
+      <Prop box={box} u={u} line={line} pose={pose} t={t} smoking={smoking} />
       <Hand box={box} u={u} line={line} at={def.hands[0]} side={-1} pose={pose} t={t} palette={palette} />
       {/* Le Master au travail lève la main droite, immobile : c'est elle qui tient le fouet (MasterWhip). */}
       <Hand
         box={box}
         u={u}
         line={line}
-        at={master && pose === 'working' ? MASTER_WHIP_HAND : def.hands[1]}
+        at={master && pose === 'working' ? MASTER_WHIP_HAND : ((smoking && PIPE_HAND[pose]) || def.hands[1])}
         side={1}
         pose={master && pose === 'working' ? 'idle' : pose}
         t={t}
