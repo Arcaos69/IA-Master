@@ -3,14 +3,17 @@ import {
   claudeAccountNote,
   claudeFullestWindow,
   claudeUsageLine,
+  effectiveSwitchSettings,
   effortLabelFr,
   effortShortFr,
   focusFromChoice,
   profileDetail,
   shortModelLabel,
   shortProfileLabel,
+  urgenceFromChoice,
   type ChatEffort,
   type ChatTarget,
+  type ClaudeSwitchSettings,
   type QuotaReading,
 } from '@ia-master/core';
 import { Link } from 'expo-router';
@@ -64,7 +67,10 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
   const offline = current && !current.online;
 
   const { readings, now } = useQuotas();
-  const focus = focusFromChoice(useAiChoice().data);
+  const saved = useAiChoice().data;
+  const focus = focusFromChoice(saved);
+  const urgence = urgenceFromChoice(saved);
+  const settings = effectiveSwitchSettings(urgence, now);
   // Une phrase quand le compte Claude affiché est gardé alors qu'il est très rempli, ou parce qu'un autre est presque au bout.
   const accountNote =
     current?.profile.tool === 'claude'
@@ -73,6 +79,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
           [...new Map(targets.filter((x) => x.profile.tool === 'claude' && x.online).map((x) => [x.profile.id, { id: x.profile.id, label: shortProfileLabel(x.profile.label) }])).values()],
           current.profile.id,
           now,
+          urgence,
         )
       : null;
   /** Compte Claude choisi à la main alors qu'un autre est conseillé : on explique avant de changer. */
@@ -84,7 +91,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
       const claude = targets.filter((x) => x.profile.tool === 'claude' && x.online);
       const ids = [...new Set(claude.map((x) => x.profile.id))];
       const label = (id: string) => shortProfileLabel(claude.find((x) => x.profile.id === id)?.profile.label ?? id);
-      const advice = adviseClaudeAccount(readings, ids, t.profile.id, label, now, undefined, focus);
+      const advice = adviseClaudeAccount(readings, ids, t.profile.id, label, now, settings, focus);
       // Tout choix autre que le compte conseillé est expliqué (Antoine peut quand même le garder).
       const best = advice?.explain
         ? (claude.find((x) => x.profile.id === advice.best && x.engineId === t.engineId) ?? claude.find((x) => x.profile.id === advice.best))
@@ -122,7 +129,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
           <ThemedText type="label" themeColor="textSecondary">
             Compte
           </ThemedText>
-          <AccountList targets={targets} selectedKey={choice?.key} onPick={tryAccount} readings={readings} now={now} />
+          <AccountList targets={targets} selectedKey={choice?.key} onPick={tryAccount} readings={readings} now={now} settings={settings} />
           {accountNote && (
             <ThemedText type="small" themeColor="textSecondary" style={styles.accountNote}>
               {accountNote}
@@ -223,10 +230,11 @@ type AccountListProps = {
   onPick: (target: ChatTarget) => void;
   readings: QuotaReading[];
   now: number;
+  settings: ClaudeSwitchSettings;
 };
 
 /** Comptes avec leur utilisation Claude. Rendu liste ouverte seulement : le suivi des quotas ne vit que là. */
-function AccountList({ targets, selectedKey, onPick, readings, now }: AccountListProps) {
+function AccountList({ targets, selectedKey, onPick, readings, now, settings }: AccountListProps) {
   const theme = useTheme();
 
   return targets.map((t) => {
@@ -234,7 +242,7 @@ function AccountList({ targets, selectedKey, onPick, readings, now }: AccountLis
     const detail = profileDetail(t.profile.label);
     const claude = t.profile.tool === 'claude';
     const usage = claude ? claudeUsageLine(readings, t.profile.id, now) : null;
-    const nearlyFull = claude && Boolean(claudeFullestWindow(readings, t.profile.id, now)?.low);
+    const nearlyFull = claude && Boolean(claudeFullestWindow(readings, t.profile.id, now, settings)?.low);
     return (
       <Pressable
         key={targetKey(t)}

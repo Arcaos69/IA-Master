@@ -24,12 +24,12 @@ type Props = {
   focus: ClaudeFocus | null;
   readings: QuotaReading[];
   now: number;
-  /** Relit mon choix après une écriture. */
-  onChanged: () => void;
+  /** Le mode Urgence est en cours : activer le focus l'arrêtera. */
+  urgenceActive: boolean;
 };
 
 /** Mode focus : un seul compte Claude pour tout le travail, jusqu'à 100 % de sa semaine. */
-export function FocusCard({ claudeIds, label, focus, readings, now, onChanged }: Props) {
+export function FocusCard({ claudeIds, label, focus, readings, now, urgenceActive }: Props) {
   const theme = useTheme();
   const [account, setAccount] = useState<string | null>(null);
   const [hours, setHours] = useState<number | null>(null);
@@ -42,7 +42,6 @@ export function FocusCard({ claudeIds, label, focus, readings, now, onChanged }:
     setError(null);
     try {
       await saveFocus(id, until);
-      onChanged();
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -90,6 +89,7 @@ export function FocusCard({ claudeIds, label, focus, readings, now, onChanged }:
           <Chip key={d.label} label={d.label} selected={hours === d.hours} onPress={() => setHours(d.hours)} />
         ))}
       </View>
+      {urgenceActive && <ThemedText type="smallBold">Activer le mode focus arrêtera le mode Urgence.</ThemedText>}
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       <Button
         label="Activer le mode focus"

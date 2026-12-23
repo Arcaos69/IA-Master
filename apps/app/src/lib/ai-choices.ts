@@ -1,9 +1,13 @@
 // Choix de l'utilisateur : quelle IA fait son Master, laquelle fait ses chantiers (table ai_choices, une ligne par personne).
 import type { AiChoice, AiRole, SavedAi } from '@ia-master/core';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 
 import { useAsync } from '@/hooks/use-async';
 import { supabase } from '@/lib/supabase';
+
+/** Écrans à relire après un changement de focus ou d'Urgence (les onglets restent montés). */
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach((listener) => listener());
 
 function client() {
   if (!supabase) throw new Error('Supabase n’est pas configuré');
@@ -33,10 +37,38 @@ export async function saveFocus(profileId: string | null, until: Date | null): P
   const columns = { focus_profile_id: profileId, focus_until: profileId && until ? until.toISOString() : null };
   const { error } = await client().from('ai_choices').upsert(columns, { onConflict: 'owner_id' });
   if (error) throw error;
+  changed();
+}
+
+/**
+ * Active (jusqu'à `until`, ou sans fin avec `null`) ou arrête le mode Urgence. Appelé uniquement par un bouton de l'écran
+ * Quotas. L'activation arrête le focus dans la même écriture.
+ */
+export async function saveUrgence(active: boolean, until: Date | null): Promise<void> {
+  const columns = {
+    urgence_active: active,
+    urgence_until: active && until ? until.toISOString() : null,
+    ...(active ? { focus_profile_id: null, focus_until: null } : {}),
+  };
+  const { error } = await client().from('ai_choices').upsert(columns, { onConflict: 'owner_id' });
+  // Colonne inconnue : la migration du mode Urgence n'est pas appliquée.
+  if (error?.code === 'PGRST204' || error?.code === '42703') {
+    throw new Error('Le mode Urgence n’est pas encore disponible : la migration de la base n’est pas appliquée.');
+  }
+  if (error) throw error;
+  changed();
 }
 
 /** Mon choix d'IA, relu à la demande. `enabled` faux : rien n'est chargé (écrans qui n'en ont pas besoin). */
 export function useAiChoice(enabled = true) {
   const load = useCallback(() => (enabled ? getAiChoice() : Promise.resolve(null)), [enabled]);
-  return useAsync(load, enabled ? 'ai-choice' : undefined);
+  const result = useAsync(load, enabled ? 'ai-choice' : undefined);
+  const { reload } = result;
+  useEffect(() => {
+    if (!enabled) return;
+    const listener = () => void reload();
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  }, [enabled, reload]);
+  return result;
 }

@@ -455,6 +455,10 @@ export type AiChoice = {
   focus_profile_id: string | null;
   /** Fin du focus (en général la remise à zéro de la semaine du compte) ; null = sans date de fin. */
   focus_until: string | null;
+  /** Mode Urgence (migration 20261223090000_mode_urgence.sql) : tous les comptes Claude jusqu'à 100 %. Exclut le focus. */
+  urgence_active?: boolean;
+  /** Fin du mode Urgence ; null = jusqu'à l'arrêt par Antoine. */
+  urgence_until?: string | null;
   updated_at: string;
 };
 

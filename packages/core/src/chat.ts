@@ -1,7 +1,7 @@
 // Règles partagées des discussions : moteur en ligne, IA disponibles, choix par défaut.
 import type { Chat, Engine, EngineProfile, QuotaReading } from './database.ts';
 import type { AccessRoute } from './models.ts';
-import { adviseClaudeAccount, type ClaudeFocus } from './quotas.ts';
+import { adviseClaudeAccount, type ClaudeFocus, type ClaudeUrgence, effectiveSwitchSettings } from './quotas.ts';
 
 /** Le moteur signale sa présence toutes les 30 s : au-delà de 90 s sans nouvelles, il est hors ligne. */
 export const ENGINE_ONLINE_MS = 90_000;
@@ -123,6 +123,7 @@ export function steerClaudeChoice(
   fresh: boolean,
   now: number = Date.now(),
   focus?: ClaudeFocus | null,
+  urgence?: ClaudeUrgence | null,
 ): TargetChoice {
   if (choice.target.profile.tool !== 'claude') return choice;
   // Mode focus : le compte du focus, même sans mesure.
@@ -130,7 +131,7 @@ export function steerClaudeChoice(
   const claude = targets.filter((t) => t.profile.tool === 'claude' && t.online);
   const ids = [...new Set(claude.map((t) => t.profile.id))];
   if (ids.length < 2) return choice;
-  const advice = adviseClaudeAccount(readings ?? [], ids, fresh ? null : choice.target.profile.id, (id) => id, now, undefined, focus);
+  const advice = adviseClaudeAccount(readings ?? [], ids, fresh ? null : choice.target.profile.id, (id) => id, now, effectiveSwitchSettings(urgence, now), focus);
   if (!advice || advice.best === choice.target.profile.id || (!fresh && !advice.reason)) return choice;
   const target =
     claude.find((t) => t.profile.id === advice.best && t.engineId === choice.target.engineId) ?? claude.find((t) => t.profile.id === advice.best);

@@ -119,6 +119,47 @@ export function createWeekPace(keep = 20, base: ClaudeSwitchSettings = CLAUDE_SW
 
 export type WeekPace = ReturnType<typeof createWeekPace>;
 
+// ---------------------------------------------------------------------------
+// Mode Urgence : tous les comptes Claude jusqu'à 100 %, pour une durée limitée
+// ---------------------------------------------------------------------------
+
+/** `until` : fin du mode en millisecondes (null = jusqu'à ce qu'Antoine l'arrête). */
+export type ClaudeUrgence = { until: number | null };
+
+/** Ligne de la table ai_choices, pour les colonnes du mode Urgence (absentes tant que la migration n'est pas appliquée). */
+export type UrgenceChoice = { urgence_active?: boolean | null; urgence_until?: string | null } | null | undefined;
+
+/** Mode Urgence enregistré, ou null. Colonnes absentes ou date de fin illisible : mode normal. */
+export function urgenceFromChoice(choice: UrgenceChoice): ClaudeUrgence | null {
+  if (choice?.urgence_active !== true) return null;
+  if (!choice.urgence_until) return { until: null };
+  const until = Date.parse(choice.urgence_until);
+  return Number.isFinite(until) ? { until } : null;
+}
+
+/** Mode Urgence à cet instant (null une fois la date de fin passée). */
+export function activeClaudeUrgence(urgence: ClaudeUrgence | null | undefined, now: number = Date.now()): ClaudeUrgence | null {
+  return urgence && (urgence.until === null || now < urgence.until) ? urgence : null;
+}
+
+/**
+ * LA règle des seuils, à passer à toutes les décisions : en mode Urgence, un compte n'est bloqué qu'à 100 % (5 h ou semaine)
+ * ou sur limite refusée ; sinon les réglages `base` (normaux, ou ajustés par createWeekPace). À recalculer à chaque décision.
+ */
+export function effectiveSwitchSettings(
+  urgence: ClaudeUrgence | null | undefined,
+  now: number = Date.now(),
+  base: ClaudeSwitchSettings = CLAUDE_SWITCH_SETTINGS,
+): ClaudeSwitchSettings {
+  if (!activeClaudeUrgence(urgence, now)) return base;
+  return { ...base, switchAtUsedPct: 100, weekSwitchAtUsedPct: 100, weekEndSwitchAtUsedPct: 100 };
+}
+
+/** Ces réglages sont-ils ceux du mode Urgence ? */
+export function isUrgenceSettings(settings: ClaudeSwitchSettings): boolean {
+  return settings.switchAtUsedPct >= 100 && settings.weekSwitchAtUsedPct >= 100 && settings.weekEndSwitchAtUsedPct >= 100;
+}
+
 /** Fenêtres qui comptent pour la bascule : 5 h et semaine. */
 const SWITCH_WINDOWS = ['five_hour', 'seven_day'];
 
@@ -482,7 +523,7 @@ function whyNot(
   const other = label(best.id);
   if (mine.blocked && !best.blocked) {
     const full = claudeFullestWindow(readings, mine.id, now, settings);
-    return `${me} est presque au bout${full ? ` (${Math.round(full.usedPct)} % sur ${full.name})` : ''} : il changerait de compte dès le début.`;
+    return `${me} est ${full && full.usedPct >= 100 ? 'à sa limite' : 'presque au bout'}${full ? ` (${Math.round(full.usedPct)} % sur ${full.name})` : ''} : il changerait de compte dès le début.`;
   }
   if (mine.busy && !best.busy) {
     return `${me} a déjà utilisé ${Math.round(mine.five ?? 0)} % de sa fenêtre de 5 h, ${other} seulement ${Math.round(best.five ?? 0)} %.`;
@@ -529,10 +570,14 @@ export function formatParisClock(date: Date): string {
   return `${Number(get('hour'))} h ${get('minute')}`;
 }
 
+export function limitWords(usedPct: number | null): string {
+  return usedPct !== null && usedPct >= 100 ? 'à sa limite' : 'presque au bout';
+}
+
 /** « Claude 1 presque au bout (92 %) : je continue sur Claude 2 » ; avec la fenêtre : « (96 % sur 7 j) ». */
 export function switchNotice(from: string, to: string, usedPct: number | null, window?: string | null): string {
   const pct = usedPct === null ? '' : ` (${Math.round(usedPct)} %${window ? ` sur ${window}` : ''})`;
-  return `${from} presque au bout${pct} : je continue sur ${to}`;
+  return `${from} ${limitWords(usedPct)}${pct} : je continue sur ${to}`;
 }
 
 /** « Reprise programmée à 14 h 32 sur Claude 1 ». */

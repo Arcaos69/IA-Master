@@ -7,7 +7,7 @@ import { defaultChoice, shortModelLabel, shortProfileLabel, steerClaudeChoice, t
 import type { AiChoice, EngineProfile, QuotaReading } from './database.ts';
 import type { EngineTool } from './domain.ts';
 import { MASTER_AUTO_MODEL, MASTER_MODEL, WORKER_MODEL } from './master.ts';
-import { CLAUDE_SWITCH_SETTINGS, claudeFullestWindow, type ClaudeFocus, formatDuration, switchThreshold, viewQuota } from './quotas.ts';
+import { claudeFullestWindow, type ClaudeFocus, type ClaudeUrgence, effectiveSwitchSettings, formatDuration, isUrgenceSettings, switchThreshold, viewQuota } from './quotas.ts';
 
 export const AI_ROLES = ['master', 'worker'] as const;
 export type AiRole = (typeof AI_ROLES)[number];
@@ -246,6 +246,7 @@ export function masterInitialChoice(
   readings: QuotaReading[] | null | undefined,
   now: number = Date.now(),
   focus?: ClaudeFocus | null,
+  urgence?: ClaudeUrgence | null,
 ): TargetChoice | null {
   const claude = targets.filter((t) => t.profile.tool === 'claude');
   const fresh = !chat.profile_id;
@@ -253,7 +254,7 @@ export function masterInitialChoice(
     const d = defaultChoice(claude, { engineId: chat.engine_id, profileId: chat.profile_id }, undefined);
     if (!d) return null;
     const model = d.target.profile.models.some((m) => m.id === MASTER_MODEL) ? MASTER_MODEL : d.model;
-    return steerClaudeChoice(claude, { target: d.target, model }, readings, fresh, now, focus);
+    return steerClaudeChoice(claude, { target: d.target, model }, readings, fresh, now, focus, urgence);
   }
   const r = resolveAi('master', targets.map((t) => t.profile), saved);
   const resolved = r.ok ? targets.find((x) => x.profile.id === r.profile.id) : undefined;
@@ -265,7 +266,7 @@ export function masterInitialChoice(
     : undefined;
   const start = own ?? resolved;
   const model = start.profile.models.some((m) => m.id === r.model) ? r.model : (start.profile.models[0]?.id ?? '');
-  return steerClaudeChoice(claude, { target: start, model }, readings, fresh, now, focus);
+  return steerClaudeChoice(claude, { target: start, model }, readings, fresh, now, focus, urgence);
 }
 
 /**
@@ -278,19 +279,21 @@ export function claudeAccountNote(
   accounts: { id: string; label: string }[],
   selectedId: string,
   now: number = Date.now(),
+  urgence?: ClaudeUrgence | null,
 ): string | null {
+  const settings = effectiveSwitchSettings(urgence, now);
   const me = accounts.find((a) => a.id === selectedId);
   if (!me || readings.length === 0) return null;
   const week = readings.find((r) => r.profile_id === selectedId && r.tool === 'claude' && r.window === 'seven_day');
   const v = week ? viewQuota(week, now) : null;
-  const weekEnd = CLAUDE_SWITCH_SETTINGS.weekEndHours * 3_600_000;
-  if (v && v.usedPct !== null && v.resetsInMs !== null && v.resetsInMs <= weekEnd && v.usedPct >= CLAUDE_SWITCH_SETTINGS.weekSwitchAtUsedPct) {
-    const limit = switchThreshold('seven_day', v.resetsInMs) ?? 100;
+  const weekEnd = settings.weekEndHours * 3_600_000;
+  if (v && v.usedPct !== null && v.resetsInMs !== null && v.resetsInMs <= weekEnd && v.usedPct >= settings.weekSwitchAtUsedPct) {
+    const limit = switchThreshold('seven_day', v.resetsInMs, settings) ?? 100;
     if (v.usedPct < limit) return `${me.label} gardé : sa semaine se remet à zéro dans ${formatDuration(v.resetsInMs)}, ce qui reste serait perdu.`;
   }
-  if (claudeFullestWindow(readings, selectedId, now)?.low) return null;
-  const full = accounts.find((a) => a.id !== selectedId && claudeFullestWindow(readings, a.id, now)?.low);
-  return full ? `${full.label} est presque au bout : ${me.label} a le plus de marge.` : null;
+  if (claudeFullestWindow(readings, selectedId, now, settings)?.low) return null;
+  const full = accounts.find((a) => a.id !== selectedId && claudeFullestWindow(readings, a.id, now, settings)?.low);
+  return full ? `${full.label} est ${isUrgenceSettings(settings) ? 'à sa limite' : 'presque au bout'} : ${me.label} a le plus de marge.` : null;
 }
 
 /**

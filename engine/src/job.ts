@@ -28,6 +28,8 @@ import {
   shortProfileLabel,
   switchNotice,
   switchThreshold,
+  isUrgenceSettings,
+  limitWords,
   trimHandledAutoMessage,
   truncateMiddle,
   WORKER_COLD_CONTEXT_MAX_TOKENS,
@@ -377,6 +379,11 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
 
   const settingsNow = (): ClaudeSwitchSettings => deps.switchSettings?.() ?? CLAUDE_SWITCH_SETTINGS;
 
+  /** Mode Urgence en cours (lu à chaque fois : il peut finir pendant la réponse). */
+  const urgent = () => isUrgenceSettings(settingsNow());
+  /** Comptes qui ont refusé pendant cette demande : en mode Urgence, on n'y retourne pas, même si la base ne le sait pas encore. */
+  const refused = new Map<string, QuotaWrite>();
+
   /** Dernière limite « rejected » vue pendant la tentative en cours (sert à décider d'une reprise programmée). */
   let lastRejected: QuotaWrite | null = null;
 
@@ -420,6 +427,11 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
       if (refresh) await deps.refreshQuotas?.(who.id);
       let readings = await deps.quotas();
       if (!launched) span.baseline(readings);
+      if (urgent()) {
+        for (const r of refused.values()) {
+          readings = [...readings.filter((x) => !(x.profile_id === r.profile_id && x.window === r.window)), asReading(r)];
+        }
+      }
       if (live) {
         readings = readings.filter((r) => !(r.profile_id === live.profile_id && r.window === live.window));
         readings.push(asReading(live));
@@ -466,7 +478,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
         prevue_a: d.a.toISOString(),
         raison: d.focus
           ? `Mode focus : ${shortProfileLabel(from.label)} a rempli sa fenêtre de 5 h, reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`
-          : `${shortProfileLabel(from.label)} presque au bout${pct} : reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`,
+          : `${shortProfileLabel(from.label)} ${limitWords(usedPct)}${pct} : reprise sur ${shortProfileLabel(target.label)} à la remise à zéro`,
       });
     } catch {
       return false;
@@ -785,7 +797,10 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
             // Le crédit supplémentaire (« overage ») refusé ne bloque pas l'abonnement lui-même.
             if (e.status === 'rejected' && e.window !== 'overage') {
               limitRejected = true;
-              if (quota) lastRejected = quota;
+              if (quota) {
+                lastRejected = quota;
+                refused.set(who.id, quota);
+              }
             }
           } else {
             finalText = e.text;
@@ -809,8 +824,8 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
   };
 
   /** Une tentative, puis les changements de compte décidés pendant qu'elle tournait. */
-  const work = async (who: EngineProfile, resume: string | null) => {
-    await attempt(who, resume);
+  const work = async (who: EngineProfile, resume: string | null, extra?: string) => {
+    await attempt(who, resume, extra);
     let from = who;
     while (mid.to && !signal.aborted && !answered()) {
       // Une mesure a montré le compte presque au bout : on continue sur l'autre, avec l'historique et une consigne.
@@ -855,8 +870,14 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
    * Vrai : le compte de secours a pris la demande (réponse, pause décidée pendant qu'il travaillait, ou annulation).
    * Faux (pas d'autre compte, ou il a échoué aussi) : l'erreur d'origine est alors gardée.
    */
-  const failover = async (): Promise<boolean> => {
-    const other = pickFallbackProfile(deps.profiles(), current);
+  const failover = async (rejected: QuotaWrite | null): Promise<boolean> => {
+    // Mode Urgence : seulement vers un compte prêt et non bloqué ; s'ils le sont tous, c'est une reprise, pas un essai.
+    const urgence = urgent();
+    let other = pickFallbackProfile(deps.profiles(), current);
+    if (urgence) {
+      const d = (await decideFor(current, rejected, false))?.decision;
+      other = d?.action === 'basculer' ? readyProfile(d.vers) : null;
+    }
     if (!other) return false;
     const first = { content, error: finalError, usage, profile: current, answeredBy, carried };
     const notice = failoverNotice(current, other);
@@ -870,14 +891,15 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     answeredBy = { profile: other, notice };
     carried = joinText(carried, first.content);
     try {
-      await work(other, null);
+      // Mode Urgence : la coupure arrive en plein travail, l'autre compte continue au lieu de recommencer.
+      await work(other, null, urgence ? continueInstruction(shortProfileLabel(first.profile.label), shortProfileLabel(other.label), carried) : undefined);
     } catch (e) {
       finalError = e instanceof Error ? e.message : String(e);
     }
     if (paused() || signal.aborted || !finalError) return true;
-    // L'autre compte n'a pas répondu non plus : retour à l'état d'origine.
+    // L'autre compte n'a pas répondu non plus : retour à l'état d'origine (en mode Urgence, son texte est gardé aussi).
     await flushing;
-    content = first.content;
+    content = urgence ? joinText(first.content, content) : first.content;
     carried = first.carried;
     current = first.profile;
     answeredBy = first.answeredBy;
@@ -885,9 +907,23 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     finalError = first.error;
     usage = first.usage;
     await store
-      .updateMessage(job.id, { profile_id: current.id, notice: answeredBy?.notice ?? null, content: first.content })
+      .updateMessage(job.id, { profile_id: current.id, notice: answeredBy?.notice ?? null, content })
       .catch(() => {});
     return false;
+  };
+
+  const assumedRefusal = async (who: EngineProfile): Promise<QuotaWrite | null> => {
+    if (who.tool !== 'claude' || !deps.quotas) return null;
+    try {
+      await deps.refreshQuotas?.(who.id);
+      const own = (await deps.quotas()).filter((r) => r.profile_id === who.id && r.tool === 'claude' && (r.window === 'five_hour' || r.window === 'seven_day'));
+      const fullest = own.sort((a, b) => Number(b.used_pct ?? 0) - Number(a.used_pct ?? 0))[0];
+      return fullest
+        ? { profile_id: who.id, tool: 'claude', window: fullest.window, label: fullest.label, used_pct: fullest.used_pct, status: 'rejected', resets_at: fullest.resets_at }
+        : null;
+    } catch {
+      return null;
+    }
   };
 
   try {
@@ -900,7 +936,10 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     const stop = paused();
     if (stop) return await pause(stop.target, stop.at, stop.focus);
     if (finalError && !signal.aborted && (limitRejected || isClaudeLimitError(finalError))) {
-      const rejected = lastRejected;
+      // Mode Urgence : une limite annoncée sans évènement de refus (mesure en retard, sous 100 %) vaut refus de la jauge la
+      // plus remplie, pour programmer une reprise au lieu de déclarer un échec.
+      const rejected = lastRejected ?? (urgent() ? await assumedRefusal(current) : null);
+      if (rejected && urgent()) refused.set(current.id, rejected);
       // Mode focus : une fenêtre de 5 h pleine ne fait pas changer de compte, la reprise est programmée sur le même.
       if (deps.focus) {
         const fd = await decideFor(current, rejected, false);
@@ -910,7 +949,7 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
           return await pause(ft, dd.a, true);
         }
       }
-      const switched = !(await focusHolds(rejected)) && (await failover());
+      const switched = !(await focusHolds(rejected)) && (await failover(rejected));
       const later = paused();
       if (later) return await pause(later.target, later.at, later.focus);
       if (!switched && finalError) {
@@ -932,16 +971,18 @@ export async function processJob(job: ChatMessage, deps: JobDeps, signal: AbortS
     await store.updateMessage(job.id, { status: 'cancelled', content: content || '' });
     return 'cancelled';
   }
+  // Mode Urgence : après une bascule, le début écrit par l'autre compte reste dans la réponse.
+  const before = urgent() ? carried : '';
   if (finalError) {
     await store.updateMessage(job.id, {
       status: 'error',
-      content,
+      content: joinText(before, content),
       error: finalError === 'SESSION_INTROUVABLE' ? 'La conversation n’a pas pu reprendre.' : finalError,
       usage: usageWithQuota(usage),
     });
     return 'error';
   }
-  const text = finalReply(content, finalText as string | null);
+  const text = joinText(before, finalReply(content, finalText as string | null));
   await store.updateMessage(job.id, {
     status: 'done',
     content: text || '(réponse vide)',

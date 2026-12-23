@@ -17,7 +17,9 @@
 //   ATTEND la remise à zéro (événement « attente »). Une remise à zéro pendant la file remet la jauge à 0.
 // - L'attente est un décalage cumulé : estimateFinish l'applique aux heures de chaque chantier.
 import { modelLabel } from './agents.ts';
-import { CLAUDE_SWITCH_SETTINGS, decideClaudeAccount, switchThreshold } from './quotas.ts';
+import {
+  type ClaudeUrgence,
+  effectiveSwitchSettings, CLAUDE_SWITCH_SETTINGS, decideClaudeAccount, switchThreshold } from './quotas.ts';
 import type { ClaudeFocus, ClaudeSwitchSettings } from './quotas.ts';
 import type { ChatUsage, QuotaReading } from './database.ts';
 
@@ -343,6 +345,8 @@ export type ForecastInput = {
   now: number;
   settings?: ClaudeSwitchSettings;
   focus?: ClaudeFocus | null;
+  /** Mode Urgence : les seuils sont à 100 % tant qu'il dure, puis normaux (évalué à chaque instant simulé). */
+  urgence?: ClaudeUrgence | null;
 };
 
 type Live = ForecastAccount & { added: Record<ForecastWindow, number> };
@@ -382,7 +386,8 @@ function readingsOf(live: readonly Live[], t: number): QuotaReading[] {
 /** Simule la file ; null si aucun compte n'est mesuré (rien à projeter). */
 export function forecastQuota(input: ForecastInput): QuotaForecast | null {
   const { now, costs } = input;
-  const settings = input.settings ?? CLAUDE_SWITCH_SETTINGS;
+  const base = input.settings ?? CLAUDE_SWITCH_SETTINGS;
+  const settingsAt = (t: number) => effectiveSwitchSettings(input.urgence, t, base);
   if (input.accounts.length === 0 || input.steps.length === 0) return null;
   const live: Live[] = input.accounts.map((a) => ({ ...a, five: copyGauge(a.five), week: copyGauge(a.week), added: { five_hour: 0, seven_day: 0 } }));
   const rollAll = (t: number) => {
@@ -424,13 +429,13 @@ export function forecastQuota(input: ForecastInput): QuotaForecast | null {
 
   const over = (a: Live, w: ForecastWindow, t: number) => {
     const g = gaugeIn(a, w);
-    return g !== null && g.pct >= (switchThreshold(w, g.resetsAt === null ? null : g.resetsAt - t, settings) ?? 101);
+    return g !== null && g.pct >= (switchThreshold(w, g.resetsAt === null ? null : g.resetsAt - t, settingsAt(t)) ?? 101);
   };
 
   /** Prépare le compte à utiliser à l'instant t ; renvoie le décalage ajouté par une attente. */
   const ensure = (t: number): number => {
     rollAll(t);
-    const decision = decideClaudeAccount(readingsOf(live, t), ids, current, t, settings, input.focus);
+    const decision = decideClaudeAccount(readingsOf(live, t), ids, current, t, settingsAt(t), input.focus);
     if (decision.action === 'continuer') {
       // Plein sans heure de remise à zéro connue : on ne peut pas dater l'attente.
       if (WINDOWS.some((w) => over(account(), w, t))) unknownReset = true;

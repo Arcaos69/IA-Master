@@ -1,4 +1,15 @@
-import { bestClaudeAccount, focusFromChoice, formatDuration, formatParisClock, isApiTool, resumeNowCheck, shortProfileLabel } from '@ia-master/core';
+import {
+  activeClaudeFocus,
+  activeClaudeUrgence,
+  bestClaudeAccount,
+  focusFromChoice,
+  formatDuration,
+  formatParisClock,
+  isApiTool,
+  resumeNowCheck,
+  shortProfileLabel,
+  urgenceFromChoice,
+} from '@ia-master/core';
 import { Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -12,11 +23,13 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { UrgenceCard } from '@/components/urgence-card';
 import { UsageCard } from '@/components/usage-card';
 import { enter } from '@/constants/motion';
 import { Accent, Radius, Spacing } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useQuotas } from '@/hooks/use-quotas';
+import { useRefreshOnReturn } from '@/hooks/use-refresh';
 import { useTheme } from '@/hooks/use-theme';
 import { useAiChoice } from '@/lib/ai-choices';
 
@@ -39,7 +52,11 @@ export default function QuotasScreen() {
   const readyClaude = targets.filter((t) => t.profile.tool === 'claude').map((t) => t.profile.id);
   const aiChoice = useAiChoice();
   const focus = focusFromChoice(aiChoice.data);
+  const urgence = urgenceFromChoice(aiChoice.data);
+  const urgent = activeClaudeUrgence(urgence, now) !== null;
   const best = bestClaudeAccount(readings, claudeIds, now, focus);
+  // Activé ou arrêté depuis un autre appareil : relu quand on revient sur l'écran.
+  useRefreshOnReturn(aiChoice.reload);
 
   return (
     <Screen title="Quotas">
@@ -47,8 +64,10 @@ export default function QuotasScreen() {
       <ThemedText type="small" themeColor="textSecondary">
         Chiffres lus dans Claude Code et Antigravity eux-mêmes : pour Claude après chaque réponse, au hello de 6 h et
         toutes les 5 min ; pour Gemini toutes les 15 min. Quand un outil ne donne pas de pourcentage, seul l’état
-        s’affiche. Quand un compte Claude a 10 % ou moins de marge, la tâche passe sur l’autre compte, ou reprend toute
-        seule à la remise à zéro. Le mode focus force un seul compte Claude jusqu’à 100 % de sa semaine.
+        s’affiche.{' '}
+        {urgent
+          ? 'Urgence active : la tâche ne passe sur un autre compte Claude que quand le sien est à 100 % ou refusé, et reprend toute seule à la remise à zéro si tous sont pleins.'
+          : 'Quand un compte Claude a 10 % ou moins de marge, la tâche passe sur l’autre compte, ou reprend toute seule à la remise à zéro. Le mode focus force un seul compte Claude jusqu’à 100 % de sa semaine.'}
       </ThemedText>
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
@@ -59,8 +78,12 @@ export default function QuotasScreen() {
         focus={focus}
         readings={readings}
         now={now}
-        onChanged={aiChoice.reload}
+        urgenceActive={urgent}
       />
+
+      {(claudeIds.length > 0 || urgent) && (
+        <UrgenceCard urgence={urgence} focusActive={activeClaudeFocus(focus, readings, claudeIds, now) !== null} now={now} />
+      )}
 
       {best && (
         <View style={[styles.best, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
@@ -96,6 +119,7 @@ export default function QuotasScreen() {
                       resumeProfileId: r.profile_id,
                       now,
                       focus,
+                      urgence,
                       paused: !!r.task?.paused_at,
                       offline: !enginesLoading && !anyOnline,
                     })}

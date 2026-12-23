@@ -28,7 +28,7 @@ import {
   formatDuration,
   formatParisClock,
   viewQuota,
-  type ClaudeFocus,
+  type ClaudeFocus, type ClaudeUrgence, effectiveSwitchSettings,
 } from './quotas.ts';
 
 // ---------------------------------------------------------------------------
@@ -648,6 +648,8 @@ export function resumeNowCheck(input: {
   resumeProfileId: string;
   now: number;
   focus: ClaudeFocus | null;
+  /** Mode Urgence : seuils à 100 %. */
+  urgence?: ClaudeUrgence | null;
   paused?: boolean;
   /** Aucun moteur en ligne pour le reprendre. */
   offline?: boolean;
@@ -657,7 +659,7 @@ export function resumeNowCheck(input: {
   if (input.offline) return { ok: false, reason: 'Serveur hors ligne : il ne peut pas reprendre maintenant.' };
   if (claudeIds.length === 0) return { ok: true };
   const on = activeClaudeFocus(focus, readings, claudeIds, now);
-  const decision = decideClaudeAccount(readings, claudeIds, on?.profileId ?? resumeProfileId, now, undefined, focus);
+  const decision = decideClaudeAccount(readings, claudeIds, on?.profileId ?? resumeProfileId, now, effectiveSwitchSettings(input.urgence, now), focus);
   if (decision.action !== 'programmer') return { ok: true };
   const account = accountLabel(decision.compte);
   const when = parisWhen(decision.a, now);
