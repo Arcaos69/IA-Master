@@ -423,11 +423,9 @@ test('rangement : sans date de fin lisible, on prend updated_at ; sans aucune da
   assert.equal(shelfOf(rien, FIN + 365 * JOUR), 'merged');
 });
 
-test('historique : le filtre de la base suit les mêmes limites', () => {
-  assert.equal(
-    historyFilter(Date.parse('2026-12-20T00:00:00Z')),
-    'and(run_state.eq.merged,finished_at.lte.2026-12-13T00:00:00.000Z),run_state.in.(closed,cancelled)',
-  );
+test('historique : le filtre de la base prend tous les chantiers terminés, fusion récente comprise', () => {
+  // Aucune condition de date : une fusion d'il y a une minute y est, même si elle est encore sur le mur.
+  assert.equal(historyFilter(), 'run_state.in.(merged,closed,cancelled)');
 });
 
 test('historique : la recherche prend le texte tel quel', () => {

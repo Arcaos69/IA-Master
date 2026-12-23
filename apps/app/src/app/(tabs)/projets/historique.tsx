@@ -25,9 +25,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const dateFormat = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
 
-type List = { key: string; now: number; pages: number; items: HistoryItem[]; total: number };
+type List = { key: string; pages: number; items: HistoryItem[]; total: number };
 
-/** Les chantiers terminés depuis longtemps, hors de la vue quotidienne. Rien n'est supprimé. */
+/** Tous les chantiers terminés, y compris les fusions encore sur le mur. Rien n'est supprimé. */
 export default function HistoriqueScreen() {
   const router = useRouter();
   const { projet } = useLocalSearchParams<{ projet?: string }>();
@@ -59,19 +59,18 @@ export default function HistoriqueScreen() {
   const load = useCallback(
     async (previous: List | null) => {
       const request = ++latest.current;
-      const now = previous?.now ?? Date.now();
       const page = previous?.pages ?? 0;
       // Une actualisation de la première page reste discrète : « Voir plus » ne tourne que pour la suite.
       setLoading(previous !== null);
       setError(null);
       const ticket = screenCache.ticket();
       try {
-        const next = await listHistory({ now, projectId, search, page });
+        const next = await listHistory({ projectId, search, page });
         if (request !== latest.current) return;
         const seen = new Set(previous?.items.map((i) => i.id));
         const items = [...(previous?.items ?? []), ...next.items.filter((i) => !seen.has(i.id))];
         extended.current = page > 0 ? key : null;
-        const loaded = { key, now, pages: page + 1, items, total: next.total };
+        const loaded = { key, pages: page + 1, items, total: next.total };
         const known = screenCache.get<List>(`historique:${key}`);
         // Lignes inchangées : mêmes références, elles ne se redessinent pas.
         if (page === 0) {
@@ -117,7 +116,7 @@ export default function HistoriqueScreen() {
       list={{ data: rows, keyExtractor: (row) => row.id, renderItem: renderRow, footer }}>
       <Stack.Screen options={{ title: 'Historique' }} />
       <ThemedText type="small" themeColor="textSecondary">
-        Les chantiers terminés arrivent ici une semaine après leur fermeture. Rien n’est supprimé.
+        Les chantiers terminés arrivent ici dès leur fin : fusionnés, fermés ou annulés. Rien n’est supprimé.
       </ThemedText>
 
       <TextField

@@ -107,7 +107,7 @@ function ProjectHeader({ project, tasks, onEdit }: { project: Project; tasks: Ta
   );
 }
 
-/** Liste compacte : état de chaque chantier et lien de sa PR. Les chantiers terminés se replient, les vieux sont dans l'Historique. */
+/** Liste compacte : état de chaque chantier et lien de sa PR. Les chantiers terminés se replient, les vieux ne restent que dans l'Historique. */
 function ChantiersCard({ projectId, tasks, color }: { projectId: string; tasks: Task[]; color: string }) {
   const theme = useTheme();
   const [showAll, setShowAll] = useState(false);
@@ -123,7 +123,8 @@ function ChantiersCard({ projectId, tasks, color }: { projectId: string; tasks: 
     };
   }, [active]);
   const recent = tasks.filter((t) => !isArchived(t, now));
-  const archived = tasks.length - recent.length;
+  // Le nombre du lien est celui de la page Historique : tous les terminés.
+  const finished = tasks.filter((t) => isFinished(t.run_state)).length;
   const open = recent.filter((t) => !isFinished(t.run_state));
   const done = recent.filter((t) => isFinished(t.run_state));
   const shown = showAll ? done : done.slice(0, 3);
@@ -166,7 +167,7 @@ function ChantiersCard({ projectId, tasks, color }: { projectId: string; tasks: 
           </ThemedText>
         </Pressable>
       )}
-      {archived > 0 && <HistoryLink count={archived} projectId={projectId} />}
+      {finished > 0 && <HistoryLink count={finished} projectId={projectId} />}
     </ThemedView>
   );
 }
