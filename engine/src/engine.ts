@@ -1,5 +1,5 @@
 // Boucle du moteur : présence, réservation des réponses à produire, arrêt à la demande.
-import { ATTACHMENTS_BUCKET, buildMasterStateNote, createWeekPace, parallelChantiers, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
+import { ATTACHMENTS_BUCKET, buildMasterStateNote, createWeekPace, effectiveSwitchSettings, parallelChantiers, type ChatMessage, type EngineProfile, type QuotaReading } from '@ia-master/core';
 
 import { BUILD_INFO } from './build-info.ts';
 import { supabaseChantierStore } from './chantier-store.ts';
@@ -185,17 +185,20 @@ export function startEngine(o: {
   });
   // Fin de semaine : la marge gardée suit la plus forte hausse de la jauge semaine vue entre deux lectures.
   const weekPace = createWeekPace();
-  const switchSettings = () => weekPace.settings();
+  // Seuils de bascule du moment : ceux de la mesure, ou 100 % partout tant que le mode Urgence dure (lu par quotas()).
+  const switchSettings = () => effectiveSwitchSettings(focusSource.urgence(), Date.now(), weekPace.settings());
   const quotas = async (): Promise<QuotaReading[]> => {
     const { data, error } = await db.from('quota_readings').select('*').eq('tool', 'claude');
     if (error) throw new Error(`Quotas illisibles : ${error.message}`);
     weekPace.observe(data ?? []);
+    // Chaque décision lit les quotas : le mode Urgence est relu en même temps (cache de 30 s).
+    await focusSource.get();
     return data ?? [];
   };
-  // Mode focus : lu dans ai_choices (cache de 30 s) ; une erreur de lecture = pas de focus.
+  // Modes focus et Urgence : lus dans ai_choices (cache de 30 s) ; une erreur de lecture = mode normal.
   const focusSource = createFocusSource({
     read: async () => {
-      const { data, error } = await db.from('ai_choices').select('owner_id, focus_profile_id, focus_until').limit(1);
+      const { data, error } = await db.from('ai_choices').select('*').limit(1);
       if (error) throw new Error(error.message);
       return data?.[0] ?? null;
     },

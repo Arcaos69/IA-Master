@@ -30,7 +30,7 @@ import { modelLabel, queueOrder } from './agents.ts';
 import { claudeAccounts, forecastQuota } from './quota-forecast.ts';
 import type { ForecastCosts, ForecastStep, QuotaForecast } from './quota-forecast.ts';
 import { formatDuration, viewQuota } from './quotas.ts';
-import type { ClaudeFocus } from './quotas.ts';
+import type { ClaudeFocus, ClaudeUrgence } from './quotas.ts';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -359,7 +359,7 @@ export type EstimateInput = {
 };
 
 /** Ce qu'il faut en plus pour projeter les limites : les coûts (costsFrom) et le focus. Les jauges viennent de `readings`. */
-export type EstimateQuota = { costs: ForecastCosts; focus?: ClaudeFocus | null };
+export type EstimateQuota = { costs: ForecastCosts; focus?: ClaudeFocus | null; urgence?: ClaudeUrgence | null };
 
 /** Un chantier placé dans le temps ; le reste sert à la projection des limites (quota-forecast.ts). */
 type Timing = { startAt: number; endAt: number; step: ForecastStep };
@@ -440,7 +440,7 @@ function withQuota(
   now: number,
 ): { times: Map<string, { startAt: number; endAt: number }>; forecast: QuotaForecast | null } {
   const forecast = quota
-    ? forecastQuota({ steps: [...timings.values()].map((t) => t.step), accounts: claudeAccounts(readings, now), costs: quota.costs, focus: quota.focus, now })
+    ? forecastQuota({ steps: [...timings.values()].map((t) => t.step), accounts: claudeAccounts(readings, now), costs: quota.costs, focus: quota.focus, urgence: quota.urgence, now })
     : null;
   const times = new Map<string, { startAt: number; endAt: number }>();
   for (const [id, t] of timings) {

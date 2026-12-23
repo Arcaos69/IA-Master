@@ -70,6 +70,42 @@ begin
   assert v_row.master_tool = 'openrouter', 'arrêter le focus garde les autres choix';
   update public.ai_choices set focus_profile_id = 'claude-2';
 
+  -- Mode Urgence : activer arrête le focus dans la même écriture, et inversement.
+  assert not (select urgence_active from public.ai_choices), 'pas d''urgence par défaut';
+  assert (select urgence_until from public.ai_choices) is null, 'pas de fin d''urgence par défaut';
+  update public.ai_choices set urgence_active = true, urgence_until = '2026-12-24 08:00:00+00';
+  select * into v_row from public.ai_choices;
+  assert v_row.urgence_active and v_row.urgence_until = '2026-12-24 08:00:00+00'::timestamptz, 'urgence enregistrée';
+  assert v_row.focus_profile_id is null and v_row.focus_until is null, 'activer l''urgence arrête le focus';
+  assert v_row.master_tool = 'openrouter' and v_row.worker_tool = 'groq', 'l''urgence ne touche pas les autres choix';
+  -- Changer un autre choix garde l'urgence.
+  update public.ai_choices set worker_tool = 'groq';
+  assert (select urgence_active from public.ai_choices), 'urgence gardée';
+  -- Sans date de fin.
+  update public.ai_choices set urgence_until = null;
+  assert (select urgence_active from public.ai_choices), 'urgence sans date de fin';
+  -- Un nouveau focus arrête l'urgence.
+  update public.ai_choices set focus_profile_id = 'claude-1', focus_until = null;
+  select * into v_row from public.ai_choices;
+  assert v_row.focus_profile_id = 'claude-1', 'focus repris';
+  assert not v_row.urgence_active and v_row.urgence_until is null, 'activer le focus arrête l''urgence';
+  -- Arrêter l'urgence.
+  update public.ai_choices set urgence_active = true, urgence_until = now() + interval '5 hours';
+  update public.ai_choices set urgence_active = false, urgence_until = null;
+  select * into v_row from public.ai_choices;
+  assert not v_row.urgence_active and v_row.urgence_until is null, 'urgence arrêtée';
+  assert v_row.master_tool = 'openrouter', 'arrêter l''urgence garde les autres choix';
+  -- L'écriture de l'appli (upsert) applique la même exclusion.
+  update public.ai_choices set focus_profile_id = 'claude-1';
+  insert into public.ai_choices (urgence_active, urgence_until, focus_profile_id, focus_until)
+    values (true, null, null, null)
+    on conflict (owner_id) do update set urgence_active = excluded.urgence_active, urgence_until = excluded.urgence_until,
+      focus_profile_id = excluded.focus_profile_id, focus_until = excluded.focus_until;
+  select * into v_row from public.ai_choices;
+  assert v_row.urgence_active and v_row.focus_profile_id is null, 'upsert : urgence active, focus arrêté';
+  -- Laisser A avec une urgence active pour vérifier les droits de B.
+  update public.ai_choices set urgence_until = '2026-12-24 08:00:00+00';
+
   -- L'API ne supprime jamais la ligne.
   begin
     delete from public.ai_choices;
@@ -87,6 +123,13 @@ begin
   select count(*) into v_n from public.ai_choices; assert v_n = 0, 'choix de A invisibles pour B';
   update public.ai_choices set master_tool = 'groq';
   get diagnostics v_n = row_count; assert v_n = 0, 'choix de A non modifiables par B';
+  update public.ai_choices set urgence_active = false, urgence_until = null;
+  get diagnostics v_n = row_count; assert v_n = 0, 'urgence de A non arrêtable par B';
+  begin
+    insert into public.ai_choices (owner_id, urgence_active) values ('00000000-0000-0000-0000-0000000000e1', true);
+    raise exception 'activer l''urgence au nom de A aurait dû être refusé';
+  exception when insufficient_privilege then null;
+  end;
   begin
     insert into public.ai_choices (owner_id, master_tool) values ('00000000-0000-0000-0000-0000000000e1', 'groq');
     raise exception 'écrire au nom de A aurait dû être refusé';
@@ -105,7 +148,9 @@ do $$
 begin
   assert (select count(*) from public.ai_choices) = 1, 'A ne voit que sa ligne';
   assert (select master_tool from public.ai_choices) = 'openrouter', 'ligne de A inchangée par B';
-  assert (select focus_profile_id from public.ai_choices) = 'claude-2', 'focus de A inchangé par B';
+  assert (select urgence_active from public.ai_choices), 'urgence de A inchangée par B';
+  assert (select urgence_until from public.ai_choices) = '2026-12-24 08:00:00+00'::timestamptz, 'fin d''urgence de A inchangée';
+  assert (select focus_profile_id from public.ai_choices) is null, 'focus de A toujours arrêté';
 end;
 $$;
 

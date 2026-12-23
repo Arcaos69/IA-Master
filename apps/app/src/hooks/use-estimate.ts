@@ -8,6 +8,7 @@ import {
   replayAccuracy,
   type AgentInput,
   type ClaudeFocus,
+  type ClaudeUrgence,
   type CostRow,
   type Estimate,
   type HistoryInput,
@@ -31,6 +32,7 @@ export function useEstimate(
   now: number,
   slots: number,
   focus: ClaudeFocus | null,
+  urgence: ClaudeUrgence | null,
 ): { estimate: Estimate | null; minuteNow: number; accuracy: string | null } {
   // Sans cet historique (requête en échec), on se contente des chantiers déjà chargés et de coûts par défaut.
   const [loaded, setLoaded] = useState<{ input: HistoryInput; at: number } | null>(null);
@@ -70,8 +72,8 @@ export function useEstimate(
     const cards = buildCards(data, { now: minuteNow });
     // Les chantiers déjà à l'écran complètent l'historique (fusionnés depuis son chargement).
     const history = mergeSamples(past?.history ?? [], historySamples(data, minuteNow));
-    const quota = { costs: past?.costs ?? fallbackCosts, focus };
+    const quota = { costs: past?.costs ?? fallbackCosts, focus, urgence };
     return estimateFinish({ cards, history, readings, now: minuteNow, projectId, quota, slots });
-  }, [data, past, fallbackCosts, readings, projectId, minuteNow, slots, focus]);
+  }, [data, past, fallbackCosts, readings, projectId, minuteNow, slots, focus, urgence]);
   return { estimate, minuteNow, accuracy: past?.accuracy ?? null };
 }

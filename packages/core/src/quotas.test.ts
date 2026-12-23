@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import type { QuotaReading } from './database.ts';
 import {
   activeClaudeFocus,
+  activeClaudeUrgence,
   adviseClaudeAccount,
+  effectiveSwitchSettings,
+  urgenceFromChoice,
   bestClaudeAccount,
   CLAUDE_SWITCH_SETTINGS,
   claudeFiveHourPct,
@@ -435,4 +438,42 @@ test('focus : les avis', () => {
     'Mode focus : Claude 1 a rempli sa fenêtre de 5 h, reprise programmée à 15 h 32 sur Claude 1',
   );
   assert.equal(focusEndNotice('Claude 1', 'Claude 2'), 'Mode focus terminé : Claude 1 a utilisé 100 % de sa semaine, je continue sur Claude 2');
+});
+
+// ---------------------------------------------------------------------------
+// Mode Urgence
+// ---------------------------------------------------------------------------
+
+test('urgence : lecture du choix (colonnes absentes, date illisible, fin passée)', () => {
+  assert.equal(urgenceFromChoice(null), null);
+  assert.equal(urgenceFromChoice({}), null);
+  assert.equal(urgenceFromChoice({ urgence_active: false, urgence_until: at(60) }), null);
+  assert.equal(urgenceFromChoice({ urgence_active: true, urgence_until: 'n’importe quoi' }), null);
+  assert.deepEqual(urgenceFromChoice({ urgence_active: true, urgence_until: null }), { until: null });
+  const until = urgenceFromChoice({ urgence_active: true, urgence_until: at(60) });
+  assert.deepEqual(activeClaudeUrgence(until, now), until);
+  assert.equal(activeClaudeUrgence(until, now + 60 * 60_000), null);
+});
+
+test('urgence : 90, 95 et 99 % ne bloquent plus, 100 % et le refus si ; seuils ajustés compris ; fin → seuils normaux', () => {
+  const paced = { ...CLAUDE_SWITCH_SETTINGS, weekEndSwitchAtUsedPct: 97 };
+  const urgent = effectiveSwitchSettings({ until: null }, now, paced);
+  const expired = effectiveSwitchSettings({ until: now - 1 }, now, paced);
+  assert.equal(expired, paced);
+  assert.equal(effectiveSwitchSettings(null, now, paced), paced);
+  assert.equal(switchThreshold('five_hour', 60_000, urgent), 100);
+  assert.equal(switchThreshold('seven_day', 60_000, urgent), 100);
+  assert.equal(switchThreshold('seven_day', 3 * 24 * 60 * 60_000, urgent), 100);
+  const both = (pct: number, window: string, status: QuotaReading['status'] = null) => [
+    reading({ profile_id: 'claude-1', window, used_pct: pct, status, resets_at: at(180) }),
+    reading({ profile_id: 'claude-2', window, used_pct: 10, resets_at: at(180) }),
+  ];
+  const decide = (readings: QuotaReading[], settings = urgent) =>
+    decideClaudeAccount(readings, ['claude-1', 'claude-2'], 'claude-1', now, settings).action;
+  for (const window of ['five_hour', 'seven_day']) {
+    for (const pct of [90, 95, 99]) assert.equal(decide(both(pct, window)), 'continuer', `${pct} % ${window}`);
+    assert.equal(decide(both(100, window)), 'basculer');
+    assert.equal(decide(both(50, window, 'rejected')), 'basculer');
+    assert.equal(decide(both(99, window), expired), 'basculer');
+  }
 });

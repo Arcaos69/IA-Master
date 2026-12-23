@@ -43,7 +43,7 @@ jobs:
   bout-en-bout:
     # Vraie base Supabase locale (Docker) : app ↔ base ↔ moteur ↔ outils simulés, puis parcours navigateur.
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -244,3 +244,13 @@ test('rejeu des points (données fictives) : pas pire que la médiane des hausse
   assert.ok(points.medianError! <= oldError + 0.25, `${points.medianError} / ${oldError}`);
   assert.ok(points.coverage! >= 0.7, `${points.coverage}`);
 });
+
+test('urgence : l’estimation va jusqu’à 100 % sans bascule, puis retrouve les seuils normaux à la fin', () => {
+  const readings = [...account('claude-1', 80, 3 * HOUR), ...account('claude-2', 10, 4 * HOUR)];
+  const run = (urgence: { until: number | null }) =>
+    estimateFinish({ cards: [card()], history: [], readings, now: NOW, quota: { costs: COSTS, urgence } })!.quota!;
+  const on = run({ until: null });
+  assert.equal(on.verdict, 'ok');
+  assert.deepEqual(on.accounts[0].five, { from: 80, to: 99, added: 19, resetAt: null });
+  assert.equal(run({ until: NOW }).verdict, 'bascule');
+});

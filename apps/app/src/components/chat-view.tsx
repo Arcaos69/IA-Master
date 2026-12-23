@@ -11,6 +11,7 @@ import {
   defaultChoice,
   steerClaudeChoice,
   focusFromChoice,
+  urgenceFromChoice,
   draftKey,
   enqueue,
   nextToSend,
@@ -221,6 +222,7 @@ function ChatViewInner({
   // Aussi lu hors Master : le mode focus (un seul compte Claude) s'applique à toutes les discussions.
   const aiChoice = useAiChoice();
   const focus = useMemo(() => focusFromChoice(aiChoice.data), [aiChoice.data]);
+  const urgence = useMemo(() => urgenceFromChoice(aiChoice.data), [aiChoice.data]);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -594,15 +596,15 @@ function ChatViewInner({
     if (master) {
       if (aiChoice.loading) return null;
       // Le choix enregistré fixe l'outil et le modèle ; le compte Claude suit toujours les limites.
-      const c = masterInitialChoice(targets, chat, savedChoice(aiChoice.data, 'master'), quotaReadings, quotaNow, focus);
+      const c = masterInitialChoice(targets, chat, savedChoice(aiChoice.data, 'master'), quotaReadings, quotaNow, focus, urgence);
       return c ? { key: targetKey(c.target), model: c.model } : null;
     }
     const route = findModel(recommendedModelId)?.routes.find((r) => r.channel === 'local_engine');
     const d = defaultChoice(targets, { engineId: chat.engine_id, profileId: chat.profile_id, model: chat.model }, route);
     if (!d) return null;
-    const steered = steerClaudeChoice(targets, d, quotaReadings, !chat.profile_id, quotaNow, focus);
+    const steered = steerClaudeChoice(targets, d, quotaReadings, !chat.profile_id, quotaNow, focus, urgence);
     return { key: targetKey(steered.target), model: steered.model };
-  }, [chat, enginesLoading, recommendedModelId, targets, quotaReadings, quotaNow, master, aiChoice.loading, aiChoice.data, focus]);
+  }, [chat, enginesLoading, recommendedModelId, targets, quotaReadings, quotaNow, master, aiChoice.loading, aiChoice.data, focus, urgence]);
   const choice = picked ?? fallback;
 
   const target = useMemo(() => targets.find((t) => targetKey(t) === choice?.key), [targets, choice]);

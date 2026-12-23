@@ -1,5 +1,6 @@
 import {
   activeClaudeFocus,
+  activeClaudeUrgence,
   batterySlots,
   buildCards,
   focusFromChoice,
@@ -8,6 +9,7 @@ import {
   queueReasons,
   resumeNowCheck,
   summarizeCapacity,
+  urgenceFromChoice,
   waitingCards,
   type WaitInfo,
 } from '@ia-master/core';
@@ -29,6 +31,7 @@ import { useAiChoice } from '@/lib/ai-choices';
 import { useEngines } from '@/hooks/use-engines';
 import { useEstimate } from '@/hooks/use-estimate';
 import { useQuotas } from '@/hooks/use-quotas';
+import { useRefreshOnReturn } from '@/hooks/use-refresh';
 import { countHistory } from '@/lib/historique';
 
 /** Largeur de fenêtre à partir de laquelle « En attente » passe à côté du Plateau (le Plateau garde alors plus de 840 px). */
@@ -45,6 +48,9 @@ export default function AgentsScreen() {
   const { targets, engines, anyOnline, loading: enginesLoading } = useEngines();
   const aiChoice = useAiChoice();
   const focus = focusFromChoice(aiChoice.data);
+  const urgence = urgenceFromChoice(aiChoice.data);
+  const urgent = activeClaudeUrgence(urgence, now) !== null;
+  useRefreshOnReturn(aiChoice.reload);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -83,7 +89,7 @@ export default function AgentsScreen() {
   }, [filter, minute, shownCards, finishedCards]);
   const historyCount = history && history.filter === filter ? history.count : null;
 
-  const { estimate, minuteNow, accuracy } = useEstimate(data, readings, filter, now, places, focus);
+  const { estimate, minuteNow, accuracy } = useEstimate(data, readings, filter, now, places, focus, urgence);
   const estimates = estimate?.perChantier;
 
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -127,6 +133,14 @@ export default function AgentsScreen() {
           Personnaliser les agents →
         </ThemedText>
       </Pressable>
+
+      {urgent && (
+        <Pressable role="link" aria-label="Urgence active (ouvre les Quotas)" onPress={() => router.push('/quotas')} style={styles.customize}>
+          <ThemedText type="smallBold" style={styles.error}>
+            Urgence active →
+          </ThemedText>
+        </Pressable>
+      )}
 
       {projects.length > 1 && (
         <View style={styles.chips} role="radiogroup" aria-label="Filtrer par projet">
@@ -187,6 +201,7 @@ export default function AgentsScreen() {
                   resumeProfileId: openedResume.profile_id,
                   now,
                   focus,
+                  urgence,
                   paused: opened.paused,
                   offline: !enginesLoading && !anyOnline,
                 })}
