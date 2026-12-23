@@ -3,6 +3,7 @@ import { chantierBranch, CLAUDE_SWITCH_SETTINGS, type ChatMessage, type ClaudeFo
 import { assert, assertEquals, assertRejects, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { createChantierManager } from '../src/chantiers.ts';
+import { createClaudeUsage } from '../src/claude-usage.ts';
 import type { GithubCall } from '../src/depot.ts';
 import { createGit } from '../src/git.ts';
 import { type ChatInfo, type JobStore, type MessagePatch, type NewResume, processJob, type ToolRequest, type ToolRunner } from '../src/job.ts';
@@ -814,4 +815,315 @@ Deno.test('usage.quota : remise à zéro pendant la réponse → pas de « from 
   const noUsage: ToolRunner = (req) => (req.onEvent({ kind: 'final', text: 'Fait' }), Promise.resolve({}));
   assertEquals(await processJob(bare.job, { ...bare.deps, runTool: noUsage }, new AbortController().signal), 'done');
   assertEquals(bare.updates.at(-1)?.usage, null);
+});
+
+// ---------------------------------------------------------------------------
+// Surveillance de TOUTES les tentatives, pendant toute la réponse
+// ---------------------------------------------------------------------------
+
+type Step = (req: ToolRequest) => Promise<{ error?: string }>;
+
+/** Un faux Claude Code : un comportement par lancement (le dernier sert pour les suivants). */
+const scripted = (calls: ToolRequest[], ...steps: Step[]): ToolRunner => (req) => {
+  calls.push(req);
+  return steps[Math.min(calls.length, steps.length) - 1](req);
+};
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Écrit `text`, envoie ses évènements puis travaille jusqu'à être arrêté. Jamais arrêté : il finit seul au bout de
+ * `limitMs` (le test échoue au lieu de rester bloqué).
+ */
+const work = (text: string, events: ToolEvent[] = [], during?: () => void, limitMs = 200): Step => async (req) => {
+  if (text) req.onEvent({ kind: 'delta', text });
+  for (const e of events) req.onEvent(e);
+  during?.();
+  const stopped = await new Promise<boolean>((resolve) => {
+    if (req.signal.aborted) return resolve(true);
+    const timer = setTimeout(() => resolve(false), limitMs);
+    req.signal.addEventListener('abort', () => (clearTimeout(timer), resolve(true)), { once: true });
+  });
+  if (stopped) return { error: 'Claude Code a été arrêté.' };
+  req.onEvent({ kind: 'final', text: 'Jamais arrêté' });
+  return {};
+};
+
+const answer = (text: string): Step => (req) => (req.onEvent({ kind: 'delta', text }), req.onEvent({ kind: 'final', text }), Promise.resolve({}));
+
+/** Change la mesure sur 5 h d'un compte (ce que fait le relevé dans la base). */
+const measure = (readings: QuotaReading[], id: string, pct: number) => {
+  readings[readings.findIndex((r) => r.profile_id === id && r.window === 'five_hour')] = reading(id, pct, 180);
+};
+
+const two = (a = 60, b = 20) => [reading('claude-1', a, 180), reading('claude-2', b, 180)];
+const run = (t: ReturnType<typeof chatSetup>, runTool: ToolRunner, more: Record<string, unknown> = {}, signal = new AbortController().signal) =>
+  processJob(t.job, { ...t.deps, runTool, ...more }, signal);
+const ids = (calls: ToolRequest[]) => calls.map((c) => c.profile.id);
+
+Deno.test('après une bascule de A vers B : B atteint 90 %, A est plein → pause, une seule reprise, texte conservé', async () => {
+  const readings = two();
+  const t = chatSetup(readings);
+  const calls: ToolRequest[] = [];
+  const outcome = await run(t, scripted(
+    calls,
+    work('Début', [limitEvent(93, 180)], () => measure(readings, 'claude-1', 93)),
+    work('Milieu', [limitEvent(91, 200)]),
+  ));
+  assertEquals(outcome, 'scheduled');
+  assertEquals(ids(calls), ['claude-1', 'claude-2']);
+  assertEquals(t.scheduled.length, 1);
+  assertEquals(t.scheduled[0].profile_id, 'claude-1', 'le premier compte libéré');
+  const last = t.updates.at(-1)!;
+  assertEquals(last.status, 'done');
+  assertStringIncludes(last.content!, 'Début\n\nMilieu\n\nReprise programmée à');
+});
+
+Deno.test('après une bascule de A vers B : B atteint 90 % alors que A est de nouveau libre → retour sur A', async () => {
+  const readings = two();
+  const t = chatSetup(readings);
+  const calls: ToolRequest[] = [];
+  const outcome = await run(t, scripted(
+    calls,
+    work('Début', [limitEvent(93, 180)]),
+    work('Milieu', [limitEvent(92, 180)], () => measure(readings, 'claude-1', 5)),
+    answer('Fin'),
+  ));
+  assertEquals(outcome, 'done');
+  assertEquals(ids(calls), ['claude-1', 'claude-2', 'claude-1']);
+  assertStringIncludes(calls[2].prompt, 'Début');
+  assertStringIncludes(calls[2].prompt, 'Milieu');
+  assertEquals(t.updates.at(-1)?.profile_id, 'claude-1');
+  assertEquals(t.updates.at(-1)?.notice, 'Claude 2 presque au bout (92 % sur 5 h) : je continue sur Claude 1');
+  assertEquals(t.updates.at(-1)?.usage?.quota?.profile_id, 'claude-1', 'hausse du compte qui a fini');
+  assertEquals(t.scheduled, []);
+});
+
+Deno.test('mesures en retard : pas d’aller-retour sans fin entre A et B, au plus 2 bascules puis pause', async () => {
+  const t = chatSetup(two());
+  const calls: ToolRequest[] = [];
+  // La base ne voit jamais les comptes pleins : sans borne, A → B → A → B… sans fin.
+  const outcome = await run(t, scripted(calls, work('x', [limitEvent(93, 180)])));
+  assertEquals(outcome, 'scheduled');
+  assertEquals(ids(calls), ['claude-1', 'claude-2', 'claude-1']);
+  assertEquals(t.scheduled.length, 1);
+  assertEquals(t.scheduled[0].profile_id, 'claude-1', 'le compte qui travaillait');
+  assertEquals(t.scheduled[0].prevue_a, new Date(NOW + 181 * 60_000).toISOString());
+});
+
+Deno.test('seuil atteint sans aucun évènement de l’outil : la mesure de la base suffit', async () => {
+  const readings = two();
+  const t = chatSetup(readings);
+  const calls: ToolRequest[] = [];
+  const outcome = await run(t, scripted(calls, work('Début', [], () => measure(readings, 'claude-1', 92)), answer('Suite')), { watchEveryMs: 5 });
+  assertEquals(outcome, 'done');
+  assertEquals(ids(calls), ['claude-1', 'claude-2']);
+
+  // Les deux comptes au seuil : pause.
+  const full = two();
+  const t2 = chatSetup(full);
+  const both = () => (measure(full, 'claude-1', 92), measure(full, 'claude-2', 94));
+  assertEquals(await run(t2, scripted([], work('Début', [], both)), { watchEveryMs: 5 }), 'scheduled');
+  assertEquals(t2.scheduled.length, 1);
+  assertStringIncludes(t2.updates.at(-1)!.content!, 'Début');
+});
+
+Deno.test('relevé demandé plus souvent seulement à partir de 75 % sur 5 h', async () => {
+  for (const [pct, more] of [[74, false], [75, true]] as const) {
+    const t = chatSetup(two(pct));
+    assertEquals(await run(t, scripted([], work('x', [], undefined, 40)), { watchEveryMs: 5 }), 'done');
+    assertEquals(t.refreshed.length > 1, more, `${pct} %`);
+  }
+});
+
+Deno.test('plusieurs travaux en parallèle : le cache de 60 s du relevé reste la seule porte vers le service', async () => {
+  let requests = 0;
+  const usage = createClaudeUsage({
+    profiles: () => [claude1, claude2],
+    save: () => Promise.resolve(),
+    log: () => {},
+    now: () => NOW,
+    readCredentials: () => Promise.resolve({ accessToken: 'jeton-de-test', expiresAt: NOW + 3_600_000 }),
+    fetch: (() => (requests++, Promise.resolve(new Response('{}', { status: 500 })))) as typeof fetch,
+  });
+  const refreshQuotas = async (id: string) => void (await usage.refresh(id));
+  await Promise.all([1, 2, 3].map(() =>
+    run(chatSetup(two(80)), scripted([], work('x', [], undefined, 40)), { watchEveryMs: 5, refreshQuotas })
+  ));
+  assertEquals(requests, 1, 'une erreur du service ne fait pas réessayer avant 60 s');
+});
+
+Deno.test('mesure absente ou erreur de lecture pendant la réponse : le travail continue', async () => {
+  for (const quotas of [() => Promise.resolve([]), () => Promise.reject(new Error('base en panne'))]) {
+    const t = chatSetup([]);
+    assertEquals(await run(t, scripted([], work('x', [limitEvent(50, 180)], undefined, 30)), { watchEveryMs: 5, quotas }), 'done');
+    assertEquals(t.scheduled, []);
+    assertEquals(t.updates.at(-1)?.status, 'done');
+  }
+});
+
+/** La base ne répond à une vérification qu'au moment voulu par le test. */
+function gatedQuotas(readings: QuotaReading[]) {
+  let reads = 0;
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const quotas = () => (++reads === 1 ? Promise.resolve([]) : gate.then(() => readings));
+  return { quotas, open: () => open(), reads: () => reads };
+}
+
+Deno.test('annulation ou fin de réponse pendant une vérification : ni bascule ni pause', async () => {
+  for (const end of ['annulation', 'fin'] as const) {
+    for (const readings of [two(95), two(95, 95)]) {
+      const t = chatSetup([]);
+      const g = gatedQuotas(readings);
+      const controller = new AbortController();
+      const calls: ToolRequest[] = [];
+      const step: Step = async (req) => {
+        await waitFor(() => g.reads() > 1, 'une vérification en cours');
+        if (end === 'annulation') controller.abort();
+        else req.onEvent({ kind: 'final', text: 'Fini' });
+        return {};
+      };
+      const outcome = await run(t, scripted(calls, step), { watchEveryMs: 5, quotas: g.quotas }, controller.signal);
+      g.open();
+      await pause(20);
+      assertEquals(outcome, end === 'fin' ? 'done' : 'cancelled');
+      assertEquals(calls.length, 1);
+      assertEquals(t.scheduled, []);
+      assertEquals(t.updates.some((u) => 'notice' in u), false);
+    }
+  }
+});
+
+Deno.test('la minuterie s’arrête toujours : réponse finie, erreur de l’outil, annulation', async () => {
+  const controller = new AbortController();
+  const steps: [Step, AbortSignal][] = [
+    [work('x', [], undefined, 20), new AbortController().signal],
+    [async () => (await pause(20), Promise.reject(new Error('outil planté'))), new AbortController().signal],
+    [work('x', [], () => setTimeout(() => controller.abort(), 20)), controller.signal],
+  ];
+  for (const [step, signal] of steps) {
+    const t = chatSetup(two());
+    let reads = 0;
+    await run(t, scripted([], step), { watchEveryMs: 5, quotas: () => (reads++, t.deps.quotas()) }, signal);
+    const after = reads;
+    await pause(30);
+    assertEquals(reads, after);
+  }
+});
+
+Deno.test('usage.quota : le relevé de la base lu pendant la réponse compte, même sans évènement', async () => {
+  const readings = two(40);
+  const t = chatSetup(readings);
+  const later = () => (readings[0] = { ...reading('claude-1', 70, 180), measured_at: new Date(NOW + 1000).toISOString() });
+  assertEquals(await run(t, scripted([], work('x', [], later, 40)), { watchEveryMs: 5 }), 'done');
+  const quota = t.updates.at(-1)?.usage?.quota;
+  assertEquals([quota?.five_hour?.from, quota?.five_hour?.to], [40, 70]);
+});
+
+const refused: Step = (req) => {
+  req.onEvent({ kind: 'limit', window: 'five_hour', status: 'rejected', usedPct: null, resetsAt: null });
+  return Promise.resolve({ error: 'Claude usage limit reached' });
+};
+
+Deno.test('surveillance après le compte de secours (failover)', async () => {
+  const readings = two();
+  const t = chatSetup(readings);
+  const calls: ToolRequest[] = [];
+  const outcome = await run(t, scripted(calls, refused, work('Secours', [limitEvent(93, 180)], () => measure(readings, 'claude-1', 100))));
+  assertEquals(ids(calls), ['claude-1', 'claude-2']);
+  assertEquals(outcome, 'scheduled');
+  assertEquals(t.scheduled.length, 1);
+  assertStringIncludes(t.updates.at(-1)!.content!, 'Secours');
+});
+
+Deno.test('surveillance après une session introuvable', async () => {
+  const t = chatSetup(two());
+  const calls: ToolRequest[] = [];
+  const lost: Step = () => Promise.resolve({ error: 'SESSION_INTROUVABLE' });
+  assertEquals(await run(t, scripted(calls, lost, work('x', [limitEvent(93, 180)]), answer('Fin'))), 'done');
+  assertEquals(ids(calls), ['claude-1', 'claude-1', 'claude-2']);
+});
+
+Deno.test('mode focus pendant la réponse : jamais l’autre compte, pause sur le compte du focus', async () => {
+  const focus = () => Promise.resolve({ profileId: 'claude-1', until: null });
+  const readings = two();
+  const t = chatSetup(readings);
+  const calls: ToolRequest[] = [];
+  assertEquals(await run(t, scripted(calls, work('x', [], () => measure(readings, 'claude-1', 92))), { watchEveryMs: 5, focus }), 'scheduled');
+  assertEquals(ids(calls), ['claude-1']);
+  assertEquals(t.scheduled.map((r) => r.profile_id), ['claude-1']);
+
+  // Refus sans pourcentage ni heure : pas de compte de secours non plus.
+  const t2 = chatSetup(two());
+  const calls2: ToolRequest[] = [];
+  assertEquals(await run(t2, scripted(calls2, refused), { focus }), 'error');
+  assertEquals(ids(calls2), ['claude-1']);
+});
+
+Deno.test('chantier : pause pendant la réponse → le dossier est gardé tel quel et la reprise continue', async () => {
+  const root = Deno.makeTempDirSync({ prefix: 'ia-bascule-' });
+  const id = '3f9a1c2b-0000-4000-8000-000000000004';
+  try {
+    const remote = await makeRemote(root);
+    const mem = memoryStore();
+    mem.addProject({ id: 'p1' });
+    mem.addMaster('p1');
+    mem.addTask({ id, project_id: 'p1', title: 'Écran', branch: chantierBranch(id, 'Écran'), run_state: 'queued' });
+    const base = Date.now();
+    let readings: QuotaReading[] = [reading('claude-1', 60, 180, base)];
+    let held = new Set<string>();
+    const requests: ToolRequest[] = [];
+    let kept = '';
+    const manager = createChantierManager({
+      store: { ...mem.store, heldTaskIds: () => Promise.resolve(held) },
+      jobStore: mem.store,
+      engineId: 'engine-1',
+      engineKind: 'server',
+      profiles: () => [claude1],
+      runTool: scripted(
+        requests,
+        (req) => {
+          Deno.writeTextFileSync(`${req.cwd}/travail.ts`, 'export const fait = 1;\n');
+          return work('Début', [], () => (readings = [reading('claude-1', 93, 180, base)]), 2000)(req);
+        },
+        (req) => {
+          kept = Deno.readTextFileSync(`${req.cwd}/travail.ts`);
+          return answer('Fini')(req);
+        },
+      ),
+      github: (body) =>
+        Promise.resolve(
+          body.action === 'push_token'
+            ? { ok: true, data: { token: `gho_${'a1B2c3D4e5'.repeat(4)}`, default_branch: 'main' } }
+            : body.action === 'pr'
+              ? { ok: true, data: { pr_number: 7, pr_url: 'https://github.com/antoine/recettes/pull/7' } }
+              : { ok: false, code: 'unknown', message: 'action inconnue' },
+        ),
+      git: createGit(root),
+      remoteUrl: () => remote,
+      chantierDir: (taskId) => `${root}/chantiers/${taskId}`,
+      log: () => {},
+      mergeRetryMs: 0,
+      flushEveryMs: 0,
+      watchEveryMs: 5,
+      quotas: () => Promise.resolve(readings),
+      scheduleResume: (r) => ((held = new Set([r.task_id!])), Promise.resolve(true)),
+    });
+    await manager.tick();
+    await manager.idle();
+    assertEquals(mem.stateOf(id), 'queued');
+    assertEquals(requests.length, 1);
+    assertStringIncludes(mem.messagesOf(mem.tasks.get(id)!.worker_chat_id!).at(-1)!.content, 'Début\n\nReprise programmée à');
+
+    readings = [];
+    held = new Set();
+    await manager.tick();
+    await waitFor(() => mem.stateOf(id) !== 'queued' && mem.stateOf(id) !== 'running', 'le chantier relancé');
+    assertEquals(kept, 'export const fait = 1;\n');
+    assertEquals(mem.stateOf(id), 'reported');
+    await manager.stop();
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
 });

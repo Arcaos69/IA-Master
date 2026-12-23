@@ -68,6 +68,7 @@ export type WorkerDeps = {
   /** Pause avant le second essai du fetch de la branche par défaut (ms ; 2000 par défaut, 0 dans les tests). */
   fetchRetryMs?: number;
   flushEveryMs?: number;
+  watchEveryMs?: number;
   /** Mesures de quotas, relève avant lancement et programmation des reprises (voir JobDeps) : absents = pas de bascule anticipée. */
   quotas?: JobDeps['quotas'];
   refreshQuotas?: JobDeps['refreshQuotas'];
@@ -376,6 +377,7 @@ export async function runChantier(
       workspace: () => code,
       promptPrefix: mergeNote(merge, defaultBranch, fetchState),
       flushEveryMs: deps.flushEveryMs,
+      watchEveryMs: deps.watchEveryMs,
       quotas: deps.quotas,
       refreshQuotas: deps.refreshQuotas,
       switchSettings: deps.switchSettings,
