@@ -137,7 +137,6 @@ const WIDE_MIN = 840; // largeur de la zone à partir de laquelle les 5 stations
 const NARROW_MAX = 440; // en dessous, les batteries passent sous le Master
 const GOLD = '#E6B422'; // brique du monument : jaune-ocre chaud, sans dégradé
 const GOLD_HI = '#F7D56A';
-const PIPE = '#8A5A33';
 const MAX_ANIMATED = 12;
 const WALK_MS = 700;
 
@@ -948,33 +947,6 @@ function Gauge({ tokens, max, small = false, color = Accent.primary }: { tokens:
   );
 }
 
-/** Un petit pilon en pixels et sa fumée : une seule animation, figée en réduction des animations. */
-function Pipe({ animate }: { animate: boolean }) {
-  const { pal, styles } = useStage();
-  const t = useSharedValue(0);
-  useEffect(() => {
-    cancelAnimation(t);
-    t.value = 0;
-    if (animate) t.value = withRepeat(withTiming(1, { duration: 2200, easing: Easing.out(Easing.quad) }), -1);
-  }, [animate, t]);
-  const smoke = useAnimatedStyle(() => ({ opacity: animate ? 1 - t.value * 0.85 : 0.9, transform: [{ translateY: animate ? -t.value * 16 : 0 }] }));
-  return (
-    <View aria-hidden style={styles.pipe}>
-      <Animated.View style={[styles.smoke, smoke]}>
-        <View style={{ position: 'absolute', left: 0, top: 7, width: 5, height: 5, borderRadius: 3, backgroundColor: pal.soft }} />
-        <View style={{ position: 'absolute', left: 3, top: 2, width: 6, height: 6, borderRadius: 3, backgroundColor: pal.soft, opacity: 0.8 }} />
-        <View style={{ position: 'absolute', left: -1, top: -3, width: 7, height: 7, borderRadius: 4, backgroundColor: pal.soft, opacity: 0.6 }} />
-      </Animated.View>
-      {/* tuyau */}
-      <View style={{ position: 'absolute', left: 0, top: 12, width: 18, height: 4, borderRadius: 2, backgroundColor: PIPE }} />
-      {/* fourneau, bord sombre et braise */}
-      <View style={{ position: 'absolute', left: 16, top: 6, width: 11, height: 11, borderBottomLeftRadius: 6, borderBottomRightRadius: 6, backgroundColor: PIPE }} />
-      <View style={{ position: 'absolute', left: 16, top: 4, width: 11, height: 4, borderRadius: 2, backgroundColor: '#2A1C10' }} />
-      <View style={{ position: 'absolute', left: 19.5, top: 4, width: 4, height: 3, borderRadius: 2, backgroundColor: Accent.primary }} />
-    </View>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Un personnage
 // ---------------------------------------------------------------------------
@@ -1026,8 +998,7 @@ function CharacterButton({
       onBlur={() => onHover(null, false)}
       style={styles.character}>
       <Animated.View style={joltStyle}>
-        <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} style={styleForLetter(agentStyles, badge.letter)} />
-        {smoker && !walking && <Pipe animate={animate} />}
+        <PixelAgent pose={walking ? 'walk' : ch.pose} digit={badge.digit} letter={badge.letter} band={band} animate={animate} live={ch.card.working} style={styleForLetter(agentStyles, badge.letter)} smoking={smoker && !walking} />
       </Animated.View>
       <ThemedText style={[styles.small, styles.nameText]} numberOfLines={2}>
         {ch.rank ? `n° ${ch.rank} · ` : ''}
@@ -1261,8 +1232,6 @@ function makeStyles(p: StagePalette) {
   gauge: { height: 12, marginTop: 2, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: Spacing.one },
   gaugeWide: { width: 108, maxWidth: 108, flexShrink: 0, justifyContent: 'center' },
   crans: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
-  pipe: { position: 'absolute', left: 40, top: 23, width: 28, height: 20 },
-  smoke: { position: 'absolute', left: 20, top: -12, width: 8, height: 12 },
   batRow: { flexDirection: 'row', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
   fiche: { backgroundColor: p.fiche, borderWidth: 2, borderColor: Accent.primary, borderRadius: 14, padding: Spacing.three, gap: Spacing.one },
   ficheFloat: { position: 'absolute', width: FICHE_W },

@@ -310,6 +310,57 @@ function Crown({ box, u, line }: { box: Box; u: number; line: number }) {
   );
 }
 
+/** Coin droit de chaque bouche : le point où le tuyau de la pipe est tenu. */
+const PIPE_CORNER: Record<PoseDef['mouth'], [number, number]> = {
+  smile: [34.5, 34.6],
+  flat: [34.5, 35.4],
+  o: [33.2, 35.4],
+  frown: [34.6, 36.4],
+  grin: [36, 34.6],
+};
+
+/** La pipe du mini-agent le plus gourmand : un tuyau tenu au coin de la bouche, qui descend vers un petit fourneau. */
+function Pipe({ box, u, line, mouth, grey }: { box: Box; u: number; line: number; mouth: PoseDef['mouth']; grey: boolean }) {
+  const edge = { borderWidth: line, borderColor: AGENT_OUTLINE };
+  const [x, y] = PIPE_CORNER[mouth];
+  const wood = grey ? '#8C847C' : WOOD;
+  return (
+    <>
+      <View style={box(x - 0.5, y - 0.3, 9, 4, { backgroundColor: wood, borderRadius: 2 * u, transform: [{ rotate: '22deg' }], ...edge })} />
+      <View
+        style={box(x + 6, y + 0.8, 7, 6.5, {
+          backgroundColor: wood,
+          borderTopLeftRadius: u,
+          borderTopRightRadius: u,
+          borderBottomLeftRadius: 3.5 * u,
+          borderBottomRightRadius: 3.5 * u,
+          ...edge,
+        })}
+      />
+      {/* La braise, au ras du fourneau. */}
+      <View style={box(x + 7.5, y + 0.3, 4, 2.2, { backgroundColor: grey ? '#57534E' : '#F97316', borderRadius: 1.1 * u })} />
+    </>
+  );
+}
+
+/** Trois bouffées qui montent du fourneau en s'écartant du visage : la seule animation de la pipe. */
+function Smoke({ box, u, mouth, run }: { box: Box; u: number; mouth: PoseDef['mouth']; run: boolean }) {
+  const t = usePhase(2200, -1, run);
+  const style = useAnimatedStyle(() => ({ opacity: 1 - t.value * 0.85, transform: [{ translateX: t.value * 3 * u }, { translateY: -t.value * 6 * u }] }));
+  const [x, y] = PIPE_CORNER[mouth];
+  return (
+    <Animated.View style={[FILL, style]}>
+      {[
+        [9.5, -5, 4.5],
+        [12, -11, 5.5],
+        [14.5, -18.5, 7],
+      ].map(([dx, dy, size]) => (
+        <View key={size} style={box(x + dx, y + dy, size, size, { backgroundColor: '#D6D3D1', borderRadius: (size / 2) * u })} />
+      ))}
+    </Animated.View>
+  );
+}
+
 /** Le meuble ou l'objet propre à la pose. */
 function Prop({ box, u, line, pose, t }: { box: Box; u: number; line: number; pose: AgentPoseId; t: SharedValue<number> }) {
   const edge = { borderWidth: line, borderColor: AGENT_OUTLINE };
@@ -482,9 +533,11 @@ export type PixelAgentProps = {
   animate?: boolean;
   live?: boolean;
   style?: AgentStyle;
+  /** La pipe du plus gourmand du moment. */
+  smoking?: boolean;
 };
 
-function Figure({ pose, px = 4, digit = null, letter = null, band = null, master = false, animate = true, live = true, style, appear }: PixelAgentProps & { appear: boolean }) {
+function Figure({ pose, px = 4, digit = null, letter = null, band = null, master = false, animate = true, live = true, style, smoking = false, appear }: PixelAgentProps & { appear: boolean }) {
   const reduced = useReducedMotion();
   const def = POSES[pose];
   const run = animate && !reduced && (!def.needsLive || live);
@@ -608,6 +661,7 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
         <Mouth box={box} u={u} kind={def.mouth} />
         {master ? <Crown box={box} u={u} line={line} /> : null}
         {(!master || accessory.id === 'glasses') && <Accessory box={box} u={u} line={line} id={accessory.id} c={accessory.c} q={accessory.q} />}
+        {smoking && <Pipe box={box} u={u} line={line} mouth={def.mouth} grey={failed} />}
       </Animated.View>
 
       <Prop box={box} u={u} line={line} pose={pose} t={t} />
@@ -624,6 +678,12 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
         palette={palette}
       />
       <Effects box={box} u={u} line={line} pose={pose} t={t} />
+      {/* La fumée passe devant les mains et les objets tenus, et suit les mouvements du corps. */}
+      {smoking && (
+        <Animated.View style={[FILL, { transformOrigin: 'bottom' }, bodyStyle]}>
+          <Smoke box={box} u={u} mouth={def.mouth} run={animate && !reduced} />
+        </Animated.View>
+      )}
     </Animated.View>
   );
 }
