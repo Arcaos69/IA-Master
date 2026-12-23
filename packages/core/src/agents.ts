@@ -718,6 +718,26 @@ export function fusionWall(cards: readonly AgentCard[], now: number = Date.now()
     .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt) || a.projectId.localeCompare(b.projectId));
 }
 
+/**
+ * Combien de briques tiennent entièrement dans `width` (la rangée mesurée, sans le nom du projet). Au moins une ;
+ * null (pas encore mesuré) : une seule, pour ne rien couper.
+ */
+export function wallCapacity(width: number | null, brickWidth: number): number {
+  if (width === null || !Number.isFinite(width) || brickWidth <= 0) return 1;
+  return Math.max(1, Math.floor((width + 0.01) / brickWidth)); // marge pour les arrondis de mesure
+}
+
+/** `hidden` : fusions de moins de 7 jours qui ne tiennent pas sur la rangée (elles sont dans l'Historique). */
+export type FittedWallRow = WallRow & { hidden: number };
+
+/** Garde les `capacity` briques les plus récentes de chaque rangée (fusionWall les range de la plus récente à la plus ancienne). */
+export function fitWall(rows: readonly WallRow[], capacity: number): FittedWallRow[] {
+  return rows.map((row) => {
+    const bricks = row.bricks.slice(0, capacity);
+    return { ...row, bricks, hidden: row.bricks.length - bricks.length };
+  });
+}
+
 export type StageMove = { id: string; from: AgentColumnId; to: AgentColumnId };
 export type StageArrival = { id: string; station: AgentColumnId; at: number };
 /** Un paquet sur un lien : vermillon Master → chantier (lancement, correction), crème chantier → Master (rapport reçu). */

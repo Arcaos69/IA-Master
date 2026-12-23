@@ -1,4 +1,4 @@
-// Page « Historique » : les chantiers terminés et rangés (règle dans @ia-master/core, shelfOf). Lecture seule, et
+// Page « Historique » : tous les chantiers terminés (règle dans @ia-master/core, historyFilter). Lecture seule, et
 // seulement les colonnes affichées (ni prompts ni rapports).
 import { ESTIMATE_HISTORY_DAYS, historyFilter, titlePattern, type HistoryInput, type Task } from '@ia-master/core';
 
@@ -19,15 +19,14 @@ const COLUMNS = 'id,title,project_id,run_state,finished_at,updated_at,pr_number,
 
 /**
  * Une page de l'historique, du plus récent au plus ancien. La recherche et le filtre sont faits par la base, donc sur
- * tout l'historique. `now` reste le même d'une page à l'autre pour que la liste ne glisse pas.
+ * tout l'historique.
  */
 export async function listHistory(options: {
-  now: number;
   projectId: string | null;
   search: string;
   page: number;
 }): Promise<{ items: HistoryItem[]; total: number }> {
-  let query = client().from('tasks').select(COLUMNS, { count: 'exact' }).or(historyFilter(options.now));
+  let query = client().from('tasks').select(COLUMNS, { count: 'exact' }).or(historyFilter());
   if (options.projectId) query = query.eq('project_id', options.projectId);
   if (options.search.trim()) query = query.ilike('title', titlePattern(options.search));
   const from = options.page * HISTORY_PAGE;
@@ -98,8 +97,8 @@ export async function loadEstimateHistory(now: number): Promise<HistoryInput> {
 }
 
 /** Nombre de chantiers dans l'historique (sans les charger). */
-export async function countHistory(projectId: string | null, now: number): Promise<number> {
-  let query = client().from('tasks').select('id', { count: 'exact', head: true }).or(historyFilter(now));
+export async function countHistory(projectId: string | null): Promise<number> {
+  let query = client().from('tasks').select('id', { count: 'exact', head: true }).or(historyFilter());
   if (projectId) query = query.eq('project_id', projectId);
   const { count, error } = await query;
   if (error) throw error;

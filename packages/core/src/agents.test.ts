@@ -24,6 +24,8 @@ import {
   formatSpan,
   formatTokens,
   fusionWall,
+  fitWall,
+  wallCapacity,
   isCorrection,
   modelLabel,
   originalPrompt,
@@ -528,6 +530,49 @@ test('fusionWall : 7 jours, une rangée par projet, briques récentes à gauche,
   const many = cardsOf(Array.from({ length: 30 }, (_, i) => merged(`n${i}`, 'pa', 60 + i)));
   assert.equal(fusionWall(many, NOW)[0].bricks.length, 30);
   assert.deepEqual(fusionWall([], NOW), []);
+});
+
+test('wallCapacity : seulement les briques entières, au moins une', () => {
+  assert.equal(wallCapacity(null, 44), 1); // pas encore mesuré
+  for (const width of [-96, 0, 20, 43]) assert.equal(wallCapacity(width, 44), 1); // trop petit
+  assert.equal(wallCapacity(220, 44), 5); // exact
+  assert.equal(wallCapacity(219.999, 44), 5); // arrondi de mesure
+  assert.equal(wallCapacity(219, 44), 4); // un pixel de moins : la 5e serait coupée
+  assert.equal(wallCapacity(263, 44), 5);
+  assert.equal(wallCapacity(1200, 44), 27); // grand
+});
+
+test('fitWall : les plus anciennes partent d’abord, et la limite de 7 jours reste', () => {
+  const merged = (id: string, project_id: string, minutes: number) =>
+    fixtureTask({ id, project_id, run_state: 'merged', finished_at: at(minutes) });
+  const day = 24 * 60;
+  const tokens: Record<string, number> = { 'a-vieux': 5000, a4: 900, a2: 500 };
+  const merges = fusionWall(
+    cardsOf([
+      merged('a3', 'pa', -30),
+      merged('a1', 'pa', -10),
+      merged('a-vieux', 'pa', -8 * day),
+      merged('a4', 'pa', -2 * day),
+      merged('a2', 'pa', -20),
+      merged('b1', 'pb', -60),
+    ]).map((c) => ({ ...c, tokens: tokens[c.id] ?? null })),
+    NOW,
+  );
+  const ids = (capacity: number) =>
+    fitWall(merges, capacity).map((r) => [r.projectId, r.bricks.map((c) => c.id), r.hidden]);
+  assert.deepEqual(ids(2), [
+    ['pa', ['a1', 'a2'], 2],
+    ['pb', ['b1'], 0],
+  ]);
+  // De la place à revendre : la brique de 8 jours ne revient pas pour autant.
+  assert.deepEqual(ids(40), [
+    ['pa', ['a1', 'a2', 'a3', 'a4'], 0],
+    ['pb', ['b1'], 0],
+  ]);
+  assert.equal(fitWall(merges, 4)[0]!.hidden, 0);
+  // Le monument se choisit parmi les briques affichées.
+  assert.equal(wallTopBrick(merges), 'a4');
+  assert.equal(wallTopBrick(fitWall(merges, 2)), 'a2');
 });
 
 test('diffStations : déplacements, arrivées, départs et paquets', () => {

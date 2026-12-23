@@ -82,12 +82,12 @@ export function isOpen(state: RunState): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Rangement des chantiers terminés : « mur des fusions » (7 jours) → « Historique »
+// Rangement des chantiers terminés : « mur des fusions » (7 jours au plus) ; l'« Historique » les liste tous
 // C'est un affichage calculé selon l'heure : l'état réel (run_state) ne change pas et rien n'est supprimé.
 // ---------------------------------------------------------------------------
 
 const HOUR_MS = 3_600_000;
-/** Temps pendant lequel une fusion reste sur le mur des fusions, avant de partir dans l'Historique. */
+/** Temps maximal pendant lequel une fusion reste sur le mur des fusions (moins si la rangée est pleine). */
 export const WALL_MS = 7 * 24 * HOUR_MS;
 
 type Dated = Partial<Pick<Task, 'finished_at' | 'updated_at'>>;
@@ -101,8 +101,8 @@ export function finishedDate(task: Dated): string | null {
 }
 
 /**
- * Où ranger un chantier terminé : 'merged' (brique du mur des fusions, 7 jours pile) ou 'history'.
- * Un chantier fermé ou annulé va dans l'Historique tout de suite. null : le chantier n'est pas terminé
+ * Où ranger un chantier terminé hors de l'Historique : 'merged' (encore récent : mur des fusions, 7 jours pile) ou
+ * 'history' (rangé). Un chantier fermé ou annulé est rangé tout de suite. null : le chantier n'est pas terminé
  * (un échec attend une décision, une fusion est en cours), il n'est jamais rangé.
  */
 export function shelfOf(task: Pick<Task, 'run_state'> & Dated, now: number): 'merged' | 'history' | null {
@@ -118,12 +118,12 @@ export function isArchived(task: Pick<Task, 'run_state'> & Dated, now: number): 
   return shelfOf(task, now) === 'history';
 }
 
-/** La même règle que isArchived, écrite pour la base (filtre « or » de PostgREST). */
-export function historyFilter(now: number): string {
-  return [
-    `and(run_state.eq.merged,finished_at.lte.${new Date(now - WALL_MS).toISOString()})`,
-    'run_state.in.(closed,cancelled)',
-  ].join(',');
+/**
+ * Ce que liste l'Historique, écrit pour la base (filtre « or » de PostgREST) : tous les chantiers terminés, dès leur
+ * fin. Le mur ne montre que ce qui tient à l'écran : aucune fusion ne doit pouvoir manquer aux deux endroits.
+ */
+export function historyFilter(): string {
+  return 'run_state.in.(merged,closed,cancelled)';
 }
 
 /** Motif « ilike » qui cherche ce texte tel quel dans un titre (« % » et « _ » ne sont pas des jokers). */

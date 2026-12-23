@@ -3,6 +3,7 @@ import {
   batterySlots,
   buildCards,
   focusFromChoice,
+  isFinished,
   publishedChantierSlots,
   queueReasons,
   resumeNowCheck,
@@ -65,20 +66,21 @@ export default function AgentsScreen() {
     };
   }, [data, filter, now, places]);
 
-  // Recompté chaque minute, et dès qu'une carte quitte le tableau. En cas d'échec, le lien reste sans nombre.
+  // Recompté chaque minute, et dès qu'un chantier se termine ou quitte le tableau. En cas d'échec, le lien reste sans nombre.
   const [history, setHistory] = useState<{ filter: string | null; count: number } | null>(null);
   const minute = Math.floor(now / 60_000);
   const shownCards = view?.cards.length;
+  const finishedCards = view?.cards.filter((c) => isFinished(c.state)).length;
   useEffect(() => {
     let alive = true;
-    countHistory(filter, Date.now()).then(
+    countHistory(filter).then(
       (count) => alive && setHistory({ filter, count }),
       () => alive && setHistory(null),
     );
     return () => {
       alive = false;
     };
-  }, [filter, minute, shownCards]);
+  }, [filter, minute, shownCards, finishedCards]);
   const historyCount = history && history.filter === filter ? history.count : null;
 
   const { estimate, minuteNow, accuracy } = useEstimate(data, readings, filter, now, places, focus);

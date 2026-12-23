@@ -1,4 +1,4 @@
-// Lien discret « Historique (N) » : les chantiers terminés depuis longtemps.
+// Lien discret « Historique (N) » : tous les chantiers terminés.
 import { useRouter } from 'expo-router';
 import { Pressable, StyleSheet } from 'react-native';
 

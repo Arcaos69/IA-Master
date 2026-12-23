@@ -1,5 +1,6 @@
 // « Le Plateau » : la scène de l'écran Agents. Le Master et ses deux batteries en haut, la ligne de production
-// au milieu (5 stations, un personnage par chantier actif), le mur des fusions en bas (7 jours, une rangée par projet).
+// au milieu (5 stations, un personnage par chantier actif), le mur des fusions en bas (7 jours au plus, une rangée par
+// projet, sans défilement : seulement les briques qui tiennent).
 // Tout est en View : ni canvas, ni SVG. Les données viennent de @ia-master/core (buildStage, fusionWall, diffStations…).
 //
 // Géométrie : tout se déduit de deux mesures (largeur de la zone, hauteur du haut) et de tailles fixes. Les traits sont
@@ -12,6 +13,7 @@ import {
   batteryView,
   buildStage,
   diffStations,
+  fitWall,
   formatEstimateAt,
   formatTokens,
   fusionWall,
@@ -21,22 +23,23 @@ import {
   styleForLetter,
   tokenTier,
   topSmoker,
+  wallCapacity,
   wallTopBrick,
   type AgentCard,
   type AgentColumnId,
   type BatterySlot,
   type BatteryView,
   type Capacity,
+  type FittedWallRow,
   type QuotaReading,
   type Stage,
   type StageCharacter,
   type StagePacket,
   type WaitInfo,
-  type WallRow,
 } from '@ia-master/core';
-import { useIsFocused } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -56,7 +59,7 @@ import { MASTER_WHIP_HAND, PixelAgent } from '@/components/pixel-agent';
 import { ThemedText } from '@/components/themed-text';
 import { useAgentStyles } from '@/hooks/use-agent-styles';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Accent, Fonts, projectColor, Spacing, Touch } from '@/constants/theme';
+import { Accent, Fonts, projectColor, Spacing, Tap, Touch } from '@/constants/theme';
 
 // ---------------------------------------------------------------------------
 // Couleurs et mesures : la scène suit le thème (sombre = valeurs d'origine, clair = papier).
@@ -570,7 +573,11 @@ export function AgentsStage(props: AgentsStageProps) {
   const events = useStageEvents(stage, `${filterKey}|${loading}`, now);
   const line = masterLine(cards, events.recent, now, props.reasons);
   const info = useMemo(() => new Map(projects.map((p) => [p.id, { name: p.name, color: projectColor(p.color) }])), [projects]);
-  const wall = useMemo(() => fusionWall(cards, now), [cards, now]);
+  // Le mur ne garde que les briques qui tiennent dans sa largeur mesurée (recalculée au redimensionnement).
+  const [wallW, setWallW] = useState<number | null>(null);
+  const capacityW = wallCapacity(wallW === null ? null : wallW - WALL_LABEL_W, Touch);
+  const merges = useMemo(() => fusionWall(cards, now), [cards, now]);
+  const wall = useMemo(() => fitWall(merges, capacityW), [merges, capacityW]);
 
   // Au plus 12 personnages animés à la fois, ceux qui travaillent d'abord ; rien ne bouge hors de l'onglet.
   const animated = useMemo(() => {
@@ -892,7 +899,7 @@ export function AgentsStage(props: AgentsStageProps) {
             {wall.length === 0 ? 'Aucune fusion sur les 7 derniers jours' : wide ? 'Survole une brique pour la lire, clique pour ouvrir' : 'Touche une brique pour lire sa fiche'}
           </ThemedText>
         </View>
-        <Wall rows={wall} info={info} onPick={onPick} onHover={onHover} maxTokens={maxTokens} monumentId={monumentId} />
+        <Wall rows={wall} info={info} onPick={onPick} onHover={onHover} maxTokens={maxTokens} monumentId={monumentId} measured={wallW !== null} onWidth={setWallW} />
       </View>
 
       <HistoryLink count={historyCount} projectId={historyProjectId} />
@@ -1083,8 +1090,11 @@ function FicheView({
 }
 
 // ---------------------------------------------------------------------------
-// Le mur des fusions : une rangée par projet, défilement horizontal commun
+// Le mur des fusions : une rangée par projet, sans défilement (le reste est dans l'Historique)
 // ---------------------------------------------------------------------------
+
+/** Largeur de la colonne des noms de projet, à gauche des briques. */
+const WALL_LABEL_W = 96;
 
 /** Nom de rangée : entier s'il tient en 10 caractères, sinon le premier mot, sinon 9 caractères et « … ». */
 const projectShort = (name: string) => {
@@ -1101,50 +1111,61 @@ function Wall({
   onHover,
   maxTokens,
   monumentId,
+  measured,
+  onWidth,
 }: {
-  rows: WallRow[];
+  rows: FittedWallRow[];
   info: Map<string, { name: string; color: string }>;
   onPick: (id: string, wall: boolean) => void;
   onHover: (id: string | null, wall: boolean, el?: ViewEl | null) => void;
   maxTokens: number;
   monumentId: string | null;
+  /** Tant que la largeur n'est pas mesurée, on n'annonce aucune brique « en trop ». */
+  measured: boolean;
+  onWidth: (width: number) => void;
 }) {
   const { pal, styles } = useStage();
-  if (rows.length === 0) {
-    return (
-      <View style={styles.wallEmpty} aria-hidden>
-        {Array.from({ length: 4 }, (_, i) => (
-          <View key={i} style={styles.brickEmpty} />
-        ))}
-      </View>
-    );
-  }
+  const router = useRouter();
   return (
-    <View style={styles.wall}>
-      <View style={styles.wallLabels}>
-        {rows.map((row) => {
-          const p = info.get(row.projectId);
-          return (
-            <View key={row.projectId} style={styles.wallLabel}>
-              <View style={[styles.chip, { backgroundColor: p?.color ?? pal.soft }]} />
-              <ThemedText style={[styles.small, { color: pal.ink, flex: 1 }]} numberOfLines={1}>
-                {projectShort(p?.name ?? 'Projet')}
-              </ThemedText>
-            </View>
-          );
-        })}
-      </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.wallScroll}>
-        <View>
-          {rows.map((row) => (
-            <View key={row.projectId} style={styles.wallRow}>
-              {row.bricks.map((c) => (
-                <Brick key={c.id} card={c} color={info.get(row.projectId)?.color ?? pal.soft} gold={c.id === monumentId} maxTokens={maxTokens} onPick={onPick} onHover={onHover} />
-              ))}
-            </View>
+    <View onLayout={(e) => onWidth(e.nativeEvent.layout.width)}>
+      {rows.length === 0 ? (
+        <View style={styles.wallEmpty} aria-hidden>
+          {Array.from({ length: 4 }, (_, i) => (
+            <View key={i} style={styles.brickEmpty} />
           ))}
         </View>
-      </ScrollView>
+      ) : (
+        rows.map((row) => {
+          const p = info.get(row.projectId);
+          const name = p?.name ?? 'Projet';
+          return (
+            <View key={row.projectId}>
+              <View style={styles.wallLine}>
+                <View style={styles.wallLabel}>
+                  <View style={[styles.chip, { backgroundColor: p?.color ?? pal.soft }]} />
+                  <ThemedText style={[styles.small, { color: pal.ink, flex: 1 }]} numberOfLines={1}>
+                    {projectShort(name)}
+                  </ThemedText>
+                </View>
+                <View style={styles.wallRow}>
+                  {row.bricks.map((c) => (
+                    <Brick key={c.id} card={c} color={p?.color ?? pal.soft} gold={c.id === monumentId} maxTokens={maxTokens} onPick={onPick} onHover={onHover} />
+                  ))}
+                </View>
+              </View>
+              {measured && row.hidden > 0 && (
+                <Pressable
+                  role="link"
+                  aria-label={`+ ${row.hidden} dans l’Historique : fusions de ${name} qui ne tiennent pas sur le mur`}
+                  onPress={() => router.push(`/projets/historique?projet=${row.projectId}`)}
+                  style={styles.wallMore}>
+                  <ThemedText style={[styles.small, { color: pal.soft }]}>+ {row.hidden} dans l’Historique →</ThemedText>
+                </Pressable>
+              )}
+            </View>
+          );
+        })
+      )}
     </View>
   );
 }
@@ -1255,12 +1276,12 @@ function makeStyles(p: StagePalette) {
   floor: { position: 'absolute', bottom: -4, width: 124, height: 30, borderRadius: 62, backgroundColor: p.grid },
   infoLine: { minHeight: 32 },
   wallHead: { gap: 2, minHeight: 38, borderTopWidth: 1, borderTopColor: p.panelEdge, paddingTop: Spacing.two },
-  wall: { flexDirection: 'row' },
-  wallLabels: { width: 96 },
-  wallLabel: { height: Touch, flexDirection: 'row', alignItems: 'center', gap: Spacing.one, paddingRight: Spacing.one },
+  wallLine: { flexDirection: 'row' },
+  wallLabel: { width: WALL_LABEL_W, height: Touch, flexDirection: 'row', alignItems: 'center', gap: Spacing.one, paddingRight: Spacing.one },
   chip: { width: 10, height: 10, borderRadius: 5, borderWidth: p.brickBorderWidth, borderColor: p.brickBorder },
-  wallScroll: { flex: 1 },
-  wallRow: { flexDirection: 'row', height: Touch },
+  // Si la largeur rétrécit, la brique en trop passe à la ligne, cachée, jusqu'à la nouvelle mesure : jamais coupée.
+  wallRow: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', height: Touch, overflow: 'hidden' },
+  wallMore: { ...Tap, alignSelf: 'flex-start', maxWidth: '100%', marginLeft: WALL_LABEL_W },
   brickTouch: { width: Touch, height: Touch, justifyContent: 'center', alignItems: 'center', paddingBottom: 4 },
   brick: { width: 36, height: 22, borderRadius: 7, borderWidth: p.brickBorderWidth, borderColor: p.brickBorder },
   brickTop: { position: 'absolute', left: 5, right: 5, top: 2, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.4)' },
