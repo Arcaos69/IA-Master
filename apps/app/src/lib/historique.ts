@@ -1,6 +1,6 @@
 // Page « Historique » : les chantiers terminés et rangés (règle dans @ia-master/core, shelfOf). Lecture seule, et
 // seulement les colonnes affichées (ni prompts ni rapports).
-import { ESTIMATE_HISTORY_DAYS, historyFilter, titlePattern, type ChatUsage, type HistoryRow, type Task } from '@ia-master/core';
+import { ESTIMATE_HISTORY_DAYS, historyFilter, titlePattern, type HistoryInput, type Task } from '@ia-master/core';
 
 import { supabase } from '@/lib/supabase';
 
@@ -40,42 +40,61 @@ export async function listHistory(options: {
   return { items, total: count ?? from + items.length };
 }
 
-/**
- * Pour l'heure de fin estimée : les chantiers fusionnés des 30 derniers jours, quatre colonnes seulement (une seule
- * requête, au chargement de l'écran). Les durées de passage viennent des données déjà chargées par l'écran.
- */
-export async function listMergedForEstimate(now: number): Promise<HistoryRow[]> {
-  const since = new Date(now - ESTIMATE_HISTORY_DAYS * 24 * 3_600_000).toISOString();
-  const { data, error } = await client()
-    .from('tasks')
-    .select('id,project_id,attempt,finished_at')
-    .eq('run_state', 'merged')
-    .gte('finished_at', since)
-    .order('finished_at', { ascending: false })
-    .limit(300);
-  if (error) throw error;
-  return data as HistoryRow[];
+/** Taille d'une page (le maximum que renvoie la base par défaut) et nombre de pages au plus. */
+const ESTIMATE_PAGE = 1000;
+const ESTIMATE_MAX_PAGES = 10;
+/** Identifiants par requête, pour que l'adresse reste courte. */
+const IDS_PER_QUERY = 150;
+
+async function allPages<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ESTIMATE_MAX_PAGES; i++) {
+    const { data, error } = await page(i * ESTIMATE_PAGE, (i + 1) * ESTIMATE_PAGE - 1);
+    if (error) throw error;
+    const rows = data as T[];
+    out.push(...rows);
+    if (rows.length < ESTIMATE_PAGE) break;
+  }
+  return out;
 }
 
-/** Une réponse d'IA des 30 derniers jours : sa conversation et l'usage enregistré (dont usage.quota). */
-export type QuotaUsageRow = { chat_id: string; created_at: string; usage: ChatUsage | null };
-
 /**
- * Pour la projection des limites : les réponses récentes avec leur usage, trois colonnes, 30 jours, 500 lignes au plus
- * (une seule requête au chargement de l'écran ; le genre de conversation vient des discussions déjà chargées).
+ * Pour l'heure de fin et la consommation : sur 30 jours, les chantiers fusionnés (archivés compris), les réponses des IA
+ * (sans leurs textes) et le genre de leurs discussions. Lu une fois, au chargement de l'écran.
  */
-export async function listQuotaUsage(now: number): Promise<QuotaUsageRow[]> {
+export async function loadEstimateHistory(now: number): Promise<HistoryInput> {
   const since = new Date(now - ESTIMATE_HISTORY_DAYS * 24 * 3_600_000).toISOString();
-  const { data, error } = await client()
-    .from('chat_messages')
-    .select('chat_id,created_at,usage')
-    .eq('role', 'assistant')
-    .not('usage', 'is', null)
-    .gte('created_at', since)
-    .order('created_at', { ascending: false })
-    .limit(500);
-  if (error) throw error;
-  return data as QuotaUsageRow[];
+  const db = client();
+  const [tasks, messages] = await Promise.all([
+    allPages<HistoryInput['tasks'][number]>((from, to) =>
+      db
+        .from('tasks')
+        .select('id,project_id,attempt,run_state,finished_at,updated_at')
+        .eq('run_state', 'merged')
+        .gte('finished_at', since)
+        .order('finished_at', { ascending: false })
+        .order('id')
+        .range(from, to),
+    ),
+    allPages<HistoryInput['messages'][number]>((from, to) =>
+      db
+        .from('chat_messages')
+        .select('id,chat_id,role,status,profile_id,model,usage,notice,created_at,updated_at')
+        .eq('role', 'assistant')
+        .gte('created_at', since)
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, to),
+    ),
+  ]);
+  const ids = [...new Set(messages.map((m) => m.chat_id))];
+  const chats: HistoryInput['chats'][number][] = [];
+  for (let i = 0; i < ids.length; i += IDS_PER_QUERY) {
+    const { data, error } = await db.from('chats').select('id,kind,task_id').in('id', ids.slice(i, i + IDS_PER_QUERY));
+    if (error) throw error;
+    chats.push(...(data as HistoryInput['chats'][number][]));
+  }
+  return { tasks, chats, messages };
 }
 
 /** Nombre de chantiers dans l'historique (sans les charger). */

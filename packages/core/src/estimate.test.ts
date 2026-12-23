@@ -13,7 +13,6 @@ import {
   quantile,
   referenceFrom,
   roundTo5,
-  samplesFromRows,
   type EstimateCard,
   type HistorySample,
 } from './estimate.ts';
@@ -64,9 +63,20 @@ test('un chantier en cours à moitié : reste du passage + passage attendu + fin
   assert.deepEqual(e.perChantier.get(run.id), { startAt: NOW - 12.5 * MIN, endAt: NOW + 35 * MIN });
 });
 
-test('un passage qui dépasse la médiane compte au moins 5 minutes de plus', () => {
-  const run = card({ state: 'running', column: 'running', attempt: 1, elapsedMs: 60 * MIN });
-  assert.equal(est([run])!.finishAt, NOW + (5 + 12.5 + 10) * MIN);
+test('un passage plus long que d’habitude : au moins 5 min de plus, et une heure qui ne recule pas chaque minute', () => {
+  const run = card({ id: 'long', state: 'running', column: 'running', attempt: 1, elapsedMs: 60 * MIN });
+  const first = est([run])!.finishAt;
+  assert.ok(first >= NOW + (5 + 12.5 + 10) * MIN);
+  // Cinq minutes plus tard : la même heure de fin (durée totale prévue par paliers).
+  const later = estimateFinish({ cards: [{ ...run, elapsedMs: 65 * MIN }], history: [], readings: [], now: NOW + 5 * MIN })!;
+  assert.ok(Math.abs(later.finishAt - first) < 1000, `${later.finishAt - first}`);
+});
+
+test('en cours : la durée restante vient des anciens passages plus longs que le temps écoulé', () => {
+  const history = [8, 10, 12, 40, 50, 60].map((m, i) => sample(`h${i}`, 'p1', 1, { passMs: [m * MIN] }));
+  const running = (elapsed: number) => est([card({ state: 'running', column: 'running', attempt: 1, elapsedMs: elapsed * MIN })], { history })!;
+  // Après 20 min, seuls 40, 50 et 60 comptent : il reste 50 − 20 = 30 min, puis 4 min de relecture.
+  assert.equal(running(20).finishAt, NOW + 34 * MIN);
 });
 
 test('une file de 3 : les durées s’additionnent, un chantier après l’autre', () => {
@@ -152,29 +162,29 @@ test('historique : médianes (un chantier exceptionnel ne fausse rien) et quarti
   assert.equal(ref.tail.mid, 4 * MIN);
   assert.ok(ref.pass.low <= ref.pass.mid && ref.pass.mid <= ref.pass.high);
   const e = est([card()], { history })!;
-  assert.equal(e.finishAt, NOW + 24 * MIN);
+  // Un chantier sur cinq a demandé 2 passages de plus : la probabilité de correction (pondérée, ≈ 0,37 passage) compte.
+  const w = [1, 2, 3, 4, 5].map((days) => 0.5 ** (days / 10));
+  const extra = (2 * w[3]) / w.reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(e.finishAt - (NOW + (1 + extra) * 20 * MIN + 4 * MIN)) < 1000);
   assert.equal(e.rough, false);
   assert.ok(e.low <= e.finishAt && e.finishAt <= e.high);
   assert.ok(e.high > e.low);
 });
 
-test('historique : plus vieux que 30 jours ignoré ; projet filtré seulement avec 5 chantiers', () => {
+test('historique : plus vieux que 30 jours ignoré ; même projet, même modèle et récent pèsent plus', () => {
   const old = Array.from({ length: 6 }, (_, i) => sample(`o${i}`, 'p1', 40 + i));
   assert.equal(referenceFrom(old, NOW).samples, 0);
-  const mine = Array.from({ length: 5 }, (_, i) => sample(`m${i}`, 'p1', 1 + i, { passMs: [10 * MIN] }));
-  const others = Array.from({ length: 5 }, (_, i) => sample(`t${i}`, 'p2', 1 + i, { passMs: [40 * MIN] }));
-  assert.equal(referenceFrom([...mine, ...others], NOW, 'p1').pass.mid, 10 * MIN);
-  assert.equal(referenceFrom([...mine, ...others], NOW, 'p1').scope, 'projet');
-  assert.equal(referenceFrom([...mine.slice(0, 4), ...others], NOW, 'p1').scope, 'tous');
-});
-
-test('lignes de la requête légère : seul le nombre de passages est connu', () => {
-  const rows = [1, 2, 2, 3].map((attempt, i) => ({ id: `r${i}`, project_id: 'p1', attempt, finished_at: iso(NOW - i * 60 * MIN) }));
-  const ref = referenceFrom(samplesFromRows(rows), NOW);
-  assert.equal(ref.attempts.mid, 2);
-  assert.equal(ref.pass.mid, DEFAULT_REFERENCE.pass.mid); // pas de durée de passage : défaut
-  assert.equal(ref.rough, true);
-  assert.equal(samplesFromRows([{ id: 'z', project_id: 'p1', attempt: 1, finished_at: null }]).length, 0);
+  const many = (prefix: string, projectId: string, days: number, minutes: number, model: string | null = null) =>
+    Array.from({ length: 5 }, (_, i) => sample(`${prefix}${i}`, projectId, days, { passMs: [minutes * MIN], model }));
+  const mine = many('m', 'p1', 1, 10);
+  const others = many('t', 'p2', 1, 40);
+  assert.ok(referenceFrom([...mine, ...others], NOW, 'p1').pass.mid < referenceFrom([...mine, ...others], NOW, 'p2').pass.mid);
+  const byModel = [...many('s', 'p1', 1, 10, 'Sonnet'), ...many('op', 'p1', 1, 40, 'Opus')];
+  assert.ok(referenceFrom(byModel, NOW, 'p1', 'Sonnet').pass.mid < referenceFrom(byModel, NOW, 'p1', 'Opus').pass.mid);
+  const byAge = [...many('new', 'p1', 1, 10), ...many('anc', 'p1', 28, 40)];
+  assert.ok(referenceFrom(byAge, NOW).pass.mid < 20 * MIN);
+  // Peu de chantiers dans le projet : les autres projets complètent.
+  assert.equal(referenceFrom(others, NOW, 'p1').pass.mid, 40 * MIN);
 });
 
 test('dépendance bloquée : un échec, et ce qui l’attend, ne sont pas comptés', () => {

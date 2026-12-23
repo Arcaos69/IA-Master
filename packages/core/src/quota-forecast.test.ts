@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { ChatUsage, QuotaReading } from './database.ts';
 import { estimateFinish, type EstimateCard } from './estimate.ts';
 import { forecastLines } from './quota-forecast-lines.ts';
-import { claudeAccounts, costsFrom, DEFAULT_COSTS, forecastQuota, type CostRow, type ForecastCosts } from './quota-forecast.ts';
+import { claudeAccounts, costsFrom, DEFAULT_COSTS, forecastQuota, replayPoints, type CostRow, type ForecastCosts } from './quota-forecast.ts';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -57,8 +57,8 @@ test('tout passe : une seule jauge qui monte, aucun événement', () => {
   assert.deepEqual(q.events, []);
   assert.equal(q.delayMs, 0);
   // 1,5 passage = 15 points, 2 réponses du Master = 4 points.
-  assert.deepEqual(q.accounts[0].five, { from: 10, to: 29 });
-  assert.deepEqual(q.accounts[0].week, { from: 20, to: 22.5 });
+  assert.deepEqual(q.accounts[0].five, { from: 10, to: 29, added: 19, resetAt: null });
+  assert.deepEqual(q.accounts[0].week, { from: 20, to: 22.5, added: 2.5, resetAt: null });
   assert.equal(forecastLines(q, NOW).verdict, 'Tout passe dans tes limites');
 });
 
@@ -70,8 +70,8 @@ test('bascule : le compte 1 atteint 90 % en route, le compte 2 prend la suite', 
   assert.equal(ev.type, 'bascule');
   assert.equal(ev.type === 'bascule' && ev.toLabel, 'Claude 2');
   assert.equal(q.delayMs, 0);
-  assert.deepEqual(q.accounts[0].five, { from: 80, to: 90 });
-  assert.deepEqual(q.accounts[1].five, { from: 10, to: 10 + 5 + 4 });
+  assert.deepEqual(q.accounts[0].five, { from: 80, to: 90, added: 10, resetAt: null });
+  assert.deepEqual(q.accounts[1].five, { from: 10, to: 10 + 5 + 4, added: 9, resetAt: null });
   assert.match(forecastLines(q, NOW).verdict, /^Passe avec une bascule sur Claude 2 vers \d+ h \d{2}$/);
 });
 
@@ -170,4 +170,77 @@ test('coûts : médiane des hausses mesurées sur 30 jours, par genre de répons
   assert.equal(c.pass.seven_day, 0);
   assert.equal(c.rough, false);
   assert.equal(c.passSamples, 3);
+});
+
+// ---------------------------------------------------------------------------
+// Données FICTIVES : mesures par cost_usd, réponses simultanées, compte de départ, affichage.
+// ---------------------------------------------------------------------------
+
+const answer = (minutesAgo: number, lasts: number, from: number, to: number, usd: number): CostRow => ({
+  kind: 'worker',
+  created_at: iso(NOW - minutesAgo * MIN),
+  updated_at: iso(NOW - (minutesAgo - lasts) * MIN),
+  usage: { cost_usd: usd, quota: { profile_id: 'claude-1', five_hour: { from, to }, seven_day: { from, to } } } as ChatUsage,
+});
+
+test('réponses simultanées sur un compte : leur hausse commune est comptée une seule fois', () => {
+  // Trois paires qui se chevauchent ; chaque paire fait monter la jauge de 10 points pour 2 $ au total.
+  const rows = [0, 1, 2].flatMap((i) => [answer(1000 - i * 100, 20, 10, 20, 1), answer(995 - i * 100, 20, 10, 20, 1)]);
+  const c = costsFrom(rows, NOW);
+  assert.equal(c.ratios!['claude-1'].five_hour, 5);
+  assert.equal(c.pass.five_hour, 5);
+  assert.equal(replayPoints(rows).cases, 0);
+});
+
+test('passage en cours sur Claude 2 : la projection part de ce compte et ne recompte pas ce qui est consommé', () => {
+  const readings = [...account('claude-1', 10, 3 * HOUR), ...account('claude-2', 40, 3 * HOUR)];
+  const run = (elapsed: number) =>
+    est([card({ state: 'running', column: 'running', attempt: 1, elapsedMs: elapsed * MIN, workingProfileId: 'claude-2' })], readings)!.quota!;
+  const q = run(12.5);
+  assert.equal(q.accounts[0].five!.added, 0);
+  // Moitié du passage restante (5) + 0,5 passage (5) + 2 réponses du Master (4).
+  assert.equal(q.accounts[1].five!.added, 14);
+  assert.ok(run(20).accounts[1].five!.added < 14);
+});
+
+test('remise à zéro avant la fin : elle est écrite avec son heure', () => {
+  const q = est([card(), card(), card()], account('claude-1', 60, 20 * MIN))!.quota!;
+  assert.equal(q.accounts[0].five!.resetAt, NOW + 20 * MIN);
+  assert.match(forecastLines(q, NOW).accounts.join('\n'), /5 h : 60 %, remise à zéro à 14 h 20, puis \d+ % à la fin \(\+57\)/);
+  const same = est([card()], account('claude-1', 7, 3 * HOUR))!.quota!;
+  assert.match(forecastLines(same, NOW).accounts[0], /^Claude 1 · 5 h : 7 % → 26 % \(\+19\)/);
+});
+
+test('petites hausses (données fictives) : le rapport au cost_usd retrouve ce que l’arrondi efface', () => {
+  // 30 passages de 0,4 point chacun sur une jauge entière : la plupart mesurent 0, la médiane des hausses vaut donc 0.
+  const rows = Array.from({ length: 30 }, (_, i) => answer((30 - i) * 60, 20, Math.floor(0.4 * i), Math.floor(0.4 * (i + 1)), 0.1));
+  const c = costsFrom(rows, NOW);
+  // Dix passages en file coûtent 4 points en vrai : l'ancienne méthode en annonçait 0.
+  assert.ok(Math.abs(10 * c.pass.five_hour - 4) < 0.5, `${10 * c.pass.five_hour}`);
+});
+
+// Sur UN passage, de taille inconnue avant son départ, le cost_usd ne fait pas mieux que la médiane des hausses.
+test('rejeu des points (données fictives) : pas pire que la médiane des hausses sur un passage seul', () => {
+  let seed = 11;
+  const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  // 40 passages : 4 points par dollar, jauge entière (arrondie), taille très variable.
+  const rows: CostRow[] = [];
+  let gauge = 0;
+  for (let i = 0; i < 40; i++) {
+    const usd = 0.2 + 1.5 * rnd() ** 2;
+    const from = Math.floor(gauge);
+    gauge += 4 * usd;
+    rows.push(answer((40 - i) * 60, 20, from, Math.floor(gauge), usd));
+  }
+  const points = replayPoints(rows);
+  const rises = rows.map((r) => r.usage!.quota!.five_hour!).map((g) => g.to! - g.from!);
+  const median = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
+  // Ancienne méthode : médiane des hausses des passages précédents.
+  const oldError = median(rises.slice(3).map((actual, i) => Math.abs(median(rises.slice(0, i + 3)) - actual)));
+  console.log(
+    `rejeu fictif des points 5 h : ancienne ${oldError.toFixed(1)} pt, nouvelle ${points.medianError!.toFixed(1)} pt, ` +
+      `${(points.coverage! * 100).toFixed(0)} % dans la fourchette (${points.cases} cas)`,
+  );
+  assert.ok(points.medianError! <= oldError + 0.25, `${points.medianError} / ${oldError}`);
+  assert.ok(points.coverage! >= 0.7, `${points.coverage}`);
 });

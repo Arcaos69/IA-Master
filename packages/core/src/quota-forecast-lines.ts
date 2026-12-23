@@ -1,12 +1,12 @@
 // Phrases de la projection des limites (écran « Agents »), en mots simples. Pur : aucune IA, aucun réseau.
 import { clockText, formatBound, formatEstimateAt } from './estimate.ts';
-import type { ForecastAccountResult, ForecastEvent, QuotaForecast } from './quota-forecast.ts';
+import type { ForecastAccountResult, ForecastEvent, ForecastGauge, QuotaForecast } from './quota-forecast.ts';
 import { formatDuration } from './quotas.ts';
 
 export type ForecastLines = {
   /** « Tout passe dans tes limites », « Passe avec une bascule sur Claude 2 vers 15 h 10 »… */
   verdict: string;
-  /** Une ligne par compte : « Claude 1 · 5 h : 12 % → 68 % · 7 j : 42 % → 51 % ». */
+  /** Une ligne par compte : « Claude 1 · 5 h : 12 % → 68 % (+56) · 7 j : 42 % → 51 % (+9) ». */
   accounts: string[];
   /** « estimation grossière, peu de mesures » ou null. */
   rough: string | null;
@@ -16,10 +16,20 @@ export type ForecastLines = {
 
 const pct = (n: number) => `${Math.round(n)} %`;
 
-export function accountLine(a: ForecastAccountResult): string {
+/** « 7 % → 15 % (+8) » ; avec une remise à zéro avant la fin, son heure est dite : la jauge finale repart de zéro. */
+function gaugeText(g: ForecastGauge, now: number): string {
+  const added = Math.round(g.added);
+  const plus = added > 0 ? ` (+${added})` : '';
+  if (g.resetAt === null) return `${pct(g.from)} → ${pct(g.to)}${plus}`;
+  const sameDay = new Date(g.resetAt).toDateString() === new Date(now).toDateString();
+  const when = sameDay ? `à ${clockText(g.resetAt)}` : formatBound(g.resetAt, now);
+  return `${pct(g.from)}, remise à zéro ${when}, puis ${pct(g.to)} à la fin${plus}`;
+}
+
+export function accountLine(a: ForecastAccountResult, now: number): string {
   const parts = [a.label];
-  if (a.five) parts.push(`5 h : ${pct(a.five.from)} → ${pct(a.five.to)}`);
-  if (a.week) parts.push(`7 j : ${pct(a.week.from)} → ${pct(a.week.to)}`);
+  if (a.five) parts.push(`5 h : ${gaugeText(a.five, now)}`);
+  if (a.week) parts.push(`7 j : ${gaugeText(a.week, now)}`);
   return parts.join(' · ');
 }
 
@@ -39,7 +49,7 @@ export function forecastLines(f: QuotaForecast, now: number): ForecastLines {
   } else if (f.verdict === 'bascule' && firstSwitch && firstSwitch.type === 'bascule') {
     verdict = `Passe avec une bascule sur ${firstSwitch.toLabel} ${formatEstimateAt(firstSwitch.at, now)}`;
   }
-  const accounts = f.accounts.map(accountLine);
+  const accounts = f.accounts.map((a) => accountLine(a, now));
   const rough = f.rough ? 'estimation grossière, peu de mesures' : null;
   const label = ['Limites Claude à la fin des chantiers', verdict, ...accounts, ...(rough ? [rough] : [])].join(' ; ');
   return { verdict, accounts, rough, label };

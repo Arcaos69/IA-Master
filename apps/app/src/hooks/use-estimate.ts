@@ -1,26 +1,28 @@
 import {
+  accuracyLine,
   buildCards,
   costsFrom,
   estimateFinish,
   historySamples,
   mergeSamples,
-  samplesFromRows,
+  replayAccuracy,
   type AgentInput,
+  type ClaudeFocus,
   type CostRow,
   type Estimate,
-  type HistoryRow,
+  type HistoryInput,
   type QuotaReading,
 } from '@ia-master/core';
 import { useEffect, useMemo, useState } from 'react';
 
-import { listMergedForEstimate, listQuotaUsage, type QuotaUsageRow } from '@/lib/historique';
+import { loadEstimateHistory } from '@/lib/historique';
 
 const MINUTE = 60_000;
 
 /**
- * Heure de fin estimée des chantiers ouverts. Calcul local (fonction pure de @ia-master/core) : aucune IA. Une seule
- * requête légère au chargement (chantiers fusionnés des 30 derniers jours) ; ensuite on ne recalcule que quand les
- * données, les quotas ou la minute changent (pas à chaque seconde).
+ * Heure de fin estimée des chantiers ouverts. Calcul local (fonctions pures de @ia-master/core) : aucune IA. L'historique
+ * des 30 jours est lu une fois au chargement ; les coûts et la justesse mesurée ne sont calculés qu'à ce moment-là.
+ * Ensuite on ne recalcule l'heure que quand les données, les quotas ou la minute changent (pas à chaque seconde).
  */
 export function useEstimate(
   data: AgentInput | null,
@@ -28,46 +30,48 @@ export function useEstimate(
   projectId: string | null,
   now: number,
   slots: number,
-): { estimate: Estimate | null; minuteNow: number } {
-  const [rows, setRows] = useState<HistoryRow[]>([]);
+  focus: ClaudeFocus | null,
+): { estimate: Estimate | null; minuteNow: number; accuracy: string | null } {
+  // Sans cet historique (requête en échec), on se contente des chantiers déjà chargés et de coûts par défaut.
+  const [loaded, setLoaded] = useState<{ input: HistoryInput; at: number } | null>(null);
   useEffect(() => {
     let alive = true;
-    listMergedForEstimate(Date.now()).then(
-      (r) => alive && setRows(r),
-      () => alive && setRows([]), // sans cette requête, on se contente des chantiers déjà chargés
+    const at = Date.now();
+    loadEstimateHistory(at).then(
+      (input) => alive && setLoaded({ input, at }),
+      () => alive && setLoaded(null),
     );
     return () => {
       alive = false;
     };
   }, []);
 
-  // Les réponses récentes avec leur usage.quota : lues une fois, comme les chantiers fusionnés (aucune interrogation
-  // régulière). Sans elles, la projection part des coûts par défaut et se dit grossière.
-  const [usageRows, setUsageRows] = useState<QuotaUsageRow[]>([]);
-  useEffect(() => {
-    let alive = true;
-    listQuotaUsage(Date.now()).then(
-      (r) => alive && setUsageRows(r),
-      () => alive && setUsageRows([]),
-    );
-    return () => {
-      alive = false;
-    };
-  }, []);
-  const chats = data?.chats;
-  const costs = useMemo(() => {
-    const kindOf = new Map((chats ?? []).map((c) => [c.id, c.kind as string]));
-    const rowsWithKind: CostRow[] = usageRows.map((r) => ({ kind: kindOf.get(r.chat_id) ?? null, created_at: r.created_at, usage: r.usage }));
-    return costsFrom(rowsWithKind, Math.floor(now / MINUTE) * MINUTE);
-  }, [usageRows, chats, now]);
+  const past = useMemo(() => {
+    if (!loaded) return null;
+    const { input } = loaded;
+    const kindOf = new Map(input.chats.map((c) => [c.id, c.kind as string]));
+    const rows: CostRow[] = input.messages.map((m) => ({
+      kind: kindOf.get(m.chat_id) ?? null,
+      created_at: m.created_at,
+      updated_at: m.updated_at,
+      profile_id: m.profile_id,
+      model: m.model,
+      usage: m.usage,
+    }));
+    const history = historySamples(input, loaded.at);
+    return { history, costs: costsFrom(rows, loaded.at), accuracy: accuracyLine(replayAccuracy(history)) };
+  }, [loaded]);
 
+  const fallbackCosts = useMemo(() => costsFrom([], 0), []);
   const minuteNow = Math.floor(now / MINUTE) * MINUTE;
   const estimate = useMemo(() => {
     if (!data) return null;
     // Les cartes de tous les projets : l'ordre de passage est celui du serveur, tous projets confondus.
     const cards = buildCards(data, { now: minuteNow });
-    const history = mergeSamples(historySamples(data, minuteNow), samplesFromRows(rows));
-    return estimateFinish({ cards, history, readings, now: minuteNow, projectId, quota: { costs }, slots });
-  }, [data, rows, readings, projectId, minuteNow, costs, slots]);
-  return { estimate, minuteNow };
+    // Les chantiers déjà à l'écran complètent l'historique (fusionnés depuis son chargement).
+    const history = mergeSamples(past?.history ?? [], historySamples(data, minuteNow));
+    const quota = { costs: past?.costs ?? fallbackCosts, focus };
+    return estimateFinish({ cards, history, readings, now: minuteNow, projectId, quota, slots });
+  }, [data, past, fallbackCosts, readings, projectId, minuteNow, slots, focus]);
+  return { estimate, minuteNow, accuracy: past?.accuracy ?? null };
 }

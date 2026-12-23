@@ -81,7 +81,7 @@ export default function AgentsScreen() {
   }, [filter, minute, shownCards]);
   const historyCount = history && history.filter === filter ? history.count : null;
 
-  const { estimate, minuteNow } = useEstimate(data, readings, filter, now, places);
+  const { estimate, minuteNow, accuracy } = useEstimate(data, readings, filter, now, places, focus);
   const estimates = estimate?.perChantier;
 
   const projectNames = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
@@ -138,7 +138,7 @@ export default function AgentsScreen() {
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       <View style={[styles.layout, beside && styles.layoutBeside]}>
         <View style={beside ? styles.stageBeside : styles.stageStack}>
-          <AgentsEstimate estimate={estimate} now={minuteNow} filterKey={filter ?? 'tous'} />
+          <AgentsEstimate estimate={estimate} accuracy={accuracy} now={minuteNow} filterKey={filter ?? 'tous'} />
           <AgentsStage
             estimates={estimates}
             clock={minuteNow}

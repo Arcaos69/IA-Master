@@ -13,13 +13,15 @@ const NOTE_MS = 3 * 60_000;
 
 export type EstimateLineProps = {
   estimate: Estimate | null;
+  /** « Écart habituel : … », mesuré sur l'historique ; null tant qu'il n'est pas lu. */
+  accuracy: string | null;
   /** Instant du calcul (la minute en cours). */
   now: number;
   /** Change avec le filtre de projet : on repart d'une nouvelle référence. */
   filterKey: string;
 };
 
-export function AgentsEstimate({ estimate, now, filterKey }: EstimateLineProps) {
+export function AgentsEstimate({ estimate, accuracy, now, filterKey }: EstimateLineProps) {
   const theme = useTheme();
   // Mémoire de la session : dernière référence comparée + dernière raison. Mise à jour pendant le rendu (sans effet).
   type Memory = { key: string; snap: EstimateSnapshot | null; note: { text: string; at: number } | null };
@@ -42,7 +44,8 @@ export function AgentsEstimate({ estimate, now, filterKey }: EstimateLineProps) 
   const shownNote = note && now - note.at < NOTE_MS ? note.text : null;
   // Limites Claude à la fin : même calcul que l'heure de fin (core), rien de plus à interroger.
   const quota = estimate.quota ? forecastLines(estimate.quota, now) : null;
-  const label = [lines.main, lines.range, lines.rough, shownNote, quota?.label].filter(Boolean).join('. ');
+  const range = [lines.range, lines.rough].filter(Boolean).join(' · ');
+  const label = [lines.main, range, lines.waiting, accuracy, shownNote, quota?.label].filter(Boolean).join('. ');
   return (
     <View
       style={[styles.box, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}
@@ -50,9 +53,17 @@ export function AgentsEstimate({ estimate, now, filterKey }: EstimateLineProps) 
       role="status"
       aria-label={label}>
       <ThemedText type="smallBold">{lines.main}</ThemedText>
-      <ThemedText type="small" themeColor="textSecondary">
-        {[lines.range, lines.rough].filter(Boolean).join(' · ')}
-      </ThemedText>
+      {range ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          {range}
+        </ThemedText>
+      ) : null}
+      {lines.waiting ? <ThemedText type="small">{lines.waiting}</ThemedText> : null}
+      {accuracy ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          {accuracy}
+        </ThemedText>
+      ) : null}
       {shownNote ? <ThemedText type="small">{shownNote}</ThemedText> : null}
       {quota && estimate.quota ? (
         <View style={[styles.quota, { borderTopColor: theme.border }]}>
