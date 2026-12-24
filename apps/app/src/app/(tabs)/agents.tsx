@@ -43,7 +43,7 @@ export default function AgentsScreen() {
   const wide = width >= 900;
   const beside = width >= BESIDE_MIN;
   const router = useRouter();
-  const { data, projects, error, loading, now } = useAgents();
+  const { data, projects, error, loading, stale, now } = useAgents();
   const { readings, resumes, cancel, now: quotaNow } = useQuotas();
   const { targets, engines, anyOnline, loading: enginesLoading } = useEngines();
   const aiChoice = useAiChoice();
@@ -152,6 +152,11 @@ export default function AgentsScreen() {
       )}
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {stale && (
+        <ThemedText type="smallBold" role="status">
+          Dernier état connu, pas en direct : {error ? 'actualisation impossible pour l’instant.' : 'actualisation en cours…'}
+        </ThemedText>
+      )}
       <View style={[styles.layout, beside && styles.layoutBeside]}>
         <View style={beside ? styles.stageBeside : styles.stageStack}>
           <AgentsEstimate estimate={estimate} accuracy={accuracy} now={minuteNow} filterKey={filter ?? 'tous'} />
@@ -173,12 +178,13 @@ export default function AgentsScreen() {
             historyProjectId={filter}
             onOpen={setOpenId}
             reasons={reasons}
+            stale={stale}
           />
         </View>
         {/* Sous le Plateau sur écran étroit ou moyen, à côté dès qu'il reste assez de place pour les 5 stations. */}
         {hasWaiting && (
           <View style={beside ? styles.waitingBeside : undefined}>
-            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} estimates={estimates} clock={minuteNow} onOpen={setOpenId} reasons={reasons} />
+            <AgentsWaiting cards={view?.cards ?? []} projectNames={projectNames} multi={multi} estimates={estimates} clock={minuteNow} builtAt={now} stale={stale} onOpen={setOpenId} reasons={reasons} />
           </View>
         )}
       </View>
@@ -190,6 +196,8 @@ export default function AgentsScreen() {
           input={data}
           projectName={projectNames.get(opened.projectId) ?? null}
           onClose={() => setOpenId(null)}
+          builtAt={now}
+          stale={stale}
           waitText={reasons.get(opened.id)?.text}
           resume={
             openedResume && (

@@ -6,21 +6,11 @@ import {
   type AgentPoseId,
   type AgentStyle,
 } from '@ia-master/core';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Text, View, type ViewStyle } from 'react-native';
-import Animated, {
-  cancelAnimation,
-  Easing,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withDelay,
-  withRepeat,
-  withSequence,
-  withTiming,
-  type SharedValue,
-} from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 
+import { blinking, breathing, motion, type Motion } from '@/components/agents-motion';
 import { Fonts } from '@/constants/theme';
 
 // Les mini-agents : un petit personnage d'atelier dessiné avec des vues arrondies.
@@ -80,62 +70,42 @@ function boxes(u: number): Box {
   return (x, y, w, h, extra) => ({ position: 'absolute', left: x * u, top: y * u, width: w * u, height: h * u, ...extra });
 }
 
-/** Phase 0 → 1 répétée ; 0 (image de repos) quand le mouvement est arrêté. */
-function usePhase(period: number, reps: number, run: boolean) {
-  const t = useSharedValue(0);
-  useEffect(() => {
-    cancelAnimation(t);
-    t.value = 0;
-    if (run && period > 0) t.value = withRepeat(withTiming(1, { duration: period, easing: Easing.linear }), reps, false);
-    return () => cancelAnimation(t);
-  }, [t, period, reps, run]);
-  return t;
-}
-
-/** Respiration, clignement et apparition en douceur, communs à toutes les poses. */
-function useLife(run: boolean, appear: boolean, blinks: boolean) {
-  const breath = useSharedValue(0);
-  const lid = useSharedValue(1);
+/** Apparition en douceur (une seule fois) et départ propre à chaque agent. */
+function useLife(appear: boolean) {
   const enter = useSharedValue(appear ? 0 : 1);
   // Départs décalés : les agents ne respirent ni ne clignent tous ensemble.
   const [offset] = useState(() => Math.floor(Math.random() * 1800));
   useEffect(() => {
     enter.value = withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) });
   }, [enter]);
-  useEffect(() => {
-    cancelAnimation(breath);
-    cancelAnimation(lid);
-    breath.value = 0;
-    lid.value = 1;
-    if (run) {
-      breath.value = withDelay(offset % 700, withRepeat(withTiming(1, { duration: 1500, easing: Easing.inOut(Easing.quad) }), -1, true));
-      if (blinks) {
-        lid.value = withDelay(
-          offset,
-          withRepeat(
-            withSequence(withDelay(2900, withTiming(0.12, { duration: 70 })), withTiming(1, { duration: 110 })),
-            -1,
-            false,
-          ),
-        );
-      }
-    }
-    return () => {
-      cancelAnimation(breath);
-      cancelAnimation(lid);
-    };
-  }, [breath, lid, offset, run, blinks]);
-  return { breath, lid, enter };
+  return { enter, offset };
 }
+
+/** La phase du mouvement propre à la pose : la même pour le corps, les mains, les pieds et l'objet tenu. */
+type Phase = { run: boolean; period: number; reps: number };
 
 /** Calque animé occupant tout le dessin : on n'anime que transform et opacity. */
 const FILL: ViewStyle = { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 };
+/** Le corps pivote et respire autour de ses pieds : deux calques, un par mouvement, chacun avec sa propre durée. */
+const ORIGIN: ViewStyle = { transformOrigin: 'bottom' };
 
-function Feet({ box, color, line, t, u, moving, side }: { box: Box; color: string; line: number; t: SharedValue<number>; u: number; moving: boolean; side: -1 | 1 }) {
-  const style = useAnimatedStyle(() => {
-    const s = moving ? Math.sin(t.value * Math.PI * 2) * side : 0;
-    return { transform: [{ translateX: s * 2.5 * u }, { translateY: -Math.max(0, s) * 3.5 * u }] };
-  });
+function Body({ move, breath, children }: { move: Motion; breath: Motion; children: ReactNode }) {
+  return (
+    <Animated.View style={[FILL, ORIGIN, move]}>
+      <Animated.View style={[FILL, ORIGIN, breath]}>{children}</Animated.View>
+    </Animated.View>
+  );
+}
+
+function Feet({ box, color, line, phase, u, moving, side }: { box: Box; color: string; line: number; phase: Phase; u: number; moving: boolean; side: -1 | 1 }) {
+  const style = motion(
+    phase.run && moving,
+    (t) => {
+      const s = moving ? Math.sin(t * Math.PI * 2) * side : 0;
+      return { transform: [{ translateX: s * 2.5 * u }, { translateY: -Math.max(0, s) * 3.5 * u }] };
+    },
+    phase,
+  );
   return (
     <Animated.View style={[FILL, style]}>
       <View style={box(side < 0 ? 18 : 33, 52, 13, 9, { backgroundColor: color, borderRadius: 5 * u, borderWidth: line, borderColor: AGENT_OUTLINE })} />
@@ -143,20 +113,24 @@ function Feet({ box, color, line, t, u, moving, side }: { box: Box; color: strin
   );
 }
 
-function Hand({ box, u, line, at, side, pose, t, palette }: { box: Box; u: number; line: number; at: [number, number]; side: -1 | 1; pose: AgentPoseId; t: SharedValue<number>; palette: Palette }) {
-  const style = useAnimatedStyle(() => {
-    const a = t.value * Math.PI * 2;
-    let x = 0;
-    let y = 0;
-    if (pose === 'working') y = -Math.max(0, Math.sin(a) * side) * 3.5;
-    else if (pose === 'walk') y = Math.sin(a) * side * 3;
-    else if (pose === 'fixing' && side > 0) {
-      x = Math.sin(a) * 1.5;
-      y = Math.cos(a) * 2;
-    } else if (pose === 'merged') y = -Math.abs(Math.sin(a * 2)) * 3;
-    else if (pose === 'merging') y = Math.sin(a * 2) * 0.8;
-    return { transform: [{ translateX: x * u }, { translateY: y * u }] };
-  });
+function Hand({ box, u, line, at, side, pose, phase, palette }: { box: Box; u: number; line: number; at: [number, number]; side: -1 | 1; pose: AgentPoseId; phase: Phase; palette: Palette }) {
+  const style = motion(
+    phase.run,
+    (t) => {
+      const a = t * Math.PI * 2;
+      let x = 0;
+      let y = 0;
+      if (pose === 'working') y = -Math.max(0, Math.sin(a) * side) * 3.5;
+      else if (pose === 'walk') y = Math.sin(a) * side * 3;
+      else if (pose === 'fixing' && side > 0) {
+        x = Math.sin(a) * 1.5;
+        y = Math.cos(a) * 2;
+      } else if (pose === 'merged') y = -Math.abs(Math.sin(a * 2)) * 3;
+      else if (pose === 'merging') y = Math.sin(a * 2) * 0.8;
+      return { transform: [{ translateX: x * u }, { translateY: y * u }] };
+    },
+    phase,
+  );
   return (
     <Animated.View style={[FILL, style]}>
       <View style={box(at[0], at[1], 10, 10, { backgroundColor: palette.body, borderRadius: 5 * u, borderWidth: line, borderColor: AGENT_OUTLINE, overflow: 'hidden' })}>
@@ -166,8 +140,7 @@ function Hand({ box, u, line, at, side, pose, t, palette }: { box: Box; u: numbe
   );
 }
 
-function Eyes({ box, u, kind, look, lid }: { box: Box; u: number; kind: PoseDef['eyes']; look: [number, number]; lid: SharedValue<number>; }) {
-  const style = useAnimatedStyle(() => ({ transform: [{ scaleY: lid.value }] }));
+function Eyes({ box, u, kind, look, blink }: { box: Box; u: number; kind: PoseDef['eyes']; look: [number, number]; blink: Motion }) {
   if (kind === 'happy' || kind === 'closed') {
     // Arc : vers le haut quand l'agent est ravi, vers le bas quand il dort.
     const up = kind === 'happy';
@@ -195,7 +168,7 @@ function Eyes({ box, u, kind, look, lid }: { box: Box; u: number; kind: PoseDef[
   return (
     <>
       {[21.5, 36].map((x, i) => (
-        <Animated.View key={x} style={[box(x + look[0], 24 + look[1] + (sad ? 2 : 0), 6.5, sad ? 6 : 8.5), style]}>
+        <Animated.View key={x} style={[box(x + look[0], 24 + look[1] + (sad ? 2 : 0), 6.5, sad ? 6 : 8.5), blink]}>
           <View style={box(0, 0, 6.5, sad ? 6 : 8.5, { backgroundColor: AGENT_OUTLINE, borderRadius: 3.25 * u })} />
           <View style={box(3, 1, 2.6, 2.6, { backgroundColor: '#FFFFFF', borderRadius: 1.3 * u })} />
           <View style={box(1.2, sad ? 3.8 : 5.6, 1.4, 1.4, { backgroundColor: 'rgba(255,255,255,0.75)', borderRadius: u })} />
@@ -352,8 +325,7 @@ function Pipe({ box, u, line, mouth, grey }: { box: Box; u: number; line: number
 
 /** Trois bouffées qui montent du fourneau en s'écartant du visage : la seule animation de la pipe. */
 function Smoke({ box, u, mouth, run }: { box: Box; u: number; mouth: PoseDef['mouth']; run: boolean }) {
-  const t = usePhase(2200, -1, run);
-  const style = useAnimatedStyle(() => ({ opacity: 1 - t.value * 0.85, transform: [{ translateX: t.value * 3 * u }, { translateY: -t.value * 6 * u }] }));
+  const style = motion(run, (t) => ({ opacity: 1 - t * 0.85, transform: [{ translateX: t * 3 * u }, { translateY: -t * 6 * u }] }), { period: 2200, stops: [0, 1] });
   const [x, y] = PIPE_CORNER[mouth];
   return (
     <Animated.View style={[FILL, style]}>
@@ -369,20 +341,21 @@ function Smoke({ box, u, mouth, run }: { box: Box; u: number; mouth: PoseDef['mo
 }
 
 /** Le meuble ou l'objet propre à la pose. */
-function Prop({ box, u, line, pose, t, smoking }: { box: Box; u: number; line: number; pose: AgentPoseId; t: SharedValue<number>; smoking: boolean }) {
+function Prop({ box, u, line, pose, phase, smoking }: { box: Box; u: number; line: number; pose: AgentPoseId; phase: Phase; smoking: boolean }) {
   const edge = { borderWidth: line, borderColor: AGENT_OUTLINE };
-  const move = useAnimatedStyle(() => {
-    const a = t.value * Math.PI * 2;
+  const frame = (t: number): ViewStyle => {
+    const a = t * Math.PI * 2;
     if (pose === 'queued') {
       // Le sablier attend, puis se retourne d'un geste.
-      const flip = Math.max(0, (t.value - 0.8) / 0.2);
+      const flip = Math.max(0, (t - 0.8) / 0.2);
       return { transform: [{ rotate: `${flip * flip * (3 - 2 * flip) * 180}deg` }] };
     }
     if (pose === 'fixing') return { transform: [{ rotate: `${Math.sin(a) * 22}deg` }] };
     if (pose === 'review') return { transform: [{ translateX: Math.sin(a) * 2.5 * u }, { translateY: Math.cos(a) * 1.5 * u }] };
     if (pose === 'merging') return { transform: [{ translateY: Math.sin(a * 2) * 0.8 * u }] };
     return { transform: [] };
-  });
+  };
+  const move = motion(phase.run, frame, { ...phase, stops: pose === 'queued' ? [0, 0.8, 0.85, 0.9, 0.95, 1] : undefined });
 
   switch (pose) {
     case 'working':
@@ -465,14 +438,17 @@ function Prop({ box, u, line, pose, t, smoking }: { box: Box; u: number; line: n
 }
 
 /** Effets légers autour du personnage : confettis, sommeil, réflexion, vapeur, échec. */
-function Effects({ box, u, line, pose, t }: { box: Box; u: number; line: number; pose: AgentPoseId; t: SharedValue<number> }) {
-  const first = useAnimatedStyle(() => {
-    const p = t.value;
-    if (pose === 'merged') return { opacity: 1, transform: [{ translateY: p * 9 * u }, { rotate: `${p * 14}deg` }] };
-    if (pose === 'idle') return { opacity: 0.6 + 0.4 * Math.cos(p * Math.PI * 2), transform: [{ translateY: -Math.sin(p * Math.PI) * 4 * u }] };
-    if (pose === 'review') return { opacity: 0.55 + 0.45 * Math.cos(p * Math.PI * 2), transform: [] };
-    return { opacity: 1, transform: [] };
-  });
+function Effects({ box, u, line, pose, phase }: { box: Box; u: number; line: number; pose: AgentPoseId; phase: Phase }) {
+  const first = motion(
+    phase.run,
+    (p) => {
+      if (pose === 'merged') return { opacity: 1, transform: [{ translateY: p * 9 * u }, { rotate: `${p * 14}deg` }] };
+      if (pose === 'idle') return { opacity: 0.6 + 0.4 * Math.cos(p * Math.PI * 2), transform: [{ translateY: -Math.sin(p * Math.PI) * 4 * u }] };
+      if (pose === 'review') return { opacity: 0.55 + 0.45 * Math.cos(p * Math.PI * 2), transform: [] };
+      return { opacity: 1, transform: [] };
+    },
+    phase,
+  );
 
   if (pose === 'merged') {
     const bits: [number, number, string, string][] = [
@@ -571,25 +547,32 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
     : { body: look.body, shade: look.shade, apron: look.apron, ink: look.ink, digit: look.digit, band };
   const accessory = failed ? { id: look.accessory.id, c: '#8C847C', q: '#57534E' } : look.accessory;
 
-  const t = usePhase(def.period, def.reps, run && appear);
-  const { breath, lid, enter } = useLife(run && !failed, appear && !reduced, def.eyes === 'open' || def.eyes === 'sad');
+  const phase: Phase = { run: run && appear, period: def.period, reps: def.reps };
+  const { enter, offset } = useLife(appear && !reduced);
+  const alive = run && !failed;
+  const breath = breathing(alive, offset % 700);
+  const blink = blinking(alive && (def.eyes === 'open' || def.eyes === 'sad'), offset);
   const walking = pose === 'walk' || pose === 'merging';
 
   const appearStyle = useAnimatedStyle(() => ({
     opacity: 0.25 + 0.75 * enter.value,
     transform: [{ scale: 0.9 + 0.1 * enter.value }],
   }));
-  const bodyStyle = useAnimatedStyle(() => {
-    const a = t.value * Math.PI * 2;
-    let y = 0;
-    let tilt = 0;
-    if (walking) {
-      y = -Math.abs(Math.sin(a)) * 2.2;
-      tilt = Math.sin(a) * 2.5;
-    } else if (pose === 'merged') y = -Math.abs(Math.sin(a)) * 7;
-    else if (pose === 'working') y = Math.abs(Math.sin(a)) * 0.6;
-    return { transform: [{ translateY: y * u }, { rotate: `${tilt}deg` }, { scaleY: 1 + breath.value * 0.028 }, { scaleX: 1 - breath.value * 0.008 }] };
-  });
+  const bodyMotion = motion(
+    phase.run,
+    (t) => {
+      const a = t * Math.PI * 2;
+      let y = 0;
+      let tilt = 0;
+      if (walking) {
+        y = -Math.abs(Math.sin(a)) * 2.2;
+        tilt = Math.sin(a) * 2.5;
+      } else if (pose === 'merged') y = -Math.abs(Math.sin(a)) * 7;
+      else if (pose === 'working') y = Math.abs(Math.sin(a)) * 0.6;
+      return { transform: [{ translateY: y * u }, { rotate: `${tilt}deg` }] };
+    },
+    phase,
+  );
 
   const glyph = (value: string, x: number, color: string) => (
     <Text
@@ -621,12 +604,12 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
       )}
       {!failed && (
         <>
-          <Feet box={box} u={u} line={line} color={palette.shade} t={t} moving={walking} side={-1} />
-          <Feet box={box} u={u} line={line} color={palette.shade} t={t} moving={walking} side={1} />
+          <Feet box={box} u={u} line={line} color={palette.shade} phase={phase} moving={walking} side={-1} />
+          <Feet box={box} u={u} line={line} color={palette.shade} phase={phase} moving={walking} side={1} />
         </>
       )}
 
-      <Animated.View style={[FILL, { transformOrigin: 'bottom' }, bodyStyle]}>
+      <Body move={bodyMotion} breath={breath}>
         {master && (
           <View style={box(6, 29, 52, 29, { backgroundColor: CAPE, borderTopLeftRadius: 22 * u, borderTopRightRadius: 22 * u, borderBottomLeftRadius: 7 * u, borderBottomRightRadius: 7 * u, borderWidth: line, borderColor: AGENT_OUTLINE, overflow: 'hidden' })}>
             <View style={box(3, 10, 4, 22, { backgroundColor: CAPE_HI, borderRadius: 2 * u })} />
@@ -668,21 +651,21 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
 
         <View style={box(15.5, 32, 7, 4, { backgroundColor: 'rgba(255,92,92,0.42)', borderRadius: 3.5 * u })} />
         <View style={box(41.5, 32, 7, 4, { backgroundColor: 'rgba(255,92,92,0.42)', borderRadius: 3.5 * u })} />
-        <Eyes box={box} u={u} kind={def.eyes} look={def.look ?? [0, 0]} lid={lid} />
+        <Eyes box={box} u={u} kind={def.eyes} look={def.look ?? [0, 0]} blink={blink} />
         <Mouth box={box} u={u} kind={def.mouth} />
         {master ? <Crown box={box} u={u} line={line} /> : null}
         {(!master || accessory.id === 'glasses') && <Accessory box={box} u={u} line={line} id={accessory.id} c={accessory.c} q={accessory.q} />}
         {smoking && <Pipe box={box} u={u} line={line} mouth={def.mouth} grey={failed} />}
-      </Animated.View>
+      </Body>
 
       {/* La fumée passe derrière les mains, les objets tenus et les effets, et suit les mouvements du corps. */}
       {smoking && (
-        <Animated.View style={[FILL, { transformOrigin: 'bottom' }, bodyStyle]}>
+        <Body move={bodyMotion} breath={breath}>
           <Smoke box={box} u={u} mouth={def.mouth} run={animate && !reduced} />
-        </Animated.View>
+        </Body>
       )}
-      <Prop box={box} u={u} line={line} pose={pose} t={t} smoking={smoking} />
-      <Hand box={box} u={u} line={line} at={def.hands[0]} side={-1} pose={pose} t={t} palette={palette} />
+      <Prop box={box} u={u} line={line} pose={pose} phase={phase} smoking={smoking} />
+      <Hand box={box} u={u} line={line} at={def.hands[0]} side={-1} pose={pose} phase={phase} palette={palette} />
       {/* Le Master au travail lève la main droite, immobile : c'est elle qui tient le fouet (MasterWhip). */}
       <Hand
         box={box}
@@ -691,10 +674,10 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
         at={master && pose === 'working' ? MASTER_WHIP_HAND : ((smoking && PIPE_HAND[pose]) || def.hands[1])}
         side={1}
         pose={master && pose === 'working' ? 'idle' : pose}
-        t={t}
+        phase={phase}
         palette={palette}
       />
-      <Effects box={box} u={u} line={line} pose={pose} t={t} />
+      <Effects box={box} u={u} line={line} pose={pose} phase={phase} />
     </Animated.View>
   );
 }

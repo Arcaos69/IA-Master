@@ -57,6 +57,9 @@ export default function QuotasScreen() {
   const best = bestClaudeAccount(readings, claudeIds, now, focus);
   // Activé ou arrêté depuis un autre appareil : relu quand on revient sur l'écran.
   useRefreshOnReturn(aiChoice.reload);
+  // À la toute première ouverture seulement (ensuite le cache répond) : tout apparaît d'un coup, sans cartes qui se
+  // poussent les unes les autres ni mode affiché comme inactif avant d'avoir été lu.
+  const ready = !loading && !enginesLoading && !aiChoice.loading;
 
   return (
     <Screen title="Quotas">
@@ -71,21 +74,21 @@ export default function QuotasScreen() {
       </ThemedText>
 
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
+      {aiChoice.error && (
+        <ThemedText type="smallBold" role="status">
+          Réglages Focus et Urgence non relus : ce qui est affiché peut dater.
+        </ThemedText>
+      )}
 
-      <FocusCard
-        claudeIds={claudeIds}
-        label={label}
-        focus={focus}
-        readings={readings}
-        now={now}
-        urgenceActive={urgent}
-      />
+      {!ready && <Skeleton count={3} height={120} />}
 
-      {(claudeIds.length > 0 || urgent) && (
+      {ready && <FocusCard claudeIds={claudeIds} label={label} focus={focus} readings={readings} now={now} urgenceActive={urgent} />}
+
+      {ready && (claudeIds.length > 0 || urgent) && (
         <UrgenceCard urgence={urgence} focusActive={activeClaudeFocus(focus, readings, claudeIds, now) !== null} now={now} />
       )}
 
-      {best && (
+      {ready && best && (
         <View style={[styles.best, { borderColor: Accent.primary, backgroundColor: theme.backgroundElement }]}>
           <ThemedText type="label" style={{ color: theme.accentText }}>
             À utiliser maintenant
@@ -94,7 +97,7 @@ export default function QuotasScreen() {
         </View>
       )}
 
-      {resumes.length > 0 && (
+      {ready && resumes.length > 0 && (
         <ThemedView type="backgroundElement" style={styles.card}>
           <ThemedText type="heading">Reprises programmées</ThemedText>
           {resumes.map((r) => {
@@ -134,13 +137,11 @@ export default function QuotasScreen() {
         </ThemedView>
       )}
 
-      {!loading && ids.length === 0 && (
+      {ready && ids.length === 0 && (
         <ThemedText themeColor="textSecondary">Aucun compte connecté pour l’instant. Va dans Réglages.</ThemedText>
       )}
 
-      {loading && ids.length === 0 && <Skeleton count={2} height={120} />}
-
-      {ids.map((id, i) => {
+      {ready && ids.map((id, i) => {
         const own = readings.filter((r) => r.profile_id === id);
         return (
           <Animated.View key={id} entering={enter(i)}>
@@ -170,9 +171,9 @@ export default function QuotasScreen() {
         );
       })}
 
-      <UsageCard />
+      {ready && <UsageCard />}
 
-      <CreditReportToggle />
+      {ready && <CreditReportToggle />}
     </Screen>
   );
 }

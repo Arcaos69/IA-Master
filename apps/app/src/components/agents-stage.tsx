@@ -37,7 +37,7 @@ import {
   type StagePacket,
   type WaitInfo,
 } from '@ia-master/core';
-import { useIsFocused, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
@@ -47,18 +47,19 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withDelay,
-  withRepeat,
   withSequence,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 
 import { HistoryLink } from '@/components/history-link';
+import { motion } from '@/components/agents-motion';
 import { MasterWhip, useWhipCrack } from '@/components/master-whip';
 import { MASTER_WHIP_HAND, PixelAgent } from '@/components/pixel-agent';
 import { ThemedText } from '@/components/themed-text';
 import { useAgentStyles } from '@/hooks/use-agent-styles';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { Accent, Fonts, projectColor, Spacing, Tap, Touch } from '@/constants/theme';
 
 // ---------------------------------------------------------------------------
@@ -419,15 +420,42 @@ function Battery({ label, view, working, animate }: { label: string; view: Batte
 
 const CODE_LINES = [22, 14, 26, 10, 18, 24, 12, 20];
 
-function Screen({ working, tokens }: { working: boolean; tokens: string | null }) {
-  const { pal, styles } = useStage();
-  const y = useSharedValue(0);
+/**
+ * Vrai quand l'appareil ne suit pas (plus d'une image sur cinq en retard, mesuré 2 s) : le décor s'immobilise, les
+ * personnages continuent.
+ */
+function useStruggling(active: boolean) {
+  const [struggling, setStruggling] = useState(false);
   useEffect(() => {
-    cancelAnimation(y);
-    y.value = 0;
-    if (working) y.value = withRepeat(withTiming(-64, { duration: 2600, easing: Easing.linear }), -1);
-  }, [working, y]);
-  const style = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }));
+    if (!active) return;
+    let frame = 0;
+    let start = 0;
+    let last = 0;
+    let total = 0;
+    let late = 0;
+    const step = (at: number) => {
+      if (!start) start = at;
+      else {
+        total += 1;
+        if (at - last > 33) late += 1;
+      }
+      last = at;
+      if (at - start < 2000) frame = requestAnimationFrame(step);
+      else if (late > total / 5) setStruggling(true);
+    };
+    // La mise en page du premier affichage ne compte pas.
+    const wait = setTimeout(() => (frame = requestAnimationFrame(step)), 1500);
+    return () => {
+      clearTimeout(wait);
+      cancelAnimationFrame(frame);
+    };
+  }, [active]);
+  return struggling;
+}
+
+function Screen({ working, still, tokens }: { working: boolean; still: boolean; tokens: string | null }) {
+  const { pal, styles } = useStage();
+  const style = motion(working && !still, (t) => ({ transform: [{ translateY: -64 * t }] }), { period: 2600, stops: [0, 1] });
   return (
     <View aria-hidden style={styles.screenBox}>
       <View style={styles.screenGlass}>
@@ -549,6 +577,8 @@ export type AgentsStageProps = {
   /** Clé du filtre actif : un changement de filtre n'est pas un déplacement. */
   filterKey: string;
   loading: boolean;
+  /** Données anciennes (pas en direct) : la scène reste immobile, personne ne paraît au travail pour de bon. */
+  stale?: boolean;
   /** Largeur de la fenêtre (indicatif : la scène se met en page d'après sa propre largeur mesurée). */
   wide: boolean;
   historyCount: number | null;
@@ -567,10 +597,14 @@ export function AgentsStage(props: AgentsStageProps) {
   const { styles: agentStyles } = useAgentStyles();
   const { cards, capacity, readings, quotaNow, now, slots, projects, multi, filterKey, loading, wide: windowWide, historyCount, historyProjectId, onOpen } = props;
   const reduced = useReducedMotion() ?? false;
-  const focused = useIsFocused();
+  const stale = props.stale ?? false;
+  // Rien ne bouge quand l'écran est caché, quand l'appli est en arrière-plan ou quand l'état est ancien.
+  const visible = useScreenActive();
+  const focused = visible && !stale;
+  const struggling = useStruggling(focused && !reduced);
   const stage = useMemo(() => buildStage(cards, capacity), [cards, capacity]);
   const groups = useMemo(() => stationGroups(stage.characters), [stage.characters]);
-  const events = useStageEvents(stage, `${filterKey}|${loading}`, now);
+  const events = useStageEvents(stage, `${filterKey}|${loading}|${stale}`, now);
   const line = masterLine(cards, events.recent, now, props.reasons);
   const info = useMemo(() => new Map(projects.map((p) => [p.id, { name: p.name, color: projectColor(p.color) }])), [projects]);
   // Le mur ne garde que les briques qui tiennent dans sa largeur mesurée (recalculée au redimensionnement).
@@ -752,7 +786,7 @@ export function AgentsStage(props: AgentsStageProps) {
                         const ch = members[i];
                         return (
                           <View key={`desk${i}`} style={{ position: 'absolute', left: p.x + SCREEN_X, top: p.y + 6 }}>
-                            <Screen working={focused && !reduced && !!ch?.card.working && animated.has(ch.id)} tokens={ch ? tokensOf(ch.card) : null} />
+                            <Screen working={focused && !reduced && !!ch?.card.working && animated.has(ch.id)} still={struggling} tokens={ch ? tokensOf(ch.card) : null} />
                           </View>
                         );
                       })}
