@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -51,7 +53,9 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
   const labelColor = danger ? '#FFFFFF' : primary ? Accent.onPrimary : variant === 'outline' ? theme.text : theme.accentText;
   return (
     <Pressable
+      {...WEB_PRESS}
       role="button"
+      aria-busy={loading || undefined}
       aria-label={ariaLabel}
       onPress={onPress}
       disabled={disabled || loading}
@@ -63,15 +67,28 @@ export function Button({ label, onPress, variant = 'primary', loading, disabled,
         pressed && styles.pressed,
         disabled && styles.disabled,
       ]}>
-      {loading ? (
-        <ActivityIndicator color={labelColor} />
-      ) : (
-        <View style={styles.content}>
-          {icon ? <GlyphIcon icon={icon} color={labelColor} /> : null}
-          <Text style={[styles.label, { color: labelColor }]}>{label}</Text>
-        </View>
-      )}
+      {/* Pendant l'attente, le libellé reste en place (invisible) : le bouton garde sa largeur et son nom. */}
+      <View style={[styles.content, loading && styles.hidden]}>
+        {icon ? <GlyphIcon icon={icon} color={labelColor} /> : null}
+        <Text style={[styles.label, { color: labelColor }]}>{label}</Text>
+      </View>
+      {loading ? <ActivityIndicator color={labelColor} style={StyleSheet.absoluteFill} /> : null}
     </Pressable>
+  );
+}
+
+/** Bouton d'une action à réponse réelle : roue et second appui bloqué jusqu'à la fin, sans jamais annoncer un succès. */
+export function AsyncButton({ onPress, loading, ...rest }: Omit<Props, 'onPress'> & { onPress: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      {...rest}
+      loading={busy || loading}
+      onPress={() => {
+        setBusy(true);
+        onPress().finally(() => setBusy(false));
+      }}
+    />
   );
 }
 
@@ -89,7 +106,8 @@ const styles = StyleSheet.create({
   content: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.two, maxWidth: '100%' },
   primary: { backgroundColor: Accent.primary },
   danger: { backgroundColor: Accent.danger },
-  pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
+  pressed: PRESSED.button,
+  hidden: { opacity: 0 },
   disabled: { opacity: 0.45 },
   label: { fontFamily: Fonts.display, fontSize: 16, letterSpacing: -0.2, textAlign: 'center' },
 });

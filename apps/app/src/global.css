@@ -67,3 +67,32 @@ html[data-theme='dark'] {
   background: #ff5a1f;
   color: #16140f;
 }
+
+/* Boutons, lignes et puces (WEB_PRESS de constants/motion.ts) : enfoncement immédiat, relâchement court, survol à la
+   souris et contour au clavier. */
+[data-appui] {
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out;
+}
+
+[data-appui]:active {
+  transition-duration: 0ms;
+}
+
+@media (hover: hover) {
+  [data-appui]:hover:not(:active):not([aria-disabled='true']) {
+    opacity: 0.82;
+  }
+}
+
+[data-appui]:focus-visible {
+  outline: 2px solid #ff5a1f;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-appui] {
+    transition: none;
+  }
+}

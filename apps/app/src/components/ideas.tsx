@@ -1,11 +1,12 @@
-import { focusFromChoice, ideaProposalMessage, masterInitialChoice, noteText, savedChoice, urgenceFromChoice, type Note } from '@ia-master/core';
+import { focusFromChoice, ideaProposalMessage, masterInitialChoice, noteText, savedChoice, stillPending, urgenceFromChoice, type Note, type PendingRow } from '@ia-master/core';
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useEngines } from '@/hooks/use-engines';
@@ -15,6 +16,9 @@ import { useAiChoice } from '@/lib/ai-choices';
 import { getOrCreateMasterChat, sendMessage } from '@/lib/chat';
 import { createNote, deleteNote, listNotes } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
+
+/** Idée tapée, affichée avant que la base l'ait renvoyée. */
+type Pending = PendingRow & { created_at: string };
 
 /**
  * « Mes idées » : les notes d'Antoine pour la suite. Le Master ne les lance jamais seul ni ne les retire :
@@ -27,9 +31,14 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
   const aiChoice = useAiChoice();
   const { readings, now } = useQuotas();
   const [text, setText] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<Pending[]>([]);
   const [sending, setSending] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Une idée en attente laisse la place à la vraie dès que la liste relue la contient.
+  const waiting = stillPending(pending, notes.data ?? []);
+  if (waiting.length !== pending.length) setPending(waiting);
 
   async function run(action: () => Promise<void>) {
     setError(null);
@@ -41,15 +50,28 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
     }
   }
 
+  /** L'idée s'affiche tout de suite ; si l'enregistrement échoue, elle disparaît et revient dans le champ. */
   async function add() {
     const body = text.trim();
     if (!body) return;
-    setSaving(true);
-    await run(async () => {
+    const temp: Pending = {
+      id: `attente-${Date.now()}-${Math.random()}`,
+      body,
+      known: (notes.data ?? []).map((n) => n.id),
+      created_at: new Date().toISOString(),
+    };
+    setError(null);
+    setText('');
+    setPending((list) => [temp, ...list]);
+    try {
       await createNote(projectId, body, 'idea');
-      setText('');
-    });
-    setSaving(false);
+    } catch (e) {
+      setPending((list) => list.filter((p) => p.id !== temp.id));
+      setText((current) => current || body);
+      setError(`Idée non enregistrée : ${errorMessage(e)}`);
+      return;
+    }
+    await notes.reload();
   }
 
   // Même choix d'IA que dans la conversation Master ; l'idée n'est retirée qu'une fois le message bien parti.
@@ -73,9 +95,17 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
     setSending(null);
   }
 
+  // Une suppression attend la vraie réponse : la roue reste jusque-là.
+  async function remove(note: Note) {
+    setDeleting(note.id);
+    await run(() => deleteNote(note.id));
+    setDeleting(null);
+  }
+
   const list = (notes.data ?? [])
     .filter((n) => n.kind === 'idea')
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const count = list.length + waiting.length;
 
   return (
     <ThemedView type="backgroundElement" style={[styles.card, { borderColor: theme.border }]}>
@@ -83,7 +113,7 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
         <View style={[styles.pin, { backgroundColor: color }]} />
         <ThemedText type="label">Mes idées</ThemedText>
         <ThemedText type="code" themeColor="textSecondary">
-          {list.length || ''}
+          {count || ''}
         </ThemedText>
       </View>
       <View style={styles.inputRow}>
@@ -97,22 +127,35 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
           style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background }]}
           maxLength={2000}
         />
-        <Button label="Noter" onPress={add} loading={saving} disabled={!text.trim()} />
+        <Button label="Noter" onPress={add} disabled={!text.trim()} />
       </View>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-      {list.length === 0 && !notes.loading && (
+      {count === 0 && !notes.loading && (
         <ThemedText type="small" themeColor="textSecondary">
           Aucune idée. Le Master ne lance rien de ta liste sans que tu le lui proposes.
         </ThemedText>
       )}
+      {waiting.map((p) => (
+        <Animated.View key={p.id} entering={FadeIn} layout={LinearTransition}>
+          <View style={[styles.row, { borderTopColor: theme.border }]}>
+            <View style={styles.flex}>
+              <ThemedText type="small">{p.body}</ThemedText>
+              <ThemedText type="code" themeColor="textSecondary" aria-live="polite">
+                Enregistrement…
+              </ThemedText>
+            </View>
+          </View>
+        </Animated.View>
+      ))}
       {list.map((note) => (
         <Animated.View key={note.id} entering={FadeIn} exiting={FadeOut} layout={LinearTransition}>
           <IdeaRow
             note={note}
             sending={sending === note.id}
-            busy={sending !== null}
+            deleting={deleting === note.id}
+            busy={sending !== null || deleting !== null}
             onPropose={() => propose(note)}
-            onDelete={() => run(() => deleteNote(note.id))}
+            onDelete={() => remove(note)}
           />
         </Animated.View>
       ))}
@@ -123,12 +166,14 @@ export function Ideas({ projectId, color }: { projectId: string; color: string }
 function IdeaRow({
   note,
   sending,
+  deleting,
   busy,
   onPropose,
   onDelete,
 }: {
   note: Note;
   sending: boolean;
+  deleting: boolean;
   busy: boolean;
   onPropose: () => void;
   onDelete: () => void;
@@ -148,15 +193,21 @@ function IdeaRow({
       <View style={styles.actions}>
         <Button label="Proposer au Master" onPress={onPropose} loading={sending} disabled={busy} />
         <Pressable
+          {...WEB_PRESS}
           role="button"
           aria-label={`Supprimer l’idée : ${text.slice(0, 60)}`}
+          aria-busy={deleting || undefined}
           onPress={onDelete}
           disabled={busy}
-          style={[styles.delete, { borderColor: theme.border }]}
+          style={({ pressed }) => [styles.delete, { borderColor: theme.border }, pressed && styles.pressed]}
         >
-          <ThemedText type="small" themeColor="textSecondary">
-            Supprimer
-          </ThemedText>
+          {deleting ? (
+            <ActivityIndicator color={theme.textSecondary} />
+          ) : (
+            <ThemedText type="small" themeColor="textSecondary">
+              Supprimer
+            </ThemedText>
+          )}
         </Pressable>
       </View>
     </View>
@@ -183,11 +234,13 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two, alignItems: 'center' },
   delete: {
     minHeight: Touch,
+    minWidth: 96,
     paddingHorizontal: Spacing.three,
     borderWidth: 1,
     borderRadius: Radius.medium,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  pressed: PRESSED.soft,
   error: { color: Accent.danger },
 });

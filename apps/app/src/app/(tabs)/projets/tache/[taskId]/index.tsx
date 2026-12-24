@@ -15,7 +15,7 @@ import {
 } from '@ia-master/core';
 import { Link, Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 
 import { ChatView } from '@/components/chat-view';
 import { Fold, StatePill, toneLook } from '@/components/chantier-parts';
@@ -24,6 +24,8 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { ConfirmDelete } from '@/components/ui/confirm-delete';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Touchable } from '@/components/ui/touchable';
 import { Accent, LinkTap, projectColor, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useLiveRefresh } from '@/hooks/use-refresh';
@@ -66,8 +68,8 @@ export default function ChantierScreen() {
   }
   if (!page.data) {
     return (
-      <ThemedView style={styles.center}>
-        <ActivityIndicator color={Accent.primary} />
+      <ThemedView style={styles.loading}>
+        <Skeleton count={3} height={120} />
       </ThemedView>
     );
   }
@@ -145,11 +147,11 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
       <View style={styles.facts}>
         <StatePill task={task} />
         {task.pr_url ? (
-          <Pressable role="link" aria-label="Ouvrir la PR sur GitHub" onPress={() => openUrl(task.pr_url)} style={({ pressed }) => [Tap, pressed && styles.pressed]}>
+          <Touchable role="link" aria-label="Ouvrir la PR sur GitHub" onPress={() => openUrl(task.pr_url)} style={Tap}>
             <ThemedText type="small" style={{ color: theme.accentText }}>
               PR{task.pr_number ? ` n° ${task.pr_number}` : ''} sur GitHub →
             </ThemedText>
-          </Pressable>
+          </Touchable>
         ) : null}
         {task.branch ? (
           <ThemedText type="code" themeColor="textSecondary" selectable>
@@ -295,6 +297,6 @@ const styles = StyleSheet.create({
   attention: { borderWidth: 1, borderLeftWidth: 4, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.one },
   actions: { gap: Spacing.two },
   actionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
-  pressed: { opacity: 0.7 },
+  loading: { flex: 1, padding: Spacing.four },
   error: { color: Accent.danger },
 });

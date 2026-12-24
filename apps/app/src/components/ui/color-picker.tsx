@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { ProjectColors, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -17,6 +18,7 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (id:
           const selected = c.id === value;
           return (
             <Pressable
+              {...WEB_PRESS}
               key={c.id}
               role="radio"
               aria-checked={selected}
@@ -26,7 +28,7 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (id:
               style={({ pressed }) => [
                 styles.swatchOuter,
                 { borderColor: selected ? theme.text : 'transparent' },
-                pressed && { opacity: 0.7 },
+                pressed && PRESSED.soft,
               ]}>
               <View style={[styles.swatch, { backgroundColor: c.value }]} />
             </Pressable>

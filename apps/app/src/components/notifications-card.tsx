@@ -1,11 +1,12 @@
 import { NOTIFICATION_INFO, NOTIFICATION_TYPES, type NotificationPrefs, type NotificationType } from '@ia-master/core';
 import { useRouter, type Href } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { Touchable } from '@/components/ui/touchable';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { desktopVersion } from '@/lib/bureau';
@@ -34,7 +35,7 @@ export function NotificationsCard() {
 /** Application PC : notifications Windows tant que l'app est ouverte (même réduite), mêmes interrupteurs par type. */
 function DesktopNotifications() {
   const router = useRouter();
-  const prefs = useAsync(listPrefs);
+  const prefs = useAsync(listPrefs, 'notification-prefs');
   const [changed, setChanged] = useState<Partial<NotificationPrefs>>({});
   const [deviceOn, setDeviceOn] = useState(desktopNotificationsEnabled);
   const [info, setInfo] = useState<string | null>(null);
@@ -51,6 +52,8 @@ function DesktopNotifications() {
     setChanged((c) => ({ ...c, [type]: enabled }));
     try {
       await setPref(type, enabled);
+      // Met aussi à jour les réglages gardés en mémoire : à la prochaine visite, pas d'ancien état.
+      await prefs.reload();
     } catch (e) {
       setChanged((c) => ({ ...c, [type]: !enabled }));
       setError(errorMessage(e));
@@ -142,8 +145,8 @@ function NativeNotifications() {
 
 /** Application Android : notifications Firebase, mêmes types et mêmes réglages que sur le web. */
 function AndroidNotifications() {
-  const device = useAsync(deviceState);
-  const prefs = useAsync(listPrefs);
+  const device = useAsync(deviceState, 'push-device');
+  const prefs = useAsync(listPrefs, 'notification-prefs');
   const [changed, setChanged] = useState<Partial<NotificationPrefs>>({});
   const [busy, setBusy] = useState<'enable' | 'disable' | 'test' | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -172,6 +175,7 @@ function AndroidNotifications() {
     setChanged((c) => ({ ...c, [type]: enabled }));
     try {
       await setPref(type, enabled);
+      await prefs.reload();
     } catch (e) {
       setChanged((c) => ({ ...c, [type]: !enabled }));
       setError(errorMessage(e));
@@ -259,16 +263,18 @@ function AndroidNotifications() {
                 })
               }
             />
-            <Pressable
+            <Touchable
               role="button"
               aria-label="Désactiver les notifications sur ce téléphone"
+              aria-busy={busy === 'disable' || undefined}
               style={Tap}
               disabled={busy !== null}
               onPress={() => run('disable', async () => void (await disablePush()))}>
               <ThemedText type="small" style={styles.danger}>
                 Désactiver sur ce téléphone
               </ThemedText>
-            </Pressable>
+            </Touchable>
+            {busy === 'disable' && <ActivityIndicator color={Accent.danger} />}
           </View>
         </>
       )}
@@ -280,8 +286,8 @@ function AndroidNotifications() {
 }
 
 function WebNotifications() {
-  const device = useAsync(deviceState);
-  const prefs = useAsync(listPrefs);
+  const device = useAsync(deviceState, 'push-device');
+  const prefs = useAsync(listPrefs, 'notification-prefs');
   // Interrupteurs touchés pendant cette visite : ils s'affichent tout de suite, sans attendre la base.
   const [changed, setChanged] = useState<Partial<NotificationPrefs>>({});
   const [busy, setBusy] = useState<'enable' | 'disable' | 'test' | null>(null);
@@ -311,6 +317,7 @@ function WebNotifications() {
     setChanged((c) => ({ ...c, [type]: enabled }));
     try {
       await setPref(type, enabled);
+      await prefs.reload();
     } catch (e) {
       setChanged((c) => ({ ...c, [type]: !enabled }));
       setError(errorMessage(e));
@@ -414,16 +421,18 @@ function WebNotifications() {
                 })
               }
             />
-            <Pressable
+            <Touchable
               role="button"
               aria-label="Désactiver les notifications sur cet appareil"
+              aria-busy={busy === 'disable' || undefined}
               style={Tap}
               disabled={busy !== null}
               onPress={() => run('disable', async () => void (await disablePush()))}>
               <ThemedText type="small" style={styles.danger}>
                 Désactiver sur cet appareil
               </ThemedText>
-            </Pressable>
+            </Touchable>
+            {busy === 'disable' && <ActivityIndicator color={Accent.danger} />}
           </View>
         </>
       )}
