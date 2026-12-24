@@ -1,5 +1,5 @@
 // Règles partagées des discussions : moteur en ligne, IA disponibles, choix par défaut.
-import type { Chat, Engine, EngineProfile, QuotaReading } from './database.ts';
+import type { Chat, ChatMessage, Engine, EngineProfile, QuotaReading } from './database.ts';
 import type { AccessRoute } from './models.ts';
 import { adviseClaudeAccount, type ClaudeFocus, type ClaudeUrgence, effectiveSwitchSettings } from './quotas.ts';
 
@@ -191,7 +191,51 @@ export function mergeMessages<T extends Mergeable>(list: readonly T[], fresh: re
   const oldest = [...fresh].sort(compareMessages)[0];
   let next = list.filter((m) => ids.has(m.id) || (partial && oldest !== undefined && compareMessages(m, oldest) < 0));
   for (const m of fresh) next = mergeMessage(next, m);
-  return next;
+  // Rien n'a changé : la même liste est rendue, l'écran n'est pas redessiné.
+  return next.length === list.length && next.every((m, i) => m === list[i]) ? (list as T[]) : next;
+}
+
+/**
+ * Applique la relecture des derniers messages à la liste affichée (ou reprise du cache). Les plus anciens déjà affichés
+ * ne sont gardés que si la relecture les rejoint : sans message commun (beaucoup de nouveautés depuis le cache), ils
+ * laisseraient un trou, et `older === 0` veut dire que la relecture est toute la conversation.
+ */
+export function applyLatest<T extends Mergeable>(
+  list: readonly T[],
+  page: { messages: readonly T[]; older: number },
+): { messages: T[]; older: number } {
+  const ids = new Set(page.messages.map((m) => m.id));
+  const joins = page.older > 0 && list.some((m) => ids.has(m.id));
+  const messages = mergeMessages(list, page.messages, joins);
+  const oldest = page.messages[0];
+  const kept = joins && oldest ? messages.filter((m) => compareMessages(m, oldest) < 0).length : 0;
+  return { messages, older: Math.max(0, page.older - kept) };
+}
+
+/** Nombre de messages gardés en cache par discussion, pour la réafficher tout de suite. */
+export const CACHED_MESSAGES = 40;
+
+export function chatSnapshotKey(chatId: string): string {
+  return `discussion:${chatId}`;
+}
+
+export type ChatSnapshot = { chat: Chat; messages: ChatMessage[]; older: number };
+
+/** Ce qu'on garde d'une discussion (null : rien à réafficher). `older` compte aussi les messages écartés ici. */
+export function chatSnapshot(chat: Chat, messages: readonly ChatMessage[], older: number): ChatSnapshot | null {
+  if (messages.length === 0) return null;
+  const kept = messages.slice(-CACHED_MESSAGES);
+  return { chat, messages: kept, older: Math.max(0, older) + messages.length - kept.length };
+}
+
+/** Relit une valeur du cache : elle n'est utilisée que si elle a la bonne forme et vient bien de cette discussion. */
+export function readChatSnapshot(value: unknown, chatId: string): ChatSnapshot | null {
+  const v = value as Partial<ChatSnapshot> | null | undefined;
+  if (!v || v.chat?.id !== chatId || !Array.isArray(v.messages) || v.messages.length === 0 || typeof v.older !== 'number') return null;
+  const valid = v.messages.every(
+    (m) => !!m && typeof m.id === 'string' && typeof m.created_at === 'string' && typeof m.status === 'string' && m.chat_id === chatId,
+  );
+  return valid ? (v as ChatSnapshot) : null;
 }
 
 /** Même version que celle affichée (même date de mise à jour, même état, même longueur) : on garde l'objet, l'écran ne bouge pas. */

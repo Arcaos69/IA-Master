@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 /**
  * Texte d'une réponse pendant qu'elle s'écrit : il arrive par paquets et s'affiche lettre par lettre. Quand la réponse
  * se termine, ce qui reste s'écrit vite, à vitesse régulière, au lieu d'apparaître d'un coup.
- * `revealing` reste vrai jusqu'à la dernière lettre.
+ * `revealing` reste vrai jusqu'à la dernière lettre. Écran caché (`visible` faux) : aucune image n'est calculée.
  */
-export function useRevealedText(text: string, writing: boolean): { content: string; revealing: boolean } {
+export function useRevealedText(text: string, writing: boolean, visible = true): { content: string; revealing: boolean } {
   const [shown, setShown] = useState(() => text.length);
   // Seule une réponse vue en train de s'écrire est animée : un message relu ou modifié s'affiche entier.
   const [live, setLive] = useState(writing);
@@ -21,7 +21,7 @@ export function useRevealedText(text: string, writing: boolean): { content: stri
   const revealing = live && (writing || shown < text.length);
 
   useEffect(() => {
-    if (!revealing) return;
+    if (!revealing || !visible) return;
     let frame = 0;
     let last = Date.now();
     let rate = 0;
@@ -42,7 +42,7 @@ export function useRevealedText(text: string, writing: boolean): { content: stri
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [revealing]);
+  }, [revealing, visible]);
 
   return { content: revealing ? text.slice(0, shown) : text, revealing };
 }

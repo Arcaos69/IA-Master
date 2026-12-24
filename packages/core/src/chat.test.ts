@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  applyLatest,
+  CACHED_MESSAGES,
+  chatSnapshot,
+  chatSnapshotKey,
+  readChatSnapshot,
   chatTitleFrom,
   contentMove,
   defaultChoice,
@@ -19,7 +24,7 @@ import {
   shortProfileLabel,
   steerClaudeChoice,
 } from './chat.ts';
-import type { Engine, QuotaReading } from './database.ts';
+import type { Chat, ChatMessage, Engine, QuotaReading } from './database.ts';
 import { MODEL_CATALOG } from './models.ts';
 
 const now = Date.parse('2026-12-08T10:00:00Z');
@@ -277,4 +282,67 @@ test('contentMove : collé en bas sans animation pendant l’ouverture', () => {
   assert.equal(contentMove(false, false, 800, 900, false), 'offer'); // Antoine lit plus haut
   assert.equal(contentMove(false, false, 0, 900, false), 'none');
   assert.equal(contentMove(true, true, 900, 0, false), 'none'); // liste masquée
+});
+
+type Msg = { id: string; chat_id: string; created_at: string; updated_at: string; status: string; role: string; content: string };
+const msg = (n: number, over: Partial<Msg> = {}): Msg => ({
+  id: `m${n}`,
+  chat_id: 'c1',
+  created_at: ago(1000 - n),
+  updated_at: ago(1000 - n),
+  status: 'done',
+  role: 'user',
+  content: `texte ${n}`,
+  ...over,
+});
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+const idsOf = (list: { id: string }[]) => list.map((m) => m.id);
+
+test('réouverture : le cache puis la relecture, sans doublon ni nouvel objet inutile', () => {
+  const cached = range(11, 50);
+  const next = applyLatest(cached, { messages: range(1, 52), older: 0 });
+  assert.deepEqual(idsOf(next.messages), idsOf(range(1, 52)));
+  assert.equal(next.older, 0);
+  assert.equal(applyLatest(cached, { messages: range(11, 50), older: 10 }).messages, cached);
+});
+
+test('réouverture : un message supprimé disparaît, un message modifié est remplacé', () => {
+  const page = { messages: [msg(1), msg(2), msg(3, { content: 'corrigé', updated_at: ago(1) })], older: 0 };
+  const next = applyLatest(range(1, 6), page);
+  assert.deepEqual(idsOf(next.messages), ['m1', 'm2', 'm3']);
+  assert.equal(next.messages[2].content, 'corrigé');
+  assert.deepEqual(applyLatest(range(1, 3), { messages: [], older: 0 }).messages, []);
+});
+
+test('relecture des derniers messages : les anciens gardés seulement sans trou', () => {
+  const joined = applyLatest(range(10, 20), { messages: range(15, 25), older: 14 });
+  assert.deepEqual(idsOf(joined.messages), idsOf(range(10, 25)));
+  assert.equal(joined.older, 9);
+  const apart = applyLatest(range(10, 20), { messages: range(200, 205), older: 199 });
+  assert.deepEqual(idsOf(apart.messages), idsOf(range(200, 205)));
+  assert.equal(apart.older, 199);
+});
+
+test('réponse en cours restée figée dans le cache : la version terminée la remplace', () => {
+  const frozen = [msg(1), msg(2, { role: 'assistant', status: 'running', content: 'Bon' })];
+  const done = msg(2, { role: 'assistant', content: 'Bonjour !', updated_at: ago(1) });
+  const next = applyLatest(frozen, { messages: [msg(1), done], older: 0 });
+  assert.equal(next.messages[1].status, 'done');
+  assert.equal(next.messages[1].content, 'Bonjour !');
+});
+
+test('cache d’une discussion : borné, propre à la discussion, vérifié à la lecture', () => {
+  const chat = { id: 'c1' } as Chat;
+  const messages = range(1, 100) as unknown as ChatMessage[];
+  const snapshot = chatSnapshot(chat, messages, 5)!;
+  assert.equal(snapshot.messages.length, CACHED_MESSAGES);
+  assert.equal(snapshot.older, 5 + 100 - CACHED_MESSAGES);
+  assert.equal(chatSnapshot(chat, [], 0), null);
+  const stored: unknown = JSON.parse(JSON.stringify(snapshot));
+  assert.deepEqual(readChatSnapshot(stored, 'c1'), snapshot);
+  // Changement de discussion : ce qui vient d'une autre n'est jamais affiché.
+  assert.equal(readChatSnapshot(stored, 'c2'), null);
+  assert.equal(readChatSnapshot({ ...snapshot, messages: [null] }, 'c1'), null);
+  assert.equal(readChatSnapshot(null, 'c1'), null);
+  assert.notEqual(chatSnapshotKey('c1'), chatSnapshotKey('c2'));
 });
