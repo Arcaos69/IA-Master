@@ -69,14 +69,15 @@ export async function loadAgentsData(): Promise<AgentInput> {
  * Prévient à chaque changement d'un chantier ou à chaque nouveau message (temps réel) ; renvoie la fonction d'arrêt.
  * Les modifications de messages (une réponse qui s'écrit par morceaux) ne sont pas suivies : chacune renverrait le
  * message entier, des milliers de fois par réponse. Le changement d'état du chantier suffit à rafraîchir l'écran.
+ * `onLive` dit si le suivi en direct est réellement établi : faux tant que l'abonnement n'est pas accepté, ou coupé.
  */
-export function watchAgents(onChange: () => void): () => void {
+export function watchAgents(onChange: () => void, onLive: (live: boolean) => void): () => void {
   const db = client();
   const channel = db
     .channel(`agents-${Math.random().toString(36).slice(2)}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => onChange())
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, () => onChange())
-    .subscribe();
+    .subscribe((status) => onLive(status === 'SUBSCRIBED'));
   return () => {
     db.removeChannel(channel);
   };

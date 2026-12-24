@@ -17,8 +17,12 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 
 import { loadEstimateHistory } from '@/lib/historique';
+import { screenCache } from '@/lib/screen-cache';
 
 const MINUTE = 60_000;
+const HISTORY_KEY = 'estimate-history';
+
+type Loaded = { input: HistoryInput; at: number };
 
 /**
  * Heure de fin estimée des chantiers ouverts. Calcul local (fonctions pures de @ia-master/core) : aucune IA. L'historique
@@ -35,13 +39,19 @@ export function useEstimate(
   urgence: ClaudeUrgence | null,
 ): { estimate: Estimate | null; minuteNow: number; accuracy: string | null } {
   // Sans cet historique (requête en échec), on se contente des chantiers déjà chargés et de coûts par défaut.
-  const [loaded, setLoaded] = useState<{ input: HistoryInput; at: number } | null>(null);
+  // Le dernier historique lu sert tout de suite à la réouverture, le temps de le relire.
+  const [loaded, setLoaded] = useState<Loaded | null>(() => screenCache.get<Loaded>(HISTORY_KEY));
   useEffect(() => {
     let alive = true;
     const at = Date.now();
+    const ticket = screenCache.ticket();
     loadEstimateHistory(at).then(
-      (input) => alive && setLoaded({ input, at }),
-      () => alive && setLoaded(null),
+      (input) => {
+        screenCache.set(HISTORY_KEY, { input, at }, ticket);
+        if (alive) setLoaded({ input, at });
+      },
+      // En échec, l'historique déjà lu reste utilisé.
+      () => {},
     );
     return () => {
       alive = false;

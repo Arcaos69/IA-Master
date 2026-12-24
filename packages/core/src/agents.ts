@@ -354,6 +354,16 @@ function elapsedFor(task: Task, passes: readonly AgentMessage[], now: number): {
   return { ms, text: `attend depuis ${formatSpan(ms)}` };
 }
 
+/**
+ * La durée d'une carte, à l'heure `now`, pour une carte construite à `builtAt` : la même phrase que `buildCards`, sans
+ * reconstruire les cartes chaque seconde. Un chantier terminé ou en échec garde sa durée.
+ */
+export function elapsedTextAt(card: Pick<AgentCard, 'state' | 'elapsedMs' | 'elapsedText'>, builtAt: number, now: number): string {
+  if (isFinished(card.state) || card.state === 'failed') return card.elapsedText;
+  const ms = card.elapsedMs + Math.max(0, now - builtAt);
+  return `${card.state === 'running' ? 'travaille' : 'attend'} depuis ${formatSpan(ms)}`;
+}
+
 export type BuildOptions = { now?: number; finishedPerColumn?: number };
 
 /** Une carte par chantier lancé (les brouillons sont laissés de côté), du plus urgent au plus récent. */
