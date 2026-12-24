@@ -16,6 +16,7 @@ import {
   isChantierBranch,
   isFinished,
   DEFAULT_PARALLEL_CHANTIERS,
+  chantierSlots,
   parallelChantiers,
   publishedChantierSlots,
   parseAutoMessage,
@@ -135,7 +136,7 @@ test('le Master désigne un chantier par son identifiant, complet ou court', () 
   assert.equal(findChantier('pas un id', [a, b]), null);
 });
 
-test('places selon la machine : 1 sous 3 Go, 2 par défaut, 3 à partir de 4 processeurs et environ 16 Go', () => {
+test('maximum selon la machine : 1 sous 3 Go, 2 par défaut, 8 à partir de 4 processeurs et environ 16 Go', () => {
   const GB = 1024 ** 3;
   const of = (memoryGB: number, cpus: number, forced?: string, replies?: string) =>
     parallelChantiers({ memoryBytes: memoryGB * GB, cpus, forced, replies });
@@ -143,19 +144,48 @@ test('places selon la machine : 1 sous 3 Go, 2 par défaut, 3 à partir de 4 pro
   assert.equal(of(2, 8), 1);
   assert.equal(of(8, 8), 2);
   assert.equal(of(32, 2), 2);
-  assert.equal(of(15.5, 4), 3, 'un serveur de 16 Go annonce un peu moins');
-  assert.equal(of(64, 32), 3, 'jamais plus de 3');
+  assert.equal(of(15.5, 4), 8, 'un serveur de 16 Go annonce un peu moins');
+  assert.equal(of(64, 32), 8, 'jamais plus de 8');
   // Mesure impossible : la valeur par défaut.
   assert.equal(parallelChantiers({}), 2);
   assert.equal(parallelChantiers({ memoryBytes: null, cpus: null }), 2);
   assert.equal(parallelChantiers({ memoryBytes: 32 * GB, cpus: null }), 2);
-  // IA_MASTER_PARALLELE=1 limite toujours ; IA_MASTER_CHANTIERS impose la valeur, entre 1 et 3.
+  // IA_MASTER_PARALLELE=1 limite toujours ; IA_MASTER_CHANTIERS impose le maximum, entre 1 et 8.
   assert.equal(of(32, 8, undefined, '1'), 1);
-  assert.equal(of(32, 8, undefined, '4'), 3);
+  assert.equal(of(32, 8, undefined, '4'), 8);
   assert.equal(of(2, 1, '3'), 3);
   assert.equal(of(32, 8, '1'), 1);
-  assert.equal(of(8, 2, '9'), 3);
+  assert.equal(of(8, 2, '9'), 8);
+  assert.equal(of(32, 8, '5'), 5);
   for (const unreadable of ['', '0', '-1', 'deux', '1.5']) assert.equal(of(8, 2, unreadable), 2, unreadable);
+});
+
+test('places ouvertes : 3 de base, puis une à la fois selon le délai, la mémoire et la charge', () => {
+  const GB = 1024 ** 3;
+  const free = { availableBytes: 20 * GB, load: 1, cpus: 4 };
+  const of = (running: number, load: typeof free | null = free, msSinceLastStart: number | null = 60_000, max = 8) =>
+    chantierSlots({ max, running, load, msSinceLastStart });
+  assert.deepEqual([0, 1, 2].map((n) => of(n)), [3, 3, 3]);
+  assert.deepEqual([3, 4, 5, 6, 7, 8].map((n) => of(n)), [4, 5, 6, 7, 8, 8]);
+  assert.equal(of(3, free, null), 4, 'aucun démarrage depuis le lancement du moteur');
+  assert.equal(of(3, free, 59_999), 3, 'trop tôt après le dernier démarrage');
+  // Réserve de 4 Go et 1,5 Go pour la nouvelle session.
+  assert.equal(of(3, { ...free, availableBytes: 5.5 * GB }), 4);
+  assert.equal(of(3, { ...free, availableBytes: 5.4 * GB }), 3);
+  assert.equal(of(3, { ...free, load: 3 }), 4);
+  assert.equal(of(3, { ...free, load: 3.1 }), 3, 'processeurs trop chargés');
+  // Mesure impossible : 3 places.
+  assert.equal(of(0, null), 3);
+  assert.equal(of(3, null), 3);
+  for (const broken of [{ availableBytes: NaN }, { availableBytes: 0 }, { load: NaN }, { load: -1 }, { cpus: 0 }]) {
+    assert.equal(of(3, { ...free, ...broken }), 3, JSON.stringify(broken));
+  }
+  // La mesure baisse en cours de route : jamais moins que les chantiers en cours, et aucun de plus.
+  assert.equal(of(6, { ...free, availableBytes: GB }), 6);
+  assert.equal(of(6, null), 6);
+  // Petite machine et maximum imposé : inchangés.
+  assert.deepEqual([of(0, free, null, 1), of(1, free, null, 1), of(2, free, null, 2)], [1, 1, 2]);
+  assert.equal(of(5, free, null, 5), 5);
 });
 
 test('places publiées : le serveur en ligne d’abord ; colonne absente ou vide, la valeur par défaut', () => {
@@ -166,6 +196,7 @@ test('places publiées : le serveur en ligne d’abord ; colonne absente ou vide
     max_chantiers,
   });
   assert.equal(publishedChantierSlots([engine('pc', 1, 1), engine('server', 5, 3)], now), 3);
+  assert.equal(publishedChantierSlots([engine('server', 5, 8)], now), 8);
   assert.equal(publishedChantierSlots([engine('pc', 1, 1), engine('server', 3600, 3)], now), 1, 'serveur éteint : le PC');
   assert.equal(publishedChantierSlots([engine('server', 5)], now), DEFAULT_PARALLEL_CHANTIERS, 'colonne absente');
   assert.equal(publishedChantierSlots([engine('server', 5, null)], now), DEFAULT_PARALLEL_CHANTIERS);

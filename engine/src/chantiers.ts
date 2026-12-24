@@ -15,6 +15,8 @@ import {
   type EngineProfile,
   masterAutoModelFor,
   DEFAULT_PARALLEL_CHANTIERS,
+  chantierSlots,
+  type MachineLoad,
   pickToStart,
   type QuotaReading,
   resolveAi,
@@ -33,8 +35,12 @@ import { runChantier, type WorkerDeps, type WorkerOutcome } from './worker.ts';
 
 export type ManagerDeps = Omit<WorkerDeps, 'busyProfiles' | 'onProfile'> & {
   engineKind: 'pc' | 'server';
-  /** Chantiers en même temps sur ce moteur (parallelChantiers : selon la machine). */
+  /** Maximum de chantiers en même temps sur ce moteur (parallelChantiers : selon la machine). */
   maxParallel?: number;
+  /** Ressources libres de la machine, pour ouvrir des places au-delà de 3 (chantierSlots). Sans elle : 3 au plus. */
+  machineLoad?: () => MachineLoad | null;
+  /** Appelé quand le nombre de places ouvertes change. */
+  onSlots?: (slots: number) => void;
   /** Délai entre deux essais de fusion quand les tests tournent encore. */
   mergeRetryMs?: number;
   /** Au bout de ce délai sans tests terminés, la fusion est abandonnée (le Master est prévenu). */
@@ -75,6 +81,8 @@ export type ChantierManager = {
   /** Demande au Master de répondre s'il reste un message sans réponse (rapport arrivé pendant qu'il répondait). */
   requestReply(projectId: string): Promise<string | null>;
   runningIds(): string[];
+  /** Places ouvertes en ce moment sur ce moteur (mesure la machine). */
+  openSlots(): number;
   /** Places du moteur qui fait les chantiers : celui-ci, ou le serveur en ligne quand ce PC lui laisse la main. */
   slots(): Promise<number>;
   /** Attend la fin des chantiers en cours (tests). */
@@ -110,6 +118,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
   const now = deps.now ?? Date.now;
   const max = Math.max(1, deps.maxParallel ?? DEFAULT_PARALLEL_CHANTIERS);
   const running = new Map<string, AbortController>();
+  let lastStart: number | null = null;
+  let told: number | null = null;
   const profileOf = new Map<string, string>();
   const runs = new Set<Promise<void>>();
   const watches = new Map<string, { since: number; next: number }>();
@@ -303,9 +313,26 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     if (row) await announce(row, outcome.report, 'report');
   }
 
+  function openSlots(): number {
+    let load: MachineLoad | null = null;
+    try {
+      load = deps.machineLoad?.() ?? null;
+    } catch {
+      // Mesure impossible : les places de base.
+    }
+    const msSinceLastStart = lastStart === null ? null : now() - lastStart;
+    const slots = chantierSlots({ max, running: running.size, load, msSinceLastStart });
+    if (slots !== told) {
+      told = slots;
+      deps.onSlots?.(slots);
+    }
+    return slots;
+  }
+
   function launch(task: Task): void {
     const ctrl = new AbortController();
     running.set(task.id, ctrl);
+    lastStart = now();
     log(`→ Chantier « ${task.title} » lancé (tentative ${task.attempt}).`);
     const afterGithubOff = githubResume.has(task.id);
     githubWait.delete(task.id);
@@ -488,7 +515,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       await mergeTick();
       await adoptMerging(deps.mergeRetryMs ?? RETRY_MS).catch((e) => log(`Fusions non vérifiées : ${safeError(e)}`));
       await announceMerged().catch((e) => log(`Fusions non annoncées : ${safeError(e)}`));
-      if (running.size >= max) return;
+      const slots = openSlots();
+      if (running.size >= slots) return;
       // Un serveur toujours allumé prend les chantiers ; un PC ne les prend que si aucun serveur n'est en ligne.
       if (deps.engineKind !== 'server' && (await store.serverOnline())) return;
       // Les chantiers dont la reprise est programmée attendent l'heure prévue (le moteur de reprises les libère).
@@ -500,7 +528,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
       await stalledQueueTick(waiting, waited).catch((e) => log(`File bloquée non vérifiée : ${safeError(e)}`));
       // Aucune IA capable de modifier le code : les chantiers restent en file, avec l'explication (une seule fois pour le Master).
       if (queued.length > 0 && !(await workerAvailable(queued))) return;
-      for (const next of pickToStart(queued, running.size, max)) {
+      // Au-delà de 3, les places s'ouvrent une par une : `slots` ne dépasse alors que d'un les chantiers en cours.
+      for (const next of pickToStart(queued, running.size, slots)) {
         if (next.attempt >= MAX_ATTEMPTS) {
           await store.moveTask(next.id, ['queued'], {
             run_state: 'failed',
@@ -516,6 +545,7 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
         });
         if (row) launch(row);
       }
+      openSlots();
     } catch (e) {
       log(`Erreur dans la file des chantiers : ${safeError(e)}`);
     } finally {
@@ -685,7 +715,8 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
     },
     abort: (taskId) => running.get(taskId)?.abort(),
     runningIds: () => [...running.keys()],
-    slots: async () => (deps.engineKind === 'server' ? max : ((await store.serverSlots()) ?? max)),
+    openSlots,
+    slots: async () => (deps.engineKind === 'server' ? openSlots() : ((await store.serverSlots()) ?? openSlots())),
     idle: async () => {
       while (runs.size > 0) await Promise.allSettled([...runs]);
     },

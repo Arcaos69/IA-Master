@@ -13,6 +13,7 @@ import { createClaudeWake } from './claude-wake.ts';
 import { createFocusSource } from './focus.ts';
 import { runMasterActions } from './master-actions.ts';
 import type { QuotaWrite } from './quotas.ts';
+import { createSlotsPublisher, machineLoad } from './places.ts';
 import { createRelaunch, startResumes, supabaseResumeStore } from './resumes.ts';
 import { claudeBusy } from './runners.ts';
 import { engineIsFree } from './auto-update.ts';
@@ -35,21 +36,13 @@ function measure(read: () => number): number | null {
   }
 }
 
-/** Chantiers en même temps sur cette machine (IA_MASTER_CHANTIERS force la valeur), à part des réponses de discussion. */
+/** Maximum de chantiers en même temps sur cette machine (IA_MASTER_CHANTIERS le fixe), à part des réponses de discussion. */
 export const MAX_CHANTIERS = parallelChantiers({
   memoryBytes: measure(() => Deno.systemMemoryInfo().total),
   cpus: measure(() => navigator.hardwareConcurrency),
   forced: Deno.env.get('IA_MASTER_CHANTIERS'),
   replies: Deno.env.get('IA_MASTER_PARALLELE'),
 });
-
-/**
- * Publie la limite dans la ligne du moteur. À part de la présence : tant que la base n'a pas la colonne, seul cet envoi
- * échoue (sans bruit) et le moteur continue.
- */
-async function publishSlots(db: Db, engineId: string): Promise<void> {
-  await db.from('engines').update({ max_chantiers: MAX_CHANTIERS }).eq('id', engineId);
-}
 
 /** `mergeQuota` : complète une mesure avant son enregistrement (le pourcentage relevé ne doit pas être effacé par un évènement sans pourcentage). */
 export function supabaseStore(db: Db, engineId: string, mergeQuota: (q: QuotaWrite) => QuotaWrite = (q) => q): JobStore {
@@ -131,10 +124,7 @@ export async function registerEngine(
       .update({ name: cfg.engineName, platform, version: BUILD_INFO.version, profiles, kind })
       .eq('id', cfg.engineId)
       .select('id');
-    if (data && data.length > 0) {
-      await publishSlots(db, cfg.engineId);
-      return cfg.engineId;
-    }
+    if (data && data.length > 0) return cfg.engineId;
   }
   const { data, error } = await db
     .from('engines')
@@ -144,7 +134,6 @@ export async function registerEngine(
   if (error) throw new Error(`Impossible d’enregistrer ce PC dans IA Master : ${error.message}`);
   cfg.engineId = data.id;
   saveConfig(cfg);
-  await publishSlots(db, data.id);
   return data.id;
 }
 
@@ -215,7 +204,11 @@ export function startEngine(o: {
     return data?.repo_url ?? '';
   };
 
-  // Les chantiers : file à MAX_CHANTIERS places, sessions de travail, rapports, fusion. Le Master les pilote par des blocs d'action.
+  // Places ouvertes, publiées dans la ligne du moteur. À part de la présence : tant que la base n'a pas la colonne,
+  // seul cet envoi échoue (sans bruit) et le moteur continue.
+  const publishSlots = createSlotsPublisher((max_chantiers) => db.from('engines').update({ max_chantiers }).eq('id', engineId));
+
+  // Les chantiers : file à MAX_CHANTIERS places au plus, sessions de travail, rapports, fusion. Le Master les pilote par des blocs d'action.
   const chantierStore = supabaseChantierStore(db, engineId);
   const manager = createChantierManager({
     store: chantierStore,
@@ -230,6 +223,8 @@ export function startEngine(o: {
     chantierDir,
     log,
     maxParallel: MAX_CHANTIERS,
+    machineLoad,
+    onSlots: (slots) => void publishSlots(slots),
     quotas,
     refreshQuotas,
     switchSettings,
@@ -332,8 +327,8 @@ export function startEngine(o: {
       .update({ last_seen_at: new Date().toISOString(), profiles: o.profiles() })
       .eq('id', engineId);
     if (error) log(`Présence non envoyée : ${error.message}`);
-    // Renvoyée à chaque fois : la migration peut arriver après le démarrage du moteur.
-    else await publishSlots(db, engineId);
+    // Rappelé à chaque fois : un envoi qui a échoué est refait (la migration peut arriver après le démarrage).
+    else await publishSlots(manager.openSlots());
   };
 
   const timers = [
