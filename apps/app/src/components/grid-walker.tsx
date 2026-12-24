@@ -1,25 +1,34 @@
 import {
   AGENT_OUTLINE,
   BODY_COLORS,
-  chooseWalkStep,
   GRID_CELL,
   gridCellKey,
   isWalkable,
   nearestWalkable,
+  newSnake,
+  relocateSnake,
+  snakeTick,
+  snakeWallsChanged,
+  snakeWindowChanged,
+  TAIL_MAX,
   walkBounds,
   walkProbes,
   walkStart,
   walkToward,
   type GridCell,
   type GridStroke,
+  type SnakeGame,
+  type SnakeTick,
   type WalkBounds,
-  type WalkHeading,
 } from '@ia-master/core';
 import { useEffect, useRef } from 'react';
 
+import { pixels, SNAKE_CSS, SnakeArt, Sprite } from '@/components/grid-snake-art';
+
 /**
- * Le mini-agent du papier quadrillé (web et PC) : un petit élément à part, posé juste après le canvas des cases (donc
- * derrière tout le contenu) et déplacé par `transform`. Une minuterie par pas, aucun rendu React, rien d'enregistré.
+ * Le mini-agent du papier quadrillé (web et PC), son fruit et sa queue : de petits éléments à part, posés juste après le
+ * canvas des cases (donc derrière tout le contenu) et déplacés par `transform`. Les règles du jeu sont dans
+ * grid-snake.ts (core). Une minuterie par pas, aucun rendu React, rien d'enregistré.
  */
 
 /** Signal d'un changement des cases : `cell` null quand tout est effacé. */
@@ -34,24 +43,35 @@ type Props = {
 
 const STEP_MS = 500;
 const JUMP_MS = 320;
+const PARTY_MS = 1200;
 
-/** En mémoire seulement, commun à tous les écrans : un seul agent. */
-let memory: { cell: GridCell; heading: WalkHeading; hidden: boolean } | null = null;
+/** En mémoire seulement, commun à tous les écrans : un seul agent et une seule partie. */
+let memory: { game: SnakeGame; hidden: boolean } | null = null;
+
+/** Déconnexion ou autre compte : la partie repart de zéro. */
+export function forgetWalker() {
+  memory = null;
+}
 
 export function GridWalker({ walls, subscribe, isBare }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const el = ref.current;
-    const root = el?.parentElement;
-    if (!el || !root) return;
+    const world = ref.current;
+    const root = world?.parentElement;
+    if (!world || !root) return;
+    const el = world.querySelector<HTMLElement>('[data-marcheur]')!;
     const jumper = el.firstElementChild as HTMLElement;
+    const fruit = world.querySelector<HTMLElement>('[data-fruit]')!;
+    const byIndex = (name: string) => Array.from({ length: TAIL_MAX }, (_, i) => world.querySelector<HTMLElement>(`[data-${name}="${i}"]`)!);
+    const rings = byIndex('anneau');
+    const links = byIndex('jointure');
 
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let goal: GridCell | null = null;
-    /** Pas à attendre avant de rechercher de nouveau le fond nu. */
-    let wait = 0;
+    /** Heure du temps de jeu précédent (0 : après une interruption, rien ne s'est écoulé). */
+    let last = 0;
+    let fruitAt = '';
     let placed = false;
 
     const view = (): { box: DOMRect; bounds: WalkBounds | null } => {
@@ -76,33 +96,77 @@ export function GridWalker({ walls, subscribe, isBare }: Props) {
       el.dataset.etat = calm.matches ? 'assis' : state;
     };
 
-    /** Pose l'élément sur sa case, en glissant pendant `ms` millisecondes. */
+    /** Pose un élément sur une case, en glissant pendant `ms` millisecondes. */
+    const place = (target: HTMLElement, cell: GridCell, box: DOMRect, ms = 0) => {
+      target.style.transition = ms && !calm.matches ? `transform ${ms}ms linear` : 'none';
+      target.style.transform = `translate(${cell.col * GRID_CELL - box.left}px, ${cell.row * GRID_CELL - box.top}px)`;
+    };
+
     const show = (box: DOMRect, ms = 0) => {
       if (!memory || memory.hidden) {
         el.style.display = 'none';
         return;
       }
-      el.style.transition = ms && !calm.matches ? `transform ${ms}ms linear` : 'none';
-      el.style.transform = `translate(${memory.cell.col * GRID_CELL - box.left}px, ${memory.cell.row * GRID_CELL - box.top}px)`;
-      el.dataset.regard = memory.heading;
+      place(el, memory.game.cell, box, ms);
+      el.dataset.regard = memory.game.heading;
       el.style.display = 'block';
+    };
+
+    /** Les `count` premiers anneaux et leurs jointures ; un anneau qui apparaît est posé sans glisser. */
+    const drawTail = (box: DOMRect, ms = 0, count = memory?.game.length ?? 0) => {
+      const game = memory && !memory.hidden && !calm.matches ? memory.game : null;
+      for (let i = 0; i < TAIL_MAX; i++) {
+        const cell = i < count ? game?.trail[i] : undefined;
+        if (!game || !cell) {
+          rings[i].dataset.off = links[i].dataset.off = '';
+          continue;
+        }
+        const ahead = i ? game.trail[i - 1] : game.cell;
+        const glide = rings[i].dataset.off === undefined ? ms : 0;
+        place(rings[i], cell, box, glide);
+        place(links[i], { col: (cell.col + ahead.col) / 2, row: (cell.row + ahead.row) / 2 }, box, glide);
+        delete rings[i].dataset.off;
+        delete links[i].dataset.off;
+      }
+    };
+
+    const hideFruit = () => {
+      fruit.dataset.off = '';
+      fruitAt = '';
+    };
+
+    const drawFruit = (box: DOMRect) => {
+      const shown = memory && !memory.hidden && !calm.matches ? memory.game.fruit : null;
+      if (!shown) return hideFruit();
+      fruit.dataset.sorte = String(shown.kind);
+      place(fruit, shown.cell, box);
+      delete fruit.dataset.off;
+      const key = gridCellKey(shown.cell);
+      if (key !== fruitAt) {
+        fruit.firstElementChild!.animate([{ transform: 'scale(0)' }, { transform: 'scale(1.25)' }, { transform: 'scale(1)' }], 320);
+      }
+      fruitAt = key;
     };
 
     const hide = () => {
       if (memory) memory.hidden = true;
-      el.style.display = 'none';
       clear();
+      el.style.display = 'none';
+      for (const part of [...rings, ...links]) part.dataset.off = '';
+      hideFruit();
     };
 
-    /** Saute vers la case libre la plus proche (de préférence sur le fond nu), ou se cache. */
+    /** Saute vers la case libre la plus proche (de préférence sur le fond nu), ou se cache. La queue se replie. */
     const jump = () => {
       const { box, bounds } = view();
       if (!memory || !bounds) return hide();
-      const near = nearestWalkable(memory.cell, walls, bounds);
+      const near = nearestWalkable(memory.game.cell, walls, bounds);
       if (!near.length) return hide();
-      memory.cell = near.slice(0, 4).find(bare) ?? near[0];
-      goal = null;
+      relocateSnake(memory.game, near.slice(0, 4).find(bare) ?? near[0]);
+      delete world.dataset.fete;
       show(box, JUMP_MS);
+      drawTail(box);
+      drawFruit(box);
       pose('pause');
       if (!calm.matches) {
         jumper.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-10px)' }, { transform: 'translateY(0)' }], JUMP_MS);
@@ -110,49 +174,56 @@ export function GridWalker({ walls, subscribe, isBare }: Props) {
       schedule(JUMP_MS + 250);
     };
 
-    /** Cherche le fond nu quand une carte le recouvre : le premier point d'essai qu'il peut atteindre à pied. */
-    const findBare = (from: GridCell, bounds: WalkBounds) =>
-      walkProbes(from, walls, bounds).find((cell) => bare(cell) && walkToward(from, cell, walls, bounds)) ?? null;
+    /** Le fruit est avalé : un petit « miam », un anneau de plus (ou la fête au plafond), puis il repart. */
+    const eat = (result: SnakeTick) => {
+      const { box } = view();
+      drawFruit(box);
+      drawTail(box, 0, result.party ? TAIL_MAX : undefined);
+      if (result.party) world.dataset.fete = '';
+      pose('pause');
+      jumper.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.2, 0.85)' }, { transform: 'scale(0.95, 1.1)' }, { transform: 'scale(1)' }], 260);
+      schedule(result.party ? PARTY_MS : result.rest);
+    };
 
     const step = () => {
       const { box, bounds } = view();
+      delete world.dataset.fete;
       if (!memory || memory.hidden || !bounds) return;
-      if (!isWalkable(memory.cell, walls, bounds)) return jump();
-      const from = memory.cell;
-      const fromBare = bare(from);
-      if (fromBare) goal = null;
-      else if (!goal && wait-- <= 0) {
-        goal = findBare(from, bounds);
-        if (!goal) wait = 6;
-      }
-      let next = goal && walkToward(from, goal, walls, bounds);
-      if (!next) {
-        goal = null;
-        next = chooseWalkStep({ from, heading: memory.heading, walls, bounds, random: Math.random, isBare: bare, fromBare });
-      }
-      // Enfermé : il s'assoit, jusqu'au prochain changement des cases ou de la fenêtre.
-      if (!next) return pose('assis');
-      if (next.cell === from) {
+      const { game } = memory;
+      if (!isWalkable(game.cell, walls, bounds)) return jump();
+      const now = performance.now();
+      const elapsed = last ? Math.min(now - last, 5000) : 0;
+      last = now;
+      const before = game.length;
+      const result = snakeTick(game, { walls, bounds, random: Math.random, isBare: bare, elapsed });
+      if (result.action !== 'move') {
+        drawTail(box);
+        drawFruit(box);
+        // Enfermé : il s'assoit, jusqu'au prochain changement des cases ou de la fenêtre.
+        if (result.action === 'sit') return pose('assis');
         pose('pause');
-        return schedule(800 + Math.random() * 1600);
+        if (result.look) el.dataset.regard = result.look;
+        return schedule(result.rest);
       }
-      memory.cell = next.cell;
-      memory.heading = next.heading;
       show(box, STEP_MS);
+      // Le fruit avalé et l'anneau gagné attendent qu'il soit arrivé.
+      drawTail(box, STEP_MS, result.ate ? before : undefined);
+      if (!result.ate) drawFruit(box);
       pose('marche');
-      // Souvent il enchaîne ; sinon il s'arrête un moment (jamais quand il se dépêche de rejoindre le fond).
-      const rest = goal || Math.random() < 0.6 ? 0 : 300 + Math.random() ** 2 * 2500;
       clear();
       timer = setTimeout(() => {
-        if (!rest) return step();
+        if (result.ate) return eat(result);
+        if (!result.rest) return step();
         pose('pause');
-        schedule(rest);
+        schedule(result.rest);
       }, STEP_MS + 20);
     };
 
     /** Premier placement, redimensionnement, zoom, retour sur l'onglet du navigateur. */
     const layout = () => {
       clear();
+      last = 0;
+      delete world.dataset.fete;
       const { box, bounds } = view();
       if (!bounds) {
         el.style.display = 'none';
@@ -161,33 +232,53 @@ export function GridWalker({ walls, subscribe, isBare }: Props) {
       if (!memory || memory.hidden) {
         const cell = walkStart(walls, bounds, Math.random, bare);
         if (!cell) return hide();
-        memory = { cell, heading: memory?.heading ?? 'right', hidden: false };
-      } else if (!isWalkable(memory.cell, walls, bounds)) {
-        const near = nearestWalkable(memory.cell, walls, bounds);
+        if (!memory) memory = { game: newSnake(cell), hidden: false };
+        else relocateSnake(memory.game, cell);
+        memory.hidden = false;
+      } else if (!isWalkable(memory.game.cell, walls, bounds)) {
+        const near = nearestWalkable(memory.game.cell, walls, bounds);
         const cell = near.slice(0, 4).find(bare) ?? near[0] ?? walkStart(walls, bounds, Math.random, bare);
         if (!cell) return hide();
-        memory.cell = cell;
-        goal = null;
+        relocateSnake(memory.game, cell);
       }
+      const { game } = memory;
       // Sans balade, il ne pourrait pas sortir de sous une carte : il est posé directement sur le fond.
-      if (!placed && calm.matches && !bare(memory.cell)) memory.cell = findBare(memory.cell, bounds) ?? memory.cell;
+      if (!placed && calm.matches && !bare(game.cell)) {
+        const open = walkProbes(game.cell, walls, bounds).find((cell) => bare(cell) && walkToward(game.cell, cell, walls, bounds));
+        if (open) relocateSnake(game, open);
+      }
       placed = true;
+      snakeWindowChanged(game, walls, bounds);
       show(box);
+      drawTail(box);
+      drawFruit(box);
+      // Ce qui ne se voit pas ne doit pas rester hors de la fenêtre.
+      for (const part of world.querySelectorAll<HTMLElement>('[data-off]')) {
+        part.style.transition = 'none';
+        part.style.transform = '';
+      }
       pose('pause');
       schedule(600);
     };
 
     const onWalls: WallListener = (cell, stroke) => {
+      // Partie oubliée (déconnexion) : une nouvelle commence.
+      if (!memory) return stroke === 'erase' ? layout() : undefined;
+      const { game } = memory;
+      snakeWallsChanged(game, walls);
       if (stroke === 'paint') {
-        if (memory && !memory.hidden && cell && gridCellKey(cell) === gridCellKey(memory.cell)) jump();
+        // Queue coupée ou fruit recouvert : ils disparaissent sans attendre le prochain pas.
+        for (let i = Math.min(game.length, game.trail.length); i < TAIL_MAX; i++) rings[i].dataset.off = links[i].dataset.off = '';
+        if (!game.fruit) hideFruit();
+        if (!memory.hidden && cell && gridCellKey(cell) === gridCellKey(game.cell)) jump();
         return;
       }
       // Une case se libère : il réapparaît, ou se relève.
-      if (memory?.hidden) {
+      if (memory.hidden) {
         const { bounds } = view();
         if (!cell) return layout();
         if (bounds && isWalkable(cell, walls, bounds)) {
-          memory.cell = cell;
+          relocateSnake(game, cell);
           memory.hidden = false;
           layout();
         }
@@ -218,31 +309,26 @@ export function GridWalker({ walls, subscribe, isBare }: Props) {
   }, [walls, subscribe, isBare]);
 
   return (
-    <div
-      ref={ref}
-      aria-hidden
-      data-marcheur=""
-      style={{ position: 'absolute', left: 0, top: 0, width: GRID_CELL, height: GRID_CELL, display: 'none', pointerEvents: 'none' }}>
-      <div>
-        <Figure />
+    <div ref={ref} aria-hidden data-jeu="" style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, pointerEvents: 'none' }}>
+      <SnakeArt />
+      <div data-marcheur="" style={{ position: 'absolute', left: 0, top: 0, width: GRID_CELL, height: GRID_CELL, display: 'none', pointerEvents: 'none' }}>
+        <div>
+          <Figure />
+        </div>
       </div>
-      <style>{CSS}</style>
+      <style>{CSS + SNAKE_CSS}</style>
     </div>
   );
 }
 
 const ORANGE = BODY_COLORS[0];
 
-/** Rectangles en pixels entiers : [x, y, largeur, hauteur, couleur]. */
-type Pixel = [number, number, number, number, string];
-const pixels = (list: Pixel[]) => list.map(([x, y, width, height, fill]) => <rect key={`${x}-${y}`} x={x} y={y} width={width} height={height} fill={fill} />);
-
 /** La même famille que les mini-agents (pixel-agent.tsx), en très simple : pousse, corps rond, grands yeux, petits pieds. */
 function Figure() {
   const o = AGENT_OUTLINE;
   const { main, shade } = ORANGE;
   return (
-    <svg width={GRID_CELL} height={GRID_CELL} viewBox="0 0 24 24" shapeRendering="crispEdges" focusable="false" style={{ display: 'block' }}>
+    <Sprite>
       <g className="pied pied-gauche">{pixels([[5, 20, 5, 4, o], [6, 21, 3, 2, shade]])}</g>
       <g className="pied pied-droit">{pixels([[14, 20, 5, 4, o], [15, 21, 3, 2, shade]])}</g>
       <g className="corps">
@@ -257,7 +343,7 @@ function Figure() {
           <g className="yeux">{pixels([[7, 10, 3, 5, o], [14, 10, 3, 5, o], [8, 11, 1, 2, '#FFFFFF'], [15, 11, 1, 2, '#FFFFFF']])}</g>
         </g>
       </g>
-    </svg>
+    </Sprite>
   );
 }
 

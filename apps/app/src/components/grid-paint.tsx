@@ -12,7 +12,7 @@ import {
 import { useIsFocused } from 'expo-router';
 import { useEffect, useRef } from 'react';
 
-import { GridWalker, type WallListener } from '@/components/grid-walker';
+import { forgetWalker, GridWalker, type WallListener } from '@/components/grid-walker';
 import { Accent, ProjectColors, projectColor } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { supabase } from '@/lib/supabase';
@@ -57,6 +57,7 @@ supabase?.auth.onAuthStateChange((_event, session) => {
   const next = session?.user.id;
   if (owner !== next) {
     cells.clear();
+    if (owner !== undefined) forgetWalker();
     notify(null, 'erase');
   }
   owner = next;
