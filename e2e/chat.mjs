@@ -175,7 +175,18 @@ async function parcoursTelephone() {
   await verifier('choix-ia', page.getByRole('radio', { name: 'Gemini' }), () => page.getByRole('button', { name: /^IA : / }).click());
   await visiter('agents', '/agents', texte(/En cours \d+ · File \d+ · Ouverts \d+(?![\d/])/));
   await visiter('quotas', '/quotas', texte('Chiffres lus dans Claude Code'));
-  await visiter('reglages', '/reglages', texte('Mon serveur IA (toujours allumé, gratuit)'));
+  await visiter('reglages', '/reglages', texte('Se déconnecter'));
+  for (const [rubrique, repere] of [
+    ['serveur', 'Mon serveur IA (toujours allumé, gratuit)'],
+    ['modeles', 'Mes IA pour le Master et les chantiers'],
+    ['notifications', /te prévient|pas encore disponibles/],
+    ['apparence', 'Apparence des agents'],
+    ['voix', 'Conversation vocale'],
+    ['github', 'GitHub'],
+    ['avance', 'Connecteur pour Claude.ai et Claude Code'],
+  ]) {
+    await visiter(`reglages-${rubrique}`, `/reglages/${rubrique}`, texte(repere));
+  }
   await visiter('autorisation', '/oauth/consent', texte('Lien d’autorisation incomplet'));
   await contexte.close();
   if (problemes.length) throw new Error(`Téléphone : ${problemes.length} page(s) en échec.\n${problemes.join('\n')}`);

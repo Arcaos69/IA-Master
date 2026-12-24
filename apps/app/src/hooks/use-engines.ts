@@ -14,6 +14,8 @@ export function useEngines() {
   const [engines, setEngines] = useState<Engine[] | null>(() => screenCache.get<Engine[]>('engines'));
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  // Relus depuis l'ouverture de l'écran : le cache seul peut être périmé.
+  const [fresh, setFresh] = useState(false);
   const active = useScreenActive();
 
   const reload = useCallback(async () => {
@@ -23,6 +25,7 @@ export function useEngines() {
       screenCache.set('engines', next, ticket);
       setEngines((prev) => reuseUnchanged(prev, next));
       setError(null);
+      setFresh(true);
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -47,6 +50,9 @@ export function useEngines() {
     loading: engines === null && !error,
     error,
     reload,
+    /** Null tant que les moteurs n'ont pas été relus avec succès : pour les résumés d'état. */
+    known: fresh && !error ? list : null,
+    now,
     targets: listTargets(list, now),
     anyOnline: list.some((e) => isEngineOnline(e, now)),
     isOnline: (e: Engine) => isEngineOnline(e, now),

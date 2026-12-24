@@ -160,7 +160,7 @@ function MasterHeader({ project, chat, error }: { project: Project; chat: Chat; 
           <ThemedText type="small" style={styles.warning}>
             {resolved.message}
           </ThemedText>
-          <Link href="/reglages" style={LinkTap}>
+          <Link href="/reglages/modeles" withAnchor style={LinkTap}>
             <ThemedText type="linkPrimary">Ouvrir les réglages →</ThemedText>
           </Link>
         </View>
@@ -175,7 +175,7 @@ function MasterHeader({ project, chat, error }: { project: Project; chat: Chat; 
           <ThemedText type="small" style={styles.warning}>
             {resolved.advice.text}
           </ThemedText>
-          <Link href="/reglages" style={LinkTap}>
+          <Link href="/reglages/modeles" withAnchor style={LinkTap}>
             <ThemedText type="linkPrimary">Changer d’IA dans Réglages →</ThemedText>
           </Link>
         </View>

@@ -15,6 +15,10 @@
       "destination": "/atelier/discussions/[id]"
     },
     {
+      "source": "/reglages/:rubrique",
+      "destination": "/reglages/[rubrique]"
+    },
+    {
       "source": "/projets/tache/:taskId/outils",
       "destination": "/projets/tache/[taskId]/outils"
     },

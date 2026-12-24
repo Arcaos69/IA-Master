@@ -239,7 +239,7 @@ export function Composer({ inputRef, ...p }: Props) {
                 {noTarget ? (
                   <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
                     Aucune IA prête.{' '}
-                    <Link href="/reglages">
+                    <Link href="/reglages/serveur" withAnchor>
                       <ThemedText type="linkPrimary">Réglages →</ThemedText>
                     </Link>
                   </ThemedText>

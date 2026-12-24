@@ -10,7 +10,7 @@ import {
   shortProfileLabel,
   urgenceFromChoice,
 } from '@ia-master/core';
-import { Stack } from 'expo-router';
+import { Link, Stack } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
@@ -138,7 +138,12 @@ export default function QuotasScreen() {
       )}
 
       {ready && ids.length === 0 && (
-        <ThemedText themeColor="textSecondary">Aucun compte connecté pour l’instant. Va dans Réglages.</ThemedText>
+        <ThemedText themeColor="textSecondary">Aucun compte connecté pour l’instant. Va dans{' '}
+          <Link href="/reglages/serveur" withAnchor>
+            <ThemedText type="linkPrimary">Réglages</ThemedText>
+          </Link>
+          .
+        </ThemedText>
       )}
 
       {ready && ids.map((id, i) => {
