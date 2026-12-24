@@ -4,6 +4,7 @@
 //                 + "apres": "3f9a1c2b" (ou "precedent")      optionnel : ne démarre qu'une fois ce chantier fusionné
 //   ```corriger   {"chantier": "3f9a1c2b", "prompt": "…"}     relancer le chantier avec un prompt de correction
 //                 + "apres": "53459871" (ou "precedent")      optionnel : la relance ne démarre qu'une fois ce chantier fusionné
+//                 + "renfort": true (chantier et corriger)    optionnel : ce passage-là se fait avec Claude Opus
 //   ```fusionner  {"chantier": "3f9a1c2b"}                   fusionner la PR (après vérification côté serveur)
 //   ```fermer     {"chantier": "3f9a1c2b", "raison": "…"}     abandonner un chantier
 //   ```note       {"texte": "…"}                              ajouter une « prochaine étape »
@@ -29,8 +30,8 @@ export const BLOCK_KINDS =['chantier', 'corriger', 'fusionner', 'fermer', 'note'
 export type BlockKind = (typeof BLOCK_KINDS)[number];
 
 export type MasterBlock =
-  | { kind: 'chantier'; titre: string; prompt: string; apres?: string }
-  | { kind: 'corriger'; chantier: string; prompt: string; apres?: string }
+  | { kind: 'chantier'; titre: string; prompt: string; apres?: string; renfort?: true }
+  | { kind: 'corriger'; chantier: string; prompt: string; apres?: string; renfort?: true }
   | { kind: 'fusionner'; chantier: string }
   | { kind: 'fermer'; chantier: string; raison: string }
   | { kind: 'note'; texte: string }
@@ -59,6 +60,8 @@ export type ActionResult = {
   /** Phrase lisible : ce qui s'est passé, ou pourquoi c'est refusé. */
   message: string;
   chantier_id?: string;
+  /** Le prochain passage de ce chantier se fera en renfort Opus (la carte l'affiche). */
+  renfort?: boolean;
 };
 
 export type MasterPart =
@@ -146,26 +149,35 @@ function afterRef(value: unknown): string {
   return ref;
 }
 
+/** Clé facultative à deux valeurs : absente vaut false, tout autre type qu'un booléen est refusé. */
+function flag(fields: Fields, key: string): boolean {
+  const value = fields[key];
+  if (value !== undefined && typeof value !== 'boolean') throw new Invalid(`« ${key} » doit être true ou false, sans guillemets.`);
+  return value === true;
+}
+
 function validate(kind: BlockKind, fields: Fields): MasterBlock {
   switch (kind) {
     case 'chantier': {
-      onlyKeys(fields, ['titre', 'prompt', 'apres']);
+      onlyKeys(fields, ['titre', 'prompt', 'apres', 'renfort']);
       const apres = fields.apres === undefined ? null : afterRef(fields.apres);
       return {
         kind,
         titre: text(fields, 'titre', 3, TITLE_MAX).replace(/\s+/g, ' '),
         prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX),
         ...(apres ? { apres } : {}),
+        ...(flag(fields, 'renfort') ? { renfort: true } : {}),
       };
     }
     case 'corriger': {
-      onlyKeys(fields, ['chantier', 'prompt', 'apres']);
+      onlyKeys(fields, ['chantier', 'prompt', 'apres', 'renfort']);
       const apres = fields.apres === undefined ? null : afterRef(fields.apres);
       return {
         kind,
         chantier: text(fields, 'chantier', 6, 36),
         prompt: text(fields, 'prompt', PROMPT_MIN, PROMPT_MAX),
         ...(apres ? { apres } : {}),
+        ...(flag(fields, 'renfort') ? { renfort: true } : {}),
       };
     }
     case 'fusionner':

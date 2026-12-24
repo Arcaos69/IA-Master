@@ -72,6 +72,11 @@ export type Task = {
   pr_url: string;
   /** Discussion de la session Claude Code de travail (chats.kind = « worker »). */
   worker_chat_id: string | null;
+  /**
+   * Renfort demandé par le Master : le prochain passage de Claude Code se fait avec Opus. Remis à false quand ce passage
+   * aboutit. Absent d'une base sans la migration « renfort ».
+   */
+  renfort?: boolean;
   /** Dernier rapport du chantier (le même texte est posté dans la conversation du Master). */
   last_report: string;
   /** Pourquoi ce chantier attend Antoine (fusion refusée, échec…), ou chaîne vide. */

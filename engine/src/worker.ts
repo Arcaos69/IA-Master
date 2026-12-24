@@ -24,6 +24,8 @@ import {
   WORKER_CONTINUE_PROMPT,
   WORKER_EFFORT,
   WORKER_MODEL,
+  RENFORT_MODEL,
+  renfortIgnoredReason,
 } from '@ia-master/core';
 
 import type { ChantierStore } from './chantier-store.ts';
@@ -296,6 +298,7 @@ export async function runChantier(
   }
   /** Nom de l'IA du chantier, pour les messages (Claude Code tant que le choix n'est pas résolu). */
   let aiLabel = 'Claude Code';
+  let renfortNote = '';
   if (!resumed) {
     const outcome = await claudePass();
     if (outcome) return outcome;
@@ -331,6 +334,10 @@ export async function runChantier(
   }
   aiLabel = isClaude ? 'Claude Code' : 'Gemini';
   const chatId = await ensureWorkerChat(deps, task, knownProject, chosen.model, isClaude ? undefined : 'Gemini (Antigravity)');
+  // Renfort demandé par le Master : ce passage sur Opus (même session, --model change à la reprise). Le choix d'Antoine
+  // (Gemini, modèle précis) passe devant.
+  const ignored = task.renfort ? renfortIgnoredReason(saved, chosen.profile.tool) : null;
+  const model = task.renfort && !ignored ? RENFORT_MODEL : chosen.model;
   const last = await store.lastMessage(chatId);
   if (!last || last.role !== 'user') await store.addMessage(chatId, { role: 'user', content: WORKER_CONTINUE_PROMPT });
   const chat = await deps.jobStore.loadChat(chatId);
@@ -354,7 +361,7 @@ export async function runChantier(
     role: 'assistant',
     status: 'running',
     profile_id: profile.id,
-    model: chosen.model,
+    model,
     engine_id: deps.engineId,
   });
 
@@ -402,6 +409,18 @@ export async function runChantier(
   if (signal.aborted || seen.status === 'cancelled') return { kind: 'cancelled' };
   if (seen.status !== 'done') return failed(`${aiLabel} s’est arrêté :${redact(seen.error ?? 'raison inconnue')}`);
   summary = redact(seen.content);
+  // Passage abouti : la demande est consommée, la correction suivante revient au modèle normal. Une pause de quota ou un
+  // échec sortent plus haut et la gardent.
+  if (task.renfort) {
+    renfortNote = ignored
+      ? `Renfort Opus ignoré : ${ignored}, le choix d’Antoine passe devant.`
+      : 'Renfort Opus : ce passage a été fait avec Claude Opus.';
+    try {
+      await store.patchTask(task.id, { renfort: false });
+    } catch (e) {
+      deps.log(`↳ Renfort non retiré : ${safeError(e, 160)}`);
+    }
+  }
   return null;
   }
 
@@ -461,6 +480,7 @@ export async function runChantier(
     pr: prNumber && prUrl ? { number: prNumber, url: prUrl } : null,
     tests: null,
     problems,
+    ...(renfortNote ? { note: renfortNote } : {}),
   });
   return { kind: 'reported', report, prNumber };
 }

@@ -1250,3 +1250,114 @@ Deno.test('file de plus de 50 chantiers : un chantier prêt part même derrière
     await h.clean();
   }
 });
+
+/** Un fichier différent à chaque passage, pour qu'il y ait toujours quelque chose à committer. */
+const eachPass: Script = (req, call) => Deno.writeTextFileSync(`${req.cwd}/passage-${call}.ts`, `export const n = ${call};\n`);
+
+Deno.test('renfort : un passage avec Opus, même conversation, puis retour à Sonnet', async () => {
+  const h = await harness({ script: eachPass });
+  try {
+    h.queue(ID1, 'Délicat', { renfort: true });
+    await h.run();
+    const first = h.mem.tasks.get(ID1)!;
+    assertEquals([h.requests[0].model, first.renfort, first.run_state], ['opus', false, 'reported']);
+    assertStringIncludes(first.last_report, 'Renfort Opus : ce passage a été fait avec Claude Opus.');
+    assertEquals(h.mem.messagesOf(first.worker_chat_id!).at(-1)!.model, 'opus', 'consommation comptée sur le bon modèle');
+
+    await h.mem.store.addMessage(first.worker_chat_id!, { role: 'user', content: 'Petit réglage.' });
+    await h.mem.store.moveTask(ID1, ['reported'], { run_state: 'queued', attention: '' });
+    await h.run();
+    assertEquals([h.requests[1].model, h.requests[1].resume], ['sonnet', 'sess-1']);
+    assertEquals(h.requests[1].cwd, h.requests[0].cwd);
+    assertFalse(h.mem.tasks.get(ID1)!.last_report.includes('Renfort'));
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('renfort : la demande survit à un redémarrage, en file comme en plein passage', async () => {
+  for (const extra of [{}, { run_state: 'running' as const, engine_id: 'engine-1', attempt: 1 }]) {
+    const h = await harness();
+    try {
+      h.queue(ID1, 'Redémarré', { renfort: true, ...extra });
+      const restarted = h.create();
+      await restarted.recover();
+      await restarted.tick();
+      await restarted.idle();
+      assertEquals([h.requests[0].model, h.mem.stateOf(ID1), h.mem.tasks.get(ID1)!.renfort], ['opus', 'reported', false]);
+      await restarted.stop();
+    } finally {
+      await h.clean();
+    }
+  }
+});
+
+/** Claude refuse (quota) les `refusals` premiers passages, puis travaille. */
+function quotaRunner(requests: ToolRequest[], refusals: number): ToolRunner {
+  const work = fakeClaude(requests, eachPass);
+  return (req) => {
+    if (requests.length >= refusals) return work(req);
+    requests.push(req);
+    req.onEvent({ kind: 'final', text: '', error: 'Claude AI usage limit reached' });
+    return Promise.resolve({});
+  };
+}
+
+Deno.test('renfort : changement de compte pendant le passage, Opus est gardé', async () => {
+  const requests: ToolRequest[] = [];
+  const h = await harness({ profiles: [claude1, claude2], quotas: () => Promise.resolve([]), deps: { runTool: quotaRunner(requests, 1) } });
+  try {
+    h.queue(ID1, 'Bascule', { renfort: true });
+    await h.run();
+    assertEquals(requests.map((r) => r.model), ['opus', 'opus']);
+    assert(requests[0].profile.id !== requests[1].profile.id, 'autre compte');
+    assertEquals(h.mem.tasks.get(ID1)!.renfort, false);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('renfort : une pause de quota garde la demande', async () => {
+  const requests: ToolRequest[] = [];
+  const h = await harness({ quotas: () => Promise.resolve([]), deps: { runTool: quotaRunner(requests, 1) } });
+  try {
+    h.queue(ID1, 'Pause', { renfort: true });
+    await h.run();
+    assertEquals(requests.map((r) => r.model), ['opus']);
+    assertEquals(h.mem.tasks.get(ID1)!.renfort, true);
+  } finally {
+    await h.clean();
+  }
+});
+
+Deno.test('renfort : Gemini ou modèle précis choisi, le choix d’Antoine gagne', async () => {
+  const cases = [
+    { profiles: [claude1, geminiReady], choice: geminiChoice, expected: ['antigravity', null] },
+    { profiles: [claude1], choice: { worker_tool: 'claude', worker_profile_id: 'claude-1', worker_model: 'haiku' } as Partial<AiChoice>, expected: ['claude-1', 'haiku'] },
+  ];
+  for (const c of cases) {
+    const h = await harness({ profiles: c.profiles, choice: c.choice });
+    try {
+      h.queue(ID1, 'Choisi', { renfort: true });
+      await h.run();
+      assertEquals(h.requests[0].profile.id, c.expected[0]);
+      assert(h.requests[0].model !== 'opus');
+      if (c.expected[1]) assertEquals(h.requests[0].model, c.expected[1]);
+      assertStringIncludes(h.mem.tasks.get(ID1)!.last_report, 'Renfort Opus ignoré');
+    } finally {
+      await h.clean();
+    }
+  }
+});
+
+Deno.test('renfort : base sans la migration, le chantier tourne en Sonnet et n’écrit jamais la colonne', async () => {
+  const h = await harness();
+  try {
+    delete h.queue(ID1, 'Vieille base').renfort;
+    await h.run();
+    assertEquals([h.requests[0].model, h.mem.stateOf(ID1)], ['sonnet', 'reported']);
+    assertFalse('renfort' in h.mem.tasks.get(ID1)!);
+  } finally {
+    await h.clean();
+  }
+});

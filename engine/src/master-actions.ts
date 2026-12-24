@@ -15,8 +15,10 @@ import {
   parseMasterBlocks,
   parseRepoUrl,
   PREVIOUS_CHANTIER,
+  renfortIgnoredReason,
   RUN_STATE_LABELS,
   type RunState,
+  savedChoice,
   shortId,
   type Task,
 } from '@ia-master/core';
@@ -105,7 +107,7 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
     return refused('chantier', `Un chantier ${label(twin)} est déjà ouvert (${RUN_STATE_LABELS[twin.run_state].toLowerCase()}) : utilise « corriger » pour le relancer, ou choisis un autre titre.`, twin.id);
   }
   const id = (deps.newId ?? crypto.randomUUID.bind(crypto))();
-  const task = await deps.store.createTask({
+  const row = {
     id,
     project_id: projectId,
     title: block.titre,
@@ -113,7 +115,18 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
     branch: chantierBranch(id, block.titre),
     queued_at: (deps.now?.() ?? new Date()).toISOString(),
     ...(after ? { depends_on: after.id } : {}),
-  });
+  };
+  let stored = !!block.renfort;
+  let task: Task;
+  try {
+    task = await deps.store.createTask(stored ? { ...row, renfort: true } : row);
+  } catch (e) {
+    // Base sans la migration « renfort » : le chantier est créé quand même, sans le renfort.
+    if (!stored || !/renfort/i.test(e instanceof Error ? e.message : String(e))) throw e;
+    stored = false;
+    task = await deps.store.createTask(row);
+  }
+  const renfort = block.renfort ? await renfortOutcome(deps, stored) : NO_RENFORT;
   run.lastCreated = task.id;
   const busy = deps.manager.runningIds().length + tasks.filter((t) => t.run_state === 'queued').length;
   deps.manager.kick();
@@ -124,7 +137,8 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
         kind: 'chantier',
         status: 'queued',
         chantier_id: task.id,
-        message: `Chantier ${label(task)} créé et mis en file : il attend la fin de ${label(after)} (fusionné ou fermé) avant de démarrer.`,
+        message: `Chantier ${label(task)} créé et mis en file : il attend la fin de ${label(after)} (fusionné ou fermé) avant de démarrer.${renfort.note}`,
+        ...renfort.mark,
       };
     }
   }
@@ -134,10 +148,30 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
     kind: 'chantier',
     status: waits ? 'queued' : 'done',
     chantier_id: task.id,
-    message: waits
+    message: (waits
       ? `Chantier ${label(task)} créé et mis en file : les ${slots} places sont prises, il démarre dès qu’une se libère.`
-      : `Chantier ${label(task)} créé : Claude Code démarre.`,
+      : `Chantier ${label(task)} créé : Claude Code démarre.`) + renfort.note,
+    ...renfort.mark,
   };
+}
+
+type RenfortOutcome = { note: string; mark: { renfort?: boolean } };
+
+const NO_RENFORT: RenfortOutcome = { note: '', mark: {} };
+
+/** Ce que le Master apprend de sa demande de renfort : accordé, ignoré (choix d'Antoine) ou impossible (base ancienne). */
+async function renfortOutcome(deps: ActionDeps, stored: boolean): Promise<RenfortOutcome> {
+  if (!stored) {
+    return { note: ' Renfort Opus impossible : la base n’est pas à jour (migration « renfort » à appliquer), ce passage se fera sans.', mark: {} };
+  }
+  let ignored: string | null = null;
+  try {
+    ignored = renfortIgnoredReason(savedChoice(await deps.store.aiChoice?.(), 'worker'));
+  } catch {
+    // Choix illisible : le moteur tranchera au lancement.
+  }
+  if (ignored) return { note: ` Renfort Opus ignoré : ${ignored}, le choix d’Antoine passe devant.`, mark: {} };
+  return { note: ' Renfort Opus pour ce passage.', mark: { renfort: true } };
 }
 
 /** Le chantier `taskId` attend-il (de proche en proche) le chantier `start` ? Alors lui faire attendre `taskId` ferait un cercle. */
@@ -179,22 +213,33 @@ async function correct(deps: ActionDeps, projectId: string, block: Extract<Maste
   const dependsOn = ready ? null : after!.id;
 
   await deps.store.addMessage(task.worker_chat_id, { role: 'user', content: block.prompt });
+  // Renfort : un passage pas encore parti (pause) garde sa demande ; sinon seule la nouvelle consigne compte.
+  // Base sans la migration : la colonne est absente des lignes, on ne l'écrit pas.
+  const known = task.renfort !== undefined;
+  const wanted = !!block.renfort || (pausedByAntoine && !!task.renfort);
   let row: Task | null;
   try {
-    row = await deps.store.moveTask(task.id, pausedByAntoine ? ['queued'] : ['reported', 'failed'], { run_state: 'queued', attention: '', depends_on: dependsOn });
+    row = await deps.store.moveTask(task.id, pausedByAntoine ? ['queued'] : ['reported', 'failed'], {
+      run_state: 'queued',
+      attention: '',
+      depends_on: dependsOn,
+      ...(known ? { renfort: wanted } : {}),
+    });
   } catch (e) {
     // Garde de la base (code 23514) : dépendance refusée, dite en phrase simple.
     if (/cycle|d[ée]pend/i.test(e instanceof Error ? e.message : String(e))) return refused('corriger', CYCLE_MESSAGE, task.id);
     throw e;
   }
   if (!row) return refused('corriger', `Le chantier ${label(task)} a changé d’état entre-temps : relis l’état des chantiers.`, task.id);
+  const renfort = wanted ? await renfortOutcome(deps, known) : NO_RENFORT;
   if (pausedByAntoine) {
     // Le chantier reste en pause : rien ne repart avant la reprise d'Antoine (c'est cette correction qui partira alors).
     return {
       kind: 'corriger',
       status: 'queued',
       chantier_id: task.id,
-      message: `Correction enregistrée pour ${label(task)} : Antoine a mis ce chantier en pause, la correction partira à sa reprise (même session, même dossier).`,
+      message: `Correction enregistrée pour ${label(task)} : Antoine a mis ce chantier en pause, la correction partira à sa reprise (même session, même dossier).${renfort.note}`,
+      ...renfort.mark,
     };
   }
   deps.manager.kick();
@@ -202,9 +247,10 @@ async function correct(deps: ActionDeps, projectId: string, block: Extract<Maste
     kind: 'corriger',
     status: 'queued',
     chantier_id: task.id,
-    message: dependsOn
+    message: (dependsOn
       ? `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : le chantier attend la fin de ${label(after!)} (fusionné ou fermé) avant de repartir.`
-      : `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : nouveau passage en file.`,
+      : `Correction envoyée à Claude Code pour ${label(task)} (même session, même dossier) : nouveau passage en file.`) + renfort.note,
+    ...renfort.mark,
   };
 }
 

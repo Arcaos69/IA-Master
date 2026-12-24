@@ -109,6 +109,21 @@ test('l’analyse est stricte : JSON invalide, mauvais types, clés inconnues, c
   assert.match(bad('question', '{"texte":""}'), /« texte » est vide/);
 });
 
+test('la clé « renfort » : un booléen ou rien, sur « chantier » et « corriger »', () => {
+  for (const [lang, base] of [
+    ['chantier', { titre: 'Écran de connexion', prompt: PROMPT }],
+    ['corriger', { chantier: '1a5a53aa', prompt: PROMPT }],
+  ] as const) {
+    const read = (o: object) => parseBlock(lang, JSON.stringify({ ...base, ...o }));
+    assert.deepEqual(read({ renfort: true }), { ok: true, block: { kind: lang, ...base, renfort: true } });
+    for (const o of [{}, { renfort: false }]) assert.deepEqual(read(o), { ok: true, block: { kind: lang, ...base } });
+    for (const renfort of ['true', 1, null, {}]) {
+      const r = read({ renfort });
+      assert.match(r.ok ? '' : r.error, /« renfort » doit être true ou false/, JSON.stringify(renfort));
+    }
+  }
+});
+
 test('le bloc reagir accepte seulement les emojis de la liste fermée et une seule clé', () => {
   for (const emoji of REACTION_EMOJIS) {
     assert.deepEqual(parseBlock('reagir', JSON.stringify({ emoji })), { ok: true, block: { kind: 'reagir', emoji } });

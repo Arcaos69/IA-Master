@@ -554,6 +554,8 @@ export type ChantierReportInput = {
   tests: string | null;
   /** Ce que le moteur n'a pas pu faire (poussée refusée, PR non créée…). */
   problems: string[];
+  /** Précision sur le passage (renfort Opus fait ou ignoré). */
+  note?: string;
 };
 
 /** Texte du rapport posté dans la conversation du Master (marqué « rapport » : l'app l'affiche comme une carte). */
@@ -566,6 +568,7 @@ export function buildChantierReport(r: ChantierReportInput): string {
     `Branche : ${r.branch}`,
     `Tests : ${r.tests ?? 'état inconnu (la CI de GitHub n’a pas encore répondu).'}`,
   ];
+  if (r.note) lines.push(r.note);
   for (const p of r.problems) lines.push(`Problème : ${p}`);
   lines.push('', 'Résumé de Claude Code :', truncateMiddle(r.summary.trim() || '(aucun résumé)', REPORT_SUMMARY_MAX));
   lines.push('', 'Fichiers modifiés (git diff --stat) :', r.diffStat.trim() || '(aucun changement)');

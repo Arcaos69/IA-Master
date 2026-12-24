@@ -317,6 +317,8 @@ export type AgentCard = {
   finishedAt: string | null;
   /** Antoine l'a mis en pause : il ne démarre pas. */
   paused: boolean;
+  /** Renfort Opus demandé pour le passage en attente ou en cours : les estimations comptent avec Opus. */
+  renfort?: boolean;
 };
 
 function elapsedFor(task: Task, passes: readonly AgentMessage[], now: number): { ms: number; text: string } {
@@ -409,6 +411,7 @@ export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCar
       dependsOn: task.depends_on,
       finishedAt: isFinished(task.run_state) ? finishedDate(task) : null,
       paused: isPaused(task),
+      ...(task.renfort ? { renfort: true } : {}),
     });
   }
   return cards.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) * -1 || a.id.localeCompare(b.id));

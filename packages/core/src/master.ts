@@ -50,7 +50,10 @@ export const WORKER_COLD_CONTEXT_MAX_TOKENS = 80_000;
  */
 export const WORKER_COMPACT_WINDOW = 150_000;
 export const CHAT_COMPACT_WINDOW = 200_000;
-/** Modèle de Claude Code sur un chantier : Sonnet, sans advisor ni sous-agents (économie de crédits). */
+/**
+ * Modèle de Claude Code sur un chantier : Sonnet, sans advisor ni sous-agents (économie de crédits). Le Master peut
+ * demander Opus pour un passage (clé « renfort », RENFORT_MODEL).
+ */
 export const WORKER_MODEL = 'sonnet';
 
 /** Effort par défaut de la réponse du Master selon le modèle (Opus : messages d'Antoine ; sinon réaction automatique). */
@@ -185,6 +188,10 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
       `Clé facultative « apres » (identifiant d’un autre chantier du même projet, ou « ${PREVIOUS_CHANTIER} ») : la correction est enregistrée tout de suite, ` +
       'mais le chantier attend en file que cet autre chantier soit fusionné ou fermé avant de repartir. Refusé si « apres » est le chantier lui-même, ' +
       'un chantier abandonné, ou crée une attente en cercle.',
+    '- chantier et corriger, clé facultative "renfort": true (booléen) : ce passage-là se fait avec Claude Opus au lieu de Sonnet. ' +
+      'Seulement après deux échecs de Sonnet sur le même problème, ou dès le départ pour un sujet très délicat (sécurité, perte de ' +
+      'données, architecture difficile). Jamais pour une panne de GitHub, un conflit simple, un texte ou un petit réglage. Dis à ' +
+      'Antoine pourquoi tu l’utilises. Si Antoine a choisi Gemini ou un modèle précis pour les chantiers, son choix passe devant.',
     '- fusionner : fusionne la PR du chantier (squash). Le serveur vérifie tout lui-même, voir plus bas.',
     '- fermer : abandonne un chantier non fusionné (la PR est fermée). Donne la raison.',
     '- note : ajoute une « prochaine étape » au projet.',
@@ -247,7 +254,8 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
         'Dis à Antoine de choisir le dépôt dans le panneau GitHub du projet.',
     project.claude_kit
       ? 'Le kit Claude Code d’Antoine (réglages, CLAUDE.md) est installé automatiquement dans chaque chantier : tu n’as pas à le ' +
-        'demander. Pour économiser ses crédits, un chantier travaille en Sonnet sans advisor Opus ni sous-agents.'
+        'demander. Pour économiser ses crédits, un chantier travaille en Sonnet sans advisor Opus ni sous-agents, même si le kit ' +
+        'en parle ; Opus ne vient qu’en renfort (clé « renfort »).'
       : '',
     '',
     '---',

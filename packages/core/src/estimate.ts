@@ -74,7 +74,10 @@ export type HistorySample = {
 };
 
 export type EstimateCard = Pick<AgentCard, 'id' | 'projectId' | 'state' | 'attempt' | 'elapsedMs' | 'queuedAt' | 'dependsOn' | 'column'> &
-  Partial<Pick<AgentCard, 'attention' | 'paused' | 'model' | 'workingProfileId'>>;
+  Partial<Pick<AgentCard, 'attention' | 'paused' | 'model' | 'workingProfileId' | 'renfort'>>;
+
+/** Modèle à estimer : Opus si le renfort est demandé et que le chantier tourne d'ordinaire avec Claude Sonnet. */
+const estimateModel = (c: EstimateCard): string | null => (c.renfort && (!c.model || c.model === 'Sonnet') ? 'Opus' : c.model || null);
 
 export type Reference = {
   pass: Spread;
@@ -380,7 +383,7 @@ function simulate(
   const firstFree = () => free.indexOf(Math.min(...free));
   const put = (c: EstimateCard, startAt: number, endAt: number, workStart: number, workEnd: number, passes: number, masterReplies: 1 | 2, currentPart?: number) => {
     const profileId = c.state === 'running' ? (c.workingProfileId ?? null) : null;
-    out.set(c.id, { startAt, endAt, step: { id: c.id, workStart, workEnd, endAt, passes, currentPart, masterReplies, profileId, model: c.model || null } });
+    out.set(c.id, { startAt, endAt, step: { id: c.id, workStart, workEnd, endAt, passes, currentPart, masterReplies, profileId, model: estimateModel(c) } });
   };
 
   // Le passage en cours occupe une place ; ses corrections éventuelles se suivent.
@@ -498,7 +501,7 @@ export function estimateFinish(input: EstimateInput): Estimate | null {
 
   const cache = new Map<string, Stats>();
   const statsOf = (c: EstimateCard): Stats => {
-    const model = c.model || null;
+    const model = estimateModel(c);
     const key = `${c.projectId}|${model}`;
     let found = cache.get(key);
     if (!found) {

@@ -146,6 +146,12 @@ function ChantierHeader({ task, project, chat, onChanged }: { task: Task; projec
       </View>
       <View style={styles.facts}>
         <StatePill task={task} />
+        {/* Demande en attente ou en cours ; le modèle réellement utilisé est dit dans le rapport et la conversation. */}
+        {task.renfort ? (
+          <ThemedText type="small" themeColor="textSecondary">
+            Renfort Opus demandé
+          </ThemedText>
+        ) : null}
         {task.pr_url ? (
           <Touchable role="link" aria-label="Ouvrir la PR sur GitHub" onPress={() => openUrl(task.pr_url)} style={Tap}>
             <ThemedText type="small" style={{ color: theme.accentText }}>
