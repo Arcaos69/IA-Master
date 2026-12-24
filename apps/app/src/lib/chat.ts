@@ -276,6 +276,8 @@ export function watchChat(
   onChange: (message: ChatMessage) => void,
   /** Message supprimé (modification d'un message plus haut dans la discussion). */
   onDelete?: (messageId: string) => void,
+  /** Temps réel (r)établi : le réseau répond. */
+  onConnect?: () => void,
 ): () => void {
   const db = client();
   const channel = db
@@ -290,7 +292,9 @@ export function watchChat(
         } else if (payload.new && 'id' in payload.new) onChange(payload.new as ChatMessage);
       },
     )
-    .subscribe();
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') onConnect?.();
+    });
   return () => {
     db.removeChannel(channel);
   };
