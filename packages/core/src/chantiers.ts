@@ -45,7 +45,9 @@ export function isRunState(value: unknown): value is RunState {
 /** Chantiers en même temps quand la machine n'a pas pu être mesurée, ou que le moteur ne publie pas sa limite. */
 export const DEFAULT_PARALLEL_CHANTIERS = 2;
 /** Plafond, quelle que soit la puissance du serveur. */
-export const PARALLEL_CHANTIERS_CEILING = 3;
+export const PARALLEL_CHANTIERS_CEILING = 8;
+/** Places de base d'une grande machine, ouvertes sans mesure. Au-delà, chaque place se gagne (chantierSlots). */
+export const BASE_CHANTIERS = 3;
 /** Chantiers non terminés par projet : au-delà, le Master doit d'abord en finir (garde-fou contre un emballement). */
 export const MAX_OPEN_CHANTIERS = 12;
 
@@ -314,8 +316,9 @@ const validSlots = (value: unknown): number | null =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 ? Math.min(value, PARALLEL_CHANTIERS_CEILING) : null;
 
 /**
- * Places d'une machine : 1 sous 3 Go, 3 à partir de 4 processeurs et environ 16 Go, 2 sinon (et si la mesure échoue).
- * `forced` (IA_MASTER_CHANTIERS) impose la valeur ; `replies` (IA_MASTER_PARALLELE) à 1 garde une seule place.
+ * MAXIMUM de places d'une machine : 1 sous 3 Go, 8 à partir de 4 processeurs et environ 16 Go, 2 sinon (et si la
+ * mesure échoue). `forced` (IA_MASTER_CHANTIERS) impose ce maximum ; `replies` (IA_MASTER_PARALLELE) à 1 garde une
+ * seule place. Les places ouvertes à un instant donné dépendent ensuite des ressources libres (chantierSlots).
  */
 export function parallelChantiers(input: {
   memoryBytes?: number | null;
@@ -330,6 +333,52 @@ export function parallelChantiers(input: {
   if (!(memory > 0)) return DEFAULT_PARALLEL_CHANTIERS;
   if (memory < SMALL_MACHINE_BYTES) return 1;
   return (input.cpus ?? 0) >= 4 && memory >= BIG_MACHINE_BYTES ? PARALLEL_CHANTIERS_CEILING : DEFAULT_PARALLEL_CHANTIERS;
+}
+
+/**
+ * Seuils des places au-delà de la base. Ce sont des choix PRUDENTS, pas des mesures : le même serveur fait tourner
+ * Supabase, et manquer de mémoire couperait toute l'appli.
+ */
+export const EXTRA_SLOT_LIMITS = {
+  /** Mémoire qui doit rester disponible pour Supabase et le système. */
+  reserveBytes: 4 * 1024 ** 3,
+  /** Ce qu'une session de plus (Claude Code, ses commandes, ses tests) peut prendre par-dessus la réserve. */
+  sessionBytes: 1.5 * 1024 ** 3,
+  /** Charge moyenne sur une minute, rapportée au nombre de processeurs. */
+  maxLoadPerCpu: 0.75,
+  /** Attente depuis le dernier démarrage : la mémoire d'une session monte après son lancement. */
+  delayMs: 60_000,
+} as const;
+
+/** Ce que le moteur mesure de sa machine : mémoire réellement disponible, charge sur une minute, processeurs. */
+export interface MachineLoad {
+  availableBytes: number;
+  load: number;
+  cpus: number;
+}
+
+/**
+ * Places utilisables en ce moment. Jusqu'à 3 (ou le maximum s'il est plus petit) : toujours ouvertes. Ensuite une
+ * seule de plus à la fois, si le délai depuis le dernier démarrage est passé, que la mémoire disponible couvre la
+ * réserve et la nouvelle session, et que la charge reste raisonnable. Mesure impossible : la base. Jamais moins que
+ * le nombre de chantiers en cours : une mesure qui baisse n'en coupe aucun, elle retient seulement les suivants.
+ */
+export function chantierSlots(input: {
+  max: number;
+  running: number;
+  load: MachineLoad | null;
+  /** Depuis le dernier démarrage sur ce moteur ; null : aucun depuis son lancement. */
+  msSinceLastStart: number | null;
+}): number {
+  const { max, running, load, msSinceLastStart } = input;
+  const base = Math.min(max, BASE_CHANTIERS);
+  const floor = Math.max(base, running);
+  if (running < base || running >= max || !load) return floor;
+  const { availableBytes, load: average, cpus } = load;
+  if (![availableBytes, average, cpus].every(Number.isFinite) || availableBytes <= 0 || average < 0 || cpus <= 0) return floor;
+  if (msSinceLastStart !== null && msSinceLastStart < EXTRA_SLOT_LIMITS.delayMs) return floor;
+  if (availableBytes < EXTRA_SLOT_LIMITS.reserveBytes + EXTRA_SLOT_LIMITS.sessionBytes) return floor;
+  return average / cpus > EXTRA_SLOT_LIMITS.maxLoadPerCpu ? floor : running + 1;
 }
 
 /**

@@ -1,5 +1,5 @@
 // Chantiers de bout en bout (sans réseau) : base en mémoire, vrai git avec un « GitHub » local, faux Claude Code.
-import { type AiChoice, chantierBranch, type EngineProfile, type Task } from '@ia-master/core';
+import { type AiChoice, chantierBranch, type EngineProfile, type MachineLoad, type QuotaReading, type Task } from '@ia-master/core';
 import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { createChantierManager, type ChantierManager, pickMasterProfile } from '../src/chantiers.ts';
@@ -73,7 +73,9 @@ async function harness(
     now?: () => number;
     stallMs?: number;
     /** Mesures de quotas, lues avec un délai comme en vrai (elles se glissent entre le choix du compte et le départ). */
-    quotas?: () => Promise<[]>;
+    quotas?: () => Promise<QuotaReading[]>;
+    /** Autres dépendances du gestionnaire : ressources de la machine, focus, seuils, publication des places. */
+    deps?: Partial<Parameters<typeof createChantierManager>[0]>;
     /** Enveloppe du git du moteur (pour simuler un fetch qui échoue). */
     wrapGit?: (git: GitRunner) => GitRunner;
   } = {},
@@ -87,7 +89,7 @@ async function harness(
   const requests: ToolRequest[] = [];
   const logs: string[] = [];
   const profiles = o.profiles ?? [claude1];
-  const manager = createChantierManager({
+  const create = () => createChantierManager({
     store: o.choice ? { ...mem.store, aiChoice: () => Promise.resolve(o.choice as AiChoice) } : mem.store,
     jobStore: mem.store,
     engineId: 'engine-1',
@@ -106,8 +108,10 @@ async function harness(
     quotas: o.quotas,
     mergeRetryMs: 0,
     flushEveryMs: 0,
+    ...o.deps,
   });
-  const queue = (id: string, title: string, extra: Partial<Task> = {}) =>
+  const manager = create();
+  const queue =(id: string, title: string, extra: Partial<Task> = {}) =>
     mem.addTask({ id, project_id: 'p1', title, branch: chantierBranch(id, title), run_state: 'queued', ...extra });
   return {
     root,
@@ -118,6 +122,8 @@ async function harness(
     requests,
     logs,
     manager,
+    /** Un moteur neuf sur la même base et les mêmes dossiers (redémarrage). */
+    create,
     queue,
     run: async () => {
       await manager.tick();

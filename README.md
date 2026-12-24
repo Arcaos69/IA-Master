@@ -79,14 +79,22 @@ cd supabase/functions/mcp && deno test --allow-env --allow-read .
 
 La page d'un projet s'ouvre sur la conversation « Master » : Claude Opus (réflexion moyenne) qui s'occupe de tout le
 projet. Il discute avec Antoine, découpe le travail en **chantiers** (la table `tasks`), écrit le prompt de chacun et
-les lance lui-même sur le serveur : les chantiers indépendants travaillent en même temps (jusqu'à 3 sessions Claude
-Code), les autres attendent en file. Chaque chantier a sa branche `ia-master/<id>-<titre>`, sa PR et sa conversation de
+les lance lui-même sur le serveur : les chantiers indépendants travaillent en même temps (jusqu'à 8 sessions Claude
+Code selon les ressources libres), les autres attendent en file. Chaque chantier a sa branche `ia-master/<id>-<titre>`, sa PR et sa conversation de
 travail (lue en lecture).
 
-- **Nombre de places**, calculé par le moteur à son démarrage : 1 sous 3 Go de mémoire, 3 à partir de 4 processeurs et
-  environ 16 Go, sinon 2 (2 aussi si la mesure échoue). La variable `IA_MASTER_CHANTIERS` (1 à 3) impose la valeur ;
-  `IA_MASTER_PARALLELE=1` (petites machines) garde une seule place. Le moteur publie ce nombre dans sa ligne de la table
-  `engines` (`max_chantiers`), que lisent l'écran Agents, l'estimation de fin et le Master.
+- **Nombre de places**, communes à tous les projets. Le **maximum** est fixé au démarrage du moteur : 1 sous 3 Go de
+  mémoire, 8 à partir de 4 processeurs et environ 16 Go, sinon 2 (2 aussi si la mesure échoue). La variable
+  `IA_MASTER_CHANTIERS` (1 à 8) impose ce maximum ; `IA_MASTER_PARALLELE=1` (petites machines) garde une seule place.
+  - 3 places de base (moins si le maximum est plus petit). De la 4e à la 8e, un chantier ne démarre que si la mémoire
+    disponible couvre 4 Go de réserve (Supabase et système) plus 1,5 Go pour la session, et si la charge sur une minute
+    ne dépasse pas 0,75 par processeur. Un seul démarrage supplémentaire par minute, car la mémoire d'une session monte
+    après son lancement. Ces seuils (`EXTRA_SLOT_LIMITS`, `packages/core/src/chantiers.ts`) sont des choix prudents,
+    pas des mesures.
+  - Mesure impossible (Windows par exemple) : 3 places. Un chantier en cours n'est jamais coupé si la mesure baisse.
+  - Le moteur publie dans `engines.max_chantiers` le nombre de places utilisables en ce moment (jamais moins que les
+    chantiers en cours), seulement quand il change ; l'écran Agents, l'estimation de fin et le Master le lisent. Tant
+    que la migration `20261224100000_huit_places_chantiers.sql` n'est pas appliquée, il en publie 3 au plus.
 
 - Le Master agit par des blocs balisés (`chantier`, `corriger`, `fusionner`, `fermer`, `note`, `question`) que le
   **moteur** analyse une fois sa réponse terminée (`packages/core/src/master-blocks.ts`, `engine/src/master-actions.ts`).
