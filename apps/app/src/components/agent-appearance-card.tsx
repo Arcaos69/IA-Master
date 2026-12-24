@@ -9,14 +9,15 @@ import {
   sameStyle,
   type AgentStyleKey,
 } from '@ia-master/core';
+import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { PixelAgent } from '@/components/pixel-agent';
+import { ExpandButton, SettingsBlock } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
-import { Radius, Spacing, Touch } from '@/constants/theme';
+import { Spacing, Touch } from '@/constants/theme';
 import { useAgentStyles } from '@/hooks/use-agent-styles';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -50,14 +51,11 @@ function Swatch({ label, color, selected, onPress }: SwatchProps) {
 export function AgentAppearanceCard() {
   const { styles: choices, setStyle, resetStyle } = useAgentStyles();
   const theme = useTheme();
+  // Un seul personnage ouvert à la fois.
+  const [open, setOpen] = useState<AgentStyleKey | null>(null);
 
   return (
-    <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">Apparence des agents</ThemedText>
-      <ThemedText type="small" themeColor="textSecondary">
-        Choisis la couleur et l’accessoire du Master et de chaque ouvrier selon son modèle. Le changement se voit tout de
-        suite sur l’écran Agents.
-      </ThemedText>
+    <SettingsBlock title="Apparence des agents" intro="Le changement se voit tout de suite sur l’écran Agents.">
       {AGENT_STYLE_KEYS.map((key) => {
         const style = choices[key];
         const master = key === 'master';
@@ -70,46 +68,57 @@ export function AgentAppearanceCard() {
               <View style={[styles.preview, { backgroundColor: theme.background, borderColor: theme.border }]} aria-label={`Aperçu : ${name}`}>
                 <PixelAgent px={5} pose={master ? 'idle' : 'working'} master={master} digit={master ? null : '1'} letter={LETTERS[key]} style={style} />
               </View>
-              <ThemedText type="smallBold">{name}</ThemedText>
+              <View>
+                <ThemedText type="smallBold">{name}</ThemedText>
+                <ExpandButton
+                  label={open === key ? 'Fermer' : 'Personnaliser'}
+                  aria-label={open === key ? `Fermer les choix : ${name}` : `Personnaliser : ${name}`}
+                  expanded={open === key}
+                  onPress={() => setOpen((current) => (current === key ? null : key))}
+                />
+              </View>
             </View>
 
-            <ThemedText type="small" themeColor="textSecondary">
-              Couleur du corps
-            </ThemedText>
-            <View role="radiogroup" aria-label={`Couleur du corps : ${name}`} style={styles.row}>
-              {BODY_COLORS.map((c) => (
-                <Swatch key={c.id} label={c.label} color={c.main} selected={style.body === c.id} onPress={() => setStyle(key, { body: c.id })} />
-              ))}
-            </View>
+            {open === key && (
+              <>
+                <ThemedText type="small" themeColor="textSecondary">
+                  Couleur du corps
+                </ThemedText>
+                <View role="radiogroup" aria-label={`Couleur du corps : ${name}`} style={styles.row}>
+                  {BODY_COLORS.map((c) => (
+                    <Swatch key={c.id} label={c.label} color={c.main} selected={style.body === c.id} onPress={() => setStyle(key, { body: c.id })} />
+                  ))}
+                </View>
 
-            <ThemedText type="small" themeColor="textSecondary">
-              Couleur du tablier
-            </ThemedText>
-            <View role="radiogroup" aria-label={`Couleur du tablier : ${name}`} style={styles.row}>
-              {APRON_COLORS.map((c) => (
-                <Swatch key={c.id} label={c.label} color={c.color} selected={style.apron === c.id} onPress={() => setStyle(key, { apron: c.id })} />
-              ))}
-            </View>
+                <ThemedText type="small" themeColor="textSecondary">
+                  Couleur du tablier
+                </ThemedText>
+                <View role="radiogroup" aria-label={`Couleur du tablier : ${name}`} style={styles.row}>
+                  {APRON_COLORS.map((c) => (
+                    <Swatch key={c.id} label={c.label} color={c.color} selected={style.apron === c.id} onPress={() => setStyle(key, { apron: c.id })} />
+                  ))}
+                </View>
 
-            <ThemedText type="small" themeColor="textSecondary">
-              Accessoire
-            </ThemedText>
-            <View role="radiogroup" aria-label={`Accessoire : ${name}`} style={styles.row}>
-              {accessoriesFor(key).map((a) => (
-                <Chip key={a.id} label={a.label} selected={shownAccessory === a.id} onPress={() => setStyle(key, { accessory: a.id })} />
-              ))}
-            </View>
+                <ThemedText type="small" themeColor="textSecondary">
+                  Accessoire
+                </ThemedText>
+                <View role="radiogroup" aria-label={`Accessoire : ${name}`} style={styles.row}>
+                  {accessoriesFor(key).map((a) => (
+                    <Chip key={a.id} label={a.label} selected={shownAccessory === a.id} onPress={() => setStyle(key, { accessory: a.id })} />
+                  ))}
+                </View>
 
-            {!original && <Button variant="secondary" label="Revenir au style d’origine" onPress={() => resetStyle(key)} />}
+                {!original && <Button variant="secondary" label="Revenir au style d’origine" onPress={() => resetStyle(key)} />}
+              </>
+            )}
           </View>
         );
       })}
-    </ThemedView>
+    </SettingsBlock>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   agent: { borderTopWidth: 1, paddingTop: Spacing.three, gap: Spacing.one },
   head: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   // Le personnage fait 80 px (90 pour le Master) : on lui garde une place fixe.

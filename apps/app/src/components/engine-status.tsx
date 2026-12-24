@@ -2,6 +2,7 @@ import type { Engine } from '@ia-master/core';
 import { Linking, Platform, StyleSheet, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 
+import { Disclosure, Hint, SaveStatus, SettingsBlock, SettingsRow } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
@@ -24,32 +25,23 @@ export function OnlineDot({ online }: { online: boolean }) {
   return <View style={[styles.dot, { backgroundColor: online ? Accent.success : Accent.muted }]} />;
 }
 
-/** « Mon PC » : état du moteur local, comptes prêts, et comment l'installer. */
+/** « Mon PC » : état du moteur local, comptes prêts, et comment l'installer. `compact` : résumé dans les discussions. */
 export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
-  const all = useEngines();
-  const { isOnline, error, reload } = all;
-  // Réglages : seulement les PC (les serveurs ont leur propre carte). Discussions : tous les moteurs.
-  const engines = compact ? all.engines : all.engines.filter((e) => e.kind !== 'server');
+  return compact ? <CompactEngines /> : <MyPc />;
+}
 
+/** Discussions : tous les moteurs, sans leurs comptes. */
+function CompactEngines() {
+  const { engines, isOnline, error } = useEngines();
   return (
     <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">{compact ? 'Mes moteurs IA' : 'Mon PC (facultatif)'}</ThemedText>
+      <ThemedText type="smallBold">Mes moteurs IA</ThemedText>
       {error && <ThemedText style={styles.error}>{error}</ThemedText>}
-      {!compact && (
-        <ThemedText type="small" themeColor="textSecondary">
-          Le moteur n’est PAS l’application IA Master. C’est un programme technique facultatif, qui s’ouvre dans une
-          fenêtre noire. Il est inutile si tu as un serveur IA.
-        </ThemedText>
-      )}
       {engines.length === 0 ? (
-        compact ? (
-          <ThemedText type="small">
-            Pour discuter avec Claude et Gemini ici, avec tes abonnements, installe ton serveur IA gratuit : onglet
-            Réglages, « Serveur et comptes ».
-          </ThemedText>
-        ) : (
-          <InstallSteps />
-        )
+        <ThemedText type="small">
+          Pour discuter avec Claude et Gemini ici, avec tes abonnements, installe ton serveur IA gratuit : onglet
+          Réglages, « Serveur et comptes ».
+        </ThemedText>
       ) : (
         engines.map((engine) => {
           const online = isOnline(engine);
@@ -62,42 +54,56 @@ export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
                   {online ? 'en ligne' : `hors ligne (${lastSeen(engine)})`}
                 </ThemedText>
               </View>
-              {!compact &&
-                engine.profiles.map((p) => (
+            </View>
+          );
+        })
+      )}
+    </ThemedView>
+  );
+}
+
+/** Réglages : seulement les PC (les serveurs ont leur propre carte). */
+function MyPc() {
+  const all = useEngines();
+  const { isOnline, error, reload } = all;
+  const engines = all.engines.filter((e) => e.kind !== 'server');
+  const download = <Button variant="secondary" label="Télécharger le moteur pour Windows" onPress={() => open(ENGINE_DOWNLOAD_URL)} />;
+
+  return (
+    <SettingsBlock title="Mon PC (facultatif)" intro="Programme facultatif (fenêtre noire), pas l’application IA Master ; inutile si tu as un serveur IA.">
+      <SaveStatus error={error} />
+      {engines.length === 0 ? (
+        <Disclosure label="Installer le moteur sur mon PC">
+          <InstallSteps />
+          <View style={styles.row}>{download}</View>
+        </Disclosure>
+      ) : (
+        <>
+          {engines.map((engine) => {
+            const online = isOnline(engine);
+            return (
+              <SettingsRow
+                key={engine.id}
+                leading={<OnlineDot online={online} />}
+                title={engine.name}
+                detail={online ? 'en ligne' : `hors ligne (${lastSeen(engine)}) : rallume ton PC ou relance « IA Master - moteur ».`}
+                action={!online && <Button variant="secondary" label="Retirer ce PC" onPress={() => deleteEngine(engine.id).then(reload)} />}>
+                {engine.profiles.map((p) => (
                   <ThemedText key={p.id} type="small" themeColor={p.ready ? 'text' : 'textSecondary'}>
                     {p.ready ? '✓' : '✗'} {p.label}
                     {!p.ready && p.detail ? ` : ${p.detail}` : ''}
                   </ThemedText>
                 ))}
-              {!compact && !online && (
-                <View style={styles.row}>
-                  <ThemedText type="small" themeColor="textSecondary">
-                    {engine.kind === 'server' ? 'Voir Réglages, « Serveur et comptes ».' : 'Rallume ton PC ou relance « IA Master - moteur ».'}
-                  </ThemedText>
-                  {engine.kind !== 'server' && (
-                    <Button variant="secondary" label="Retirer ce PC" onPress={() => deleteEngine(engine.id).then(reload)} />
-                  )}
-                </View>
-              )}
-            </View>
-          );
-        })
+              </SettingsRow>
+            );
+          })}
+          <View style={styles.row}>{download}</View>
+          <Disclosure about="la mise à jour du moteur">
+            <Hint>Pour mettre à jour le moteur ou l’installer sur un autre PC, télécharge la dernière version.</Hint>
+          </Disclosure>
+        </>
       )}
-      {!compact && engines.length > 0 && (
-        <ThemedText type="small" themeColor="textSecondary">
-          Pour mettre à jour le moteur ou l’installer sur un autre PC, télécharge la dernière version.
-        </ThemedText>
-      )}
-      {!compact && (
-        <View style={styles.row}>
-          <Button
-            variant="secondary"
-            label="Télécharger le moteur pour Windows"
-            onPress={() => open(ENGINE_DOWNLOAD_URL)}
-          />
-        </View>
-      )}
-    </ThemedView>
+    </SettingsBlock>
   );
 }
 

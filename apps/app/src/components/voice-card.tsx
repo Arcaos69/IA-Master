@@ -9,8 +9,8 @@ import {
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { ExpandButton, Hint, SettingsBlock, SettingsRow } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -26,6 +26,7 @@ export function VoiceCard() {
   const available = speechOutputAvailable();
   const [voices, setVoices] = useState<DeviceVoice[] | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [choosing, setChoosing] = useState(false);
 
   useEffect(() => {
     if (!available) return;
@@ -41,14 +42,14 @@ export function VoiceCard() {
 
   if (!available) {
     return (
-      <ThemedView type="backgroundElement" style={styles.card}>
-        <ThemedText type="smallBold">Conversation vocale</ThemedText>
-        <ThemedText type="small" themeColor="textSecondary">
-          Cet appareil ne sait pas lire à voix haute : la conversation vocale n’est pas disponible ici.
-        </ThemedText>
-      </ThemedView>
+      <SettingsBlock
+        title="Conversation vocale"
+        intro="Cet appareil ne sait pas lire à voix haute : la conversation vocale n’est pas disponible ici."
+      />
     );
   }
+
+  const current = prefs.voice === null ? 'Automatique' : (voices?.find((v) => v.id === prefs.voice)?.name ?? 'voix enregistrée');
 
   const chosen = voices ? pickVoice(voices, prefs.voice) : null;
   const listen = () => {
@@ -83,48 +84,49 @@ export function VoiceCard() {
   );
 
   return (
-    <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">Conversation vocale</ThemedText>
-      <ThemedText type="small" themeColor="textSecondary">
-        La voix et la vitesse de lecture des réponses. Tout se passe sur l’appareil, sans frais.
-      </ThemedText>
-
-      <ThemedText type="small" themeColor="textSecondary">
-        Voix
-      </ThemedText>
-      <View role="radiogroup" aria-label="Voix" style={styles.row}>
-        {option('auto', 'Automatique', prefs.voice === null, () => update({ voice: null }))}
-        {(voices ?? []).map((v) =>
-          option(v.id, v.enhanced ? `${v.name} (qualité+)` : v.name, prefs.voice === v.id, () => update({ voice: v.id })),
+    <SettingsBlock title="Conversation vocale" intro="La lecture des réponses se fait sur l’appareil, sans frais.">
+      <SettingsRow
+        title="Voix"
+        detail={current}
+        action={
+          <>
+            <Pressable
+              {...WEB_PRESS}
+              role="button"
+              aria-label={playing ? 'Arrêter l’écoute' : 'Écouter la voix'}
+              onPress={listen}
+              style={({ pressed }) => [styles.choice, { borderColor: theme.border }, pressed && styles.pressed]}>
+              <ThemedText style={[styles.label, { color: theme.text }]}>{playing ? 'Arrêter' : 'Écouter'}</ThemedText>
+            </Pressable>
+            <ExpandButton
+              label={choosing ? 'Fermer' : 'Changer'}
+              aria-label={choosing ? 'Fermer la liste des voix' : 'Changer la voix'}
+              expanded={choosing}
+              onPress={() => setChoosing((v) => !v)}
+            />
+          </>
+        }>
+        {choosing && (
+          <View role="radiogroup" aria-label="Voix" style={styles.row}>
+            {option('auto', 'Automatique', prefs.voice === null, () => update({ voice: null }))}
+            {(voices ?? []).map((v) =>
+              option(v.id, v.enhanced ? `${v.name} (qualité+)` : v.name, prefs.voice === v.id, () => update({ voice: v.id })),
+            )}
+          </View>
         )}
-      </View>
-      {voices && voices.length === 0 ? (
-        <ThemedText type="small" themeColor="textSecondary">
-          Aucune voix française trouvée : la voix par défaut de l’appareil sera utilisée.
-        </ThemedText>
-      ) : null}
+        {voices && voices.length === 0 ? <Hint>Aucune voix française trouvée : la voix par défaut de l’appareil sera utilisée.</Hint> : null}
+      </SettingsRow>
 
-      <ThemedText type="small" themeColor="textSecondary">
-        Vitesse
-      </ThemedText>
-      <View role="radiogroup" aria-label="Vitesse" style={styles.row}>
-        {VOICE_SPEEDS.map((s) => option(s, VOICE_SPEED_LABELS[s], prefs.speed === s, () => update({ speed: s })))}
-      </View>
-
-      <Pressable
-        {...WEB_PRESS}
-        role="button"
-        aria-label={playing ? 'Arrêter l’écoute' : 'Écouter la voix'}
-        onPress={listen}
-        style={({ pressed }) => [styles.choice, styles.listen, { borderColor: theme.border }, pressed && styles.pressed]}>
-        <ThemedText style={[styles.label, { color: theme.text }]}>{playing ? 'Arrêter' : 'Écouter'}</ThemedText>
-      </Pressable>
-    </ThemedView>
+      <SettingsRow title="Vitesse">
+        <View role="radiogroup" aria-label="Vitesse" style={styles.row}>
+          {VOICE_SPEEDS.map((s) => option(s, VOICE_SPEED_LABELS[s], prefs.speed === s, () => update({ speed: s })))}
+        </View>
+      </SettingsRow>
+    </SettingsBlock>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   choice: {
     minHeight: Touch,
@@ -135,7 +137,6 @@ const styles = StyleSheet.create({
     borderRadius: Radius.small,
     borderWidth: 1,
   },
-  listen: { alignSelf: 'flex-start' },
   pressed: PRESSED.soft,
   label: { fontFamily: Fonts.medium, fontSize: 14 },
 });

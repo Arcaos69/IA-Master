@@ -15,6 +15,8 @@ import {
   renfortIgnoredReason,
   resolveAi,
   savedChoice,
+  sortAccounts,
+  sortAiGroups,
   WORKER_EXCEPTION_NOTE,
   type AiProfile,
   profileAdvice,
@@ -238,4 +240,21 @@ test('IA d’un chantier : Gemini seulement si sa conversation l’indique, Clau
   assert.equal(workerAiLabel({ system_context: 'Tu es Claude Code et tu travailles…', sessions: { 'claude-1': 's' } }), 'Claude Code');
   assert.equal(workerAiLabel({ system_context: 'Tu es Gemini et tu travailles…', sessions: {} }), 'Gemini');
   assert.equal(workerAiLabel({ system_context: '', sessions: { antigravity: 'conv-9' } }), 'Gemini');
+});
+
+test('liste à l’écran : la conseillée en premier, les IA impossibles à la fin, les comptes restent groupés', () => {
+  const order = (role: 'master' | 'worker') =>
+    sortAiGroups(aiOptions(role, [groq, claude(1), claude(2)])).map((g) => [g.profile.id, g.options.map((o) => o.model)]);
+  const master = order('master');
+  assert.deepEqual(master.map(([id]) => id), ['claude-1', 'claude-2', 'groq']);
+  assert.equal(master[0]![1]![0], 'opus');
+  const worker = order('worker');
+  assert.deepEqual(worker.map(([id]) => id), ['claude-1', 'claude-2', 'groq']);
+  assert.equal(worker[0]![1]![0], 'sonnet');
+});
+
+test('comptes d’un serveur : les déconnectés d’abord, sans toucher à la liste reçue', () => {
+  const list = [{ id: 'a', ready: true }, { id: 'b', ready: false }, { id: 'c', ready: true }, { id: 'd', ready: false }];
+  assert.deepEqual(sortAccounts(list).map((p) => p.id), ['b', 'd', 'a', 'c']);
+  assert.deepEqual(list.map((p) => p.id), ['a', 'b', 'c', 'd']);
 });

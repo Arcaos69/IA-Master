@@ -2,14 +2,13 @@ import { type AiProvider } from '@ia-master/core';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { Disclosure, ExpandButton, Hint, SaveStatus, SettingsBlock, SettingsRow } from '@/components/settings-ui';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
-import { RemoveButton } from '@/components/ui/remove-button';
+import { ConfirmDelete } from '@/components/ui/confirm-delete';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TextField } from '@/components/ui/text-field';
-import { Accent, Spacing, Radius } from '@/constants/theme';
+import { Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { addApiKey, deleteAccount, listAccounts } from '@/lib/data';
 import { errorMessage } from '@/lib/errors';
@@ -22,20 +21,24 @@ const API_PRESETS: { provider: AiProvider; label: string; hint: string }[] = [
 /** Clés API : saisies une fois, chiffrées côté serveur, jamais réaffichées. */
 export function ApiKeysCard() {
   const accounts = useAsync(listAccounts, 'accounts');
+  const [adding, setAdding] = useState(false);
   const [preset, setPreset] = useState(API_PRESETS[0]);
   const [apiKey, setApiKey] = useState('');
   const [budget, setBudget] = useState('0');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
 
   const keys = accounts.data?.filter((a) => a.kind === 'api_key') ?? [];
 
-  async function act(what: string, action: () => Promise<void>) {
+  async function act(what: string, success: string, action: () => Promise<void>) {
     setError(null);
+    setDone(null);
     setBusy(what);
     try {
       await action();
       await accounts.reload();
+      setDone(success);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -44,81 +47,83 @@ export function ApiKeysCard() {
   }
 
   return (
-    <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">Clés API</ThemedText>
-      <ThemedText type="small" themeColor="textSecondary">
-        Pour lancer une tâche directement depuis IA Master. La clé est chiffrée sur le serveur et ne s’affiche plus
-        jamais ici. Une API payante n’est utilisée que si tu lui donnes un budget.
-      </ThemedText>
-
+    <SettingsBlock
+      title="Clés API"
+      intro="Chiffrées sur le serveur et jamais réaffichées ; une API payante n’est utilisée que si tu lui donnes un budget.">
       {accounts.loading && <Skeleton count={1} height={44} />}
+      {accounts.data && keys.length === 0 && <Hint>Aucune clé ajoutée.</Hint>}
       {keys.map((a) => (
-        <View key={a.id} style={styles.line}>
-          <ThemedText style={styles.grow}>
-            {a.label}{' '}
-            <ThemedText type="small" themeColor="textSecondary">
-              · •••• {a.key_hint ?? '?'} · budget {Number(a.monthly_budget_usd)} $/mois
-            </ThemedText>
-          </ThemedText>
-          <RemoveButton
-            label="Supprimer"
-            aria-label={`Supprimer la clé ${a.label}`}
-            busy={busy === a.id}
-            disabled={busy !== null}
-            onPress={() => act(a.id, () => deleteAccount(a.id))}
-          />
-        </View>
-      ))}
-
-      <View style={styles.row}>
-        {API_PRESETS.map((p) => (
-          <Chip key={p.provider} label={p.label} selected={preset.provider === p.provider} onPress={() => setPreset(p)} />
-        ))}
-      </View>
-      <ThemedText type="small" themeColor="textSecondary">
-        {preset.hint}
-      </ThemedText>
-      <TextField
-        label="Clé API"
-        value={apiKey}
-        onChangeText={setApiKey}
-        secureTextEntry
-        autoCapitalize="none"
-        autoCorrect={false}
-        autoComplete="off"
-      />
-      <View style={styles.addLine}>
-        <View style={styles.grow}>
-          <TextField label="Budget mensuel ($)" value={budget} onChangeText={setBudget} inputMode="decimal" />
-        </View>
-        <Button
-          label="Enregistrer la clé"
-          loading={busy === 'add'}
-          disabled={apiKey.trim().length < 8 || busy !== null}
-          onPress={() =>
-            act('add', async () => {
-              await addApiKey({
-                provider: preset.provider,
-                label: preset.label,
-                apiKey: apiKey.trim(),
-                monthlyBudgetUsd: Math.max(0, Number(budget.replace(',', '.')) || 0),
-              });
-              setApiKey('');
-            })
+        <SettingsRow
+          key={a.id}
+          title={a.label}
+          detail={`•••• ${a.key_hint ?? '?'} · budget ${Number(a.monthly_budget_usd)} $/mois`}
+          action={
+            <ConfirmDelete
+              aria-label={`Supprimer la clé ${a.label}`}
+              onConfirm={() => act(a.id, 'Clé supprimée.', () => deleteAccount(a.id))}
+            />
           }
         />
-      </View>
-      {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
-    </ThemedView>
+      ))}
+
+      <ExpandButton
+        variant="button"
+        label="Ajouter"
+        aria-label="Ajouter une clé API"
+        expanded={adding}
+        onPress={() => setAdding((v) => !v)}
+      />
+      {adding && (
+        <>
+          <View style={styles.row}>
+            {API_PRESETS.map((p) => (
+              <Chip key={p.provider} label={p.label} selected={preset.provider === p.provider} onPress={() => setPreset(p)} />
+            ))}
+          </View>
+          <Hint>{preset.hint}</Hint>
+          <TextField
+            label="Clé API"
+            value={apiKey}
+            onChangeText={setApiKey}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="off"
+          />
+          <View style={styles.addLine}>
+            <View style={styles.grow}>
+              <TextField label="Budget mensuel ($)" value={budget} onChangeText={setBudget} inputMode="decimal" />
+            </View>
+            <Button
+              label="Enregistrer la clé"
+              loading={busy === 'add'}
+              disabled={apiKey.trim().length < 8 || busy !== null}
+              onPress={() =>
+                act('add', 'Clé enregistrée.', async () => {
+                  await addApiKey({
+                    provider: preset.provider,
+                    label: preset.label,
+                    apiKey: apiKey.trim(),
+                    monthlyBudgetUsd: Math.max(0, Number(budget.replace(',', '.')) || 0),
+                  });
+                  setApiKey('');
+                })
+              }
+            />
+          </View>
+        </>
+      )}
+      <SaveStatus done={done} error={error ?? accounts.error} />
+      <Disclosure about="les clés API">
+        <Hint>Une clé API sert à lancer une tâche directement depuis IA Master.</Hint>
+      </Disclosure>
+    </SettingsBlock>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
-  line: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minHeight: 32 },
   // Le bouton passe sous le champ quand la place manque.
   addLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: Spacing.two },
   grow: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 },
-  danger: { color: Accent.danger },
 });
