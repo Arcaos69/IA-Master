@@ -56,6 +56,7 @@ import {
   type QuestionState,
   visibleFrom,
   windowStartId,
+  retryDelay,
 } from '@ia-master/core';
 import { Link, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
@@ -235,6 +236,13 @@ function ChatViewInner({
   const [cacheTicket] = useState(() => screenCache.ticket());
   const [snapshot] = useState(() => readChatSnapshot(screenCache.get(chatSnapshotKey(chatId)), chatId));
   const [synced, setSynced] = useState(false);
+  /** Échecs de suite tant que la discussion n'a jamais été relue en entier (0 : rien à réessayer). */
+  const [failures, setFailures] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const failed = useRef(false);
+  const readOnce = useRef(false);
+  /** Relectures en cours : un nouvel essai n'en double jamais une. */
+  const reading = useRef(0);
   /** Discussion supprimée : plus rien n'est remis dans le cache. */
   const gone = useRef(false);
   const [chat, setChat] = useState<Chat | null>(snapshot?.chat ?? null);
@@ -351,9 +359,13 @@ function ChatViewInner({
   }, [chatId]);
 
   const reload = useCallback(async () => {
+    reading.current += 1;
     try {
       const [c] = await Promise.all([getChat(chatId), readLatest()]);
       setChat(c);
+      readOnce.current = true;
+      failed.current = false;
+      setFailures(0);
     } catch (e) {
       // Discussion supprimée ailleurs : ce qui venait du cache est retiré.
       if ((e as { code?: string } | null)?.code === 'PGRST116') {
@@ -363,9 +375,26 @@ function ChatViewInner({
         setMessages([]);
         setOlderOnServer(0);
         setError('Cette discussion n’existe plus.');
-      } else setError(errorMessage(e));
+        failed.current = false;
+        setFailures(0);
+      } else if (readOnce.current) setError(errorMessage(e));
+      else {
+        failed.current = true;
+        setFailures((n) => n + 1);
+      }
+    } finally {
+      reading.current -= 1;
     }
   }, [chatId, readLatest, cacheTicket]);
+
+  /** Nouvel essai après un échec : jamais écran caché, pendant une suppression ou par-dessus une relecture en cours. */
+  const shown = useRef(false);
+  const retryRead = useCallback(async () => {
+    if (!failed.current || !shown.current || gone.current || reading.current > 0) return;
+    setRetrying(true);
+    await reload();
+    setRetrying(false);
+  }, [reload]);
 
   useEffect(() => {
     const first = setTimeout(reload, 0);
@@ -374,12 +403,14 @@ function ChatViewInner({
       (m) => setMessages((list) => mergeMessage(list, m)),
       // Messages retirés par une modification (sur cet appareil ou un autre).
       (id) => setMessages((list) => (list.some((m) => m.id === id) ? list.filter((m) => m.id !== id) : list)),
+      // Le temps réel revient : le réseau aussi (seul signal sur téléphone). Sans échec en cours, rien n'est relu.
+      () => void retryRead(),
     );
     return () => {
       clearTimeout(first);
       stop();
     };
-  }, [chatId, reload]);
+  }, [chatId, reload, retryRead]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -555,7 +586,7 @@ function ChatViewInner({
     setRevealed(true);
   }, []);
   /** L'ouverture est finie quand le contenu ne bouge plus depuis un moment. */
-  const opened = chat !== null || error !== null;
+  const opened = chat !== null || error !== null || failures > 0;
   const armSettle = useCallback(() => {
     if (!sticking.current) return;
     if (settle.current) clearTimeout(settle.current);
@@ -624,6 +655,25 @@ function ChatViewInner({
     const timer = setInterval(read, !active ? 5000 : relaisActif() ? 1000 : 4000);
     return () => clearInterval(timer);
   }, [active, readLatest, listening]);
+
+  // Relecture échouée à l'ouverture : nouveaux essais espacés tant que la discussion est à l'écran, et aussitôt au
+  // retour sur l'écran ou du réseau.
+  useEffect(() => {
+    const back = screenActive && !shown.current;
+    shown.current = screenActive;
+    if (back) void retryRead();
+  }, [screenActive, retryRead]);
+  useEffect(() => {
+    if (!failures || !screenActive) return;
+    const timer = setTimeout(() => void retryRead(), retryDelay(failures));
+    return () => clearTimeout(timer);
+  }, [failures, screenActive, retryRead]);
+  useEffect(() => {
+    if (!isWeb) return;
+    const online = () => void retryRead();
+    window.addEventListener('online', online);
+    return () => window.removeEventListener('online', online);
+  }, [retryRead]);
 
   // Choix d'IA : celui d'Antoine, sinon le choix par défaut (dernier utilisé, IA conseillée, première en ligne). Pour
   // Claude, le compte conseillé d'après le % utilisé et la remise à zéro (discussion déjà commencée : gardé sauf s'il est
@@ -1036,6 +1086,8 @@ function ChatViewInner({
                       } catch (e) {
                         gone.current = false;
                         setError(errorMessage(e));
+                        // Un essai a pu être sauté pendant la suppression : on reprend.
+                        void retryRead();
                       }
                     }}
                   />
@@ -1132,6 +1184,24 @@ function ChatViewInner({
             </Animated.View>
           ) : null}
         </View>
+
+        {failures > 0 ? (
+          <View role="status" style={styles.stale}>
+            <ThemedText type="small" themeColor="textSecondary" style={styles.staleText}>
+              La discussion n’est pas à jour.
+            </ThemedText>
+            <Pressable
+              role="button"
+              aria-label="Réessayer d’actualiser la discussion"
+              disabled={retrying}
+              onPress={() => void retryRead()}
+              style={({ pressed }) => [styles.earlier, { borderColor: theme.border }, pressed && styles.jumpPressed]}>
+              <ThemedText type="smallBold" style={{ color: Accent.primary }}>
+                {retrying ? 'Essai en cours…' : 'Réessayer'}
+              </ThemedText>
+            </Pressable>
+          </View>
+        ) : null}
 
         {pinned && !readOnly ? (
           <QuestionPanel
@@ -1475,6 +1545,8 @@ const styles = StyleSheet.create({
   },
   earlier: { ...Tap, alignSelf: 'center', alignItems: 'center', paddingHorizontal: Spacing.three, borderRadius: Radius.large, borderWidth: 1 },
   messagesCompact: { paddingTop: Spacing.three },
+  stale: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: Spacing.two, paddingHorizontal: Spacing.three },
+  staleText: { flexShrink: 1 },
   composer: {
     width: '100%',
     maxWidth: MaxContentWidth,
