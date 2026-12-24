@@ -7,7 +7,10 @@ import {
   contentMove,
   followScroll,
   messagesRemovedByEdit,
-  compareMessages,
+  applyLatest,
+  chatSnapshot,
+  chatSnapshotKey,
+  readChatSnapshot,
   defaultChoice,
   steerClaudeChoice,
   focusFromChoice,
@@ -29,7 +32,6 @@ import {
   MAX_ATTACHMENTS,
   bottomInset,
   mergeMessage,
-  mergeMessages,
   nextShown,
   olderToFetch,
   previousLabel,
@@ -43,7 +45,6 @@ import {
   reactionsByMessage,
   type ReactionEmoji,
   MESSAGES_LOAD,
-  MESSAGES_PAGE,
   masterEffort,
   masterInitialChoice,
   questionState,
@@ -96,6 +97,7 @@ import { useEngines } from '@/hooks/use-engines';
 import { makeLocal, useOptimisticMessages, type LocalEntry } from '@/hooks/use-optimistic-messages';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useRevealedText } from '@/hooks/use-reveal';
+import { useScreenActive } from '@/hooks/use-screen-active';
 import { useTheme } from '@/hooks/use-theme';
 import { useAiChoice } from '@/lib/ai-choices';
 import {
@@ -112,6 +114,7 @@ import {
 import { errorMessage } from '@/lib/errors';
 import { useOpenQuestions } from '@/lib/open-questions';
 import { relaisActif } from '@/lib/relais-web';
+import { screenCache } from '@/lib/screen-cache';
 import { useFileDrop } from '@/lib/web-files';
 
 export type { QuickAction };
@@ -185,6 +188,9 @@ type ChatViewProps = {
   tint?: string;
 };
 
+/** Messages dessinés à l'ouverture (30 de plus par appui sur « Voir les messages précédents »). */
+const OPEN_MESSAGES = 20;
+
 /** Une discussion = un écran neuf : aucun envoi, fichier ou choix d'IA ne passe de l'une à l'autre. */
 export function ChatView(props: ChatViewProps) {
   return <ChatViewInner key={props.chatId} {...props} />;
@@ -224,18 +230,25 @@ function ChatViewInner({
   const focus = useMemo(() => focusFromChoice(aiChoice.data), [aiChoice.data]);
   const urgence = useMemo(() => urgenceFromChoice(aiChoice.data), [aiChoice.data]);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
-  const [chat, setChat] = useState<Chat | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Réouverture : les derniers messages connus s'affichent tout de suite, puis la relecture les actualise. Tant qu'elle
+  // n'a pas abouti (`synced` faux), rien qui dépende d'un état peut-être périmé n'est permis (envoi, modification).
+  const [cacheTicket] = useState(() => screenCache.ticket());
+  const [snapshot] = useState(() => readChatSnapshot(screenCache.get(chatSnapshotKey(chatId)), chatId));
+  const [synced, setSynced] = useState(false);
+  /** Discussion supprimée : plus rien n'est remis dans le cache. */
+  const gone = useRef(false);
+  const [chat, setChat] = useState<Chat | null>(snapshot?.chat ?? null);
+  const [messages, setMessages] = useState<ChatMessage[]>(snapshot?.messages ?? []);
   /** Premier message affiché : seuls les derniers sont montés (les anciens se déplient par paquets), la fenêtre ne glisse pas. */
   const [firstId, setFirstId] = useState<string | null>(null);
   /** Messages plus anciens encore sur le serveur (non lus). */
-  const [olderOnServer, setOlderOnServer] = useState(0);
+  const [olderOnServer, setOlderOnServer] = useState(snapshot?.older ?? 0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const olderRef = useRef(0);
   const firstIdRef = useRef<string | null>(null);
   /** Identifiants déjà affichés ou chargés à l'ouverture : seuls les autres (les nouveaux) s'animent à leur arrivée. */
-  const known = useRef<Set<string>>(new Set());
+  const known = useRef<Set<string>>(new Set(snapshot?.messages.map((m) => m.id)));
   const loaded = useRef(false);
   const [error, setError] = useState<string | null>(null);
   // Conversation vocale : écran plein écran, fermé dès qu'on change de discussion.
@@ -331,10 +344,10 @@ function ChatViewInner({
       loaded.current = true;
       for (const m of page.messages) known.current.add(m.id);
     }
-    const oldest = page.messages[0];
-    const kept = oldest ? messagesRef.current.filter((m) => compareMessages(m, oldest) < 0).length : 0;
-    setMessages((list) => mergeMessages(list, page.messages, true));
-    setOlderOnServer(Math.max(0, page.older - kept));
+    const { older } = applyLatest(messagesRef.current, page);
+    setMessages((list) => applyLatest(list, page).messages);
+    setOlderOnServer(older);
+    setSynced(true);
   }, [chatId]);
 
   const reload = useCallback(async () => {
@@ -342,21 +355,20 @@ function ChatViewInner({
       const [c] = await Promise.all([getChat(chatId), readLatest()]);
       setChat(c);
     } catch (e) {
-      setError(errorMessage(e));
+      // Discussion supprimée ailleurs : ce qui venait du cache est retiré.
+      if ((e as { code?: string } | null)?.code === 'PGRST116') {
+        gone.current = true;
+        screenCache.set(chatSnapshotKey(chatId), null, cacheTicket);
+        setChat(null);
+        setMessages([]);
+        setOlderOnServer(0);
+        setError('Cette discussion n’existe plus.');
+      } else setError(errorMessage(e));
     }
-  }, [chatId, readLatest]);
+  }, [chatId, readLatest, cacheTicket]);
 
   useEffect(() => {
-    // Autre conversation : on repart de zéro (les 30 derniers messages seulement).
-    const first = setTimeout(() => {
-      setMessages([]);
-      setFirstId(null);
-      setOlderOnServer(0);
-      anchor.current = null;
-      known.current = new Set();
-      loaded.current = false;
-      reload();
-    }, 0);
+    const first = setTimeout(reload, 0);
     const stop = watchChat(
       chatId,
       (m) => setMessages((list) => mergeMessage(list, m)),
@@ -375,11 +387,18 @@ function ChatViewInner({
     firstIdRef.current = firstId;
   });
 
-  // Fenêtre d'affichage : épinglée au premier chargement pour que l'arrivée d'un message ne décale pas la lecture.
-  const visible = useMemo(() => visibleFrom(messages, firstId, MESSAGES_PAGE), [messages, firstId]);
+  // Ce qui est affiché (relu au moins une fois) est gardé pour la prochaine ouverture.
   useEffect(() => {
-    if (firstId === null && messages.length > 0) {
-      const timer = setTimeout(() => setFirstId(windowStartId(messages, MESSAGES_PAGE)), 0);
+    if (synced && chat && !gone.current)
+      screenCache.set(chatSnapshotKey(chatId), chatSnapshot(chat, messages, olderOnServer), cacheTicket);
+  }, [synced, chat, messages, olderOnServer, chatId, cacheTicket]);
+
+  // Fenêtre d'affichage : épinglée au premier chargement pour que l'arrivée d'un message ne décale pas la lecture.
+  const visible = useMemo(() => visibleFrom(messages, firstId, OPEN_MESSAGES), [messages, firstId]);
+  useEffect(() => {
+    // Aussi quand le message épinglé a disparu (supprimé, ou cache trop ancien pour se raccorder).
+    if (messages.length > 0 && (firstId === null || !messages.some((m) => m.id === firstId))) {
+      const timer = setTimeout(() => setFirstId(windowStartId(messages, OPEN_MESSAGES)), 0);
       return () => clearTimeout(timer);
     }
   }, [firstId, messages]);
@@ -418,7 +437,7 @@ function ChatViewInner({
   const showEarlier = useCallback(async () => {
     if (loadingOlder) return;
     const list = messagesRef.current;
-    const shown = visibleFrom(list, firstIdRef.current, MESSAGES_PAGE).length;
+    const shown = visibleFrom(list, firstIdRef.current, OPEN_MESSAGES).length;
     const target = nextShown(shown, list.length, olderRef.current);
     const need = olderToFetch(list.length, target, olderRef.current);
     // Position de lecture avant l'ajout : la hauteur gagnée en haut est ajoutée au défilement pour ne pas sauter.
@@ -555,8 +574,16 @@ function ChatViewInner({
   useEffect(() => {
     if (!opened) return;
     armSettle();
-    const timer = setTimeout(() => setRevealed(true), 150);
-    return () => clearTimeout(timer);
+    // Une image pour se placer en bas, la suivante pour montrer : pas de délai fixe.
+    let shown = 0;
+    const placed = requestAnimationFrame(() => {
+      if (sticking.current) scroll.current?.scrollToEnd({ animated: false });
+      shown = requestAnimationFrame(() => setRevealed(true));
+    });
+    return () => {
+      cancelAnimationFrame(placed);
+      cancelAnimationFrame(shown);
+    };
   }, [opened, armSettle]);
 
   // La conversation a avancé (nouveau message, réponse qui s'écrit, actions écrites).
@@ -580,11 +607,23 @@ function ChatViewInner({
   // Filet de sécurité si le temps réel décroche : on relit pendant qu'une réponse s'écrit. Derrière le relais Vercel
   // (réseau qui bloque le serveur), il n'y a pas de temps réel du tout : relecture chaque seconde, et toutes les 5 s
   // hors réponse pour voir arriver les nouveaux messages.
+  // Écran caché : aucune relecture (sauf conversation vocale ou file d'attente en cours) ; une relecture au retour.
+  const screenActive = useScreenActive();
+  const listening = screenActive || voiceOpen || queue.length > 0;
+  const missed = useRef(false);
   useEffect(() => {
+    if (!listening) {
+      missed.current = true;
+      return;
+    }
+    const back = missed.current;
+    missed.current = false;
     if (!active && !relaisActif()) return;
-    const timer = setInterval(() => readLatest().catch(() => {}), !active ? 5000 : relaisActif() ? 1000 : 4000);
+    const read = () => void readLatest().catch(() => {});
+    if (back) read();
+    const timer = setInterval(read, !active ? 5000 : relaisActif() ? 1000 : 4000);
     return () => clearInterval(timer);
-  }, [active, readLatest]);
+  }, [active, readLatest, listening]);
 
   // Choix d'IA : celui d'Antoine, sinon le choix par défaut (dernier utilisé, IA conseillée, première en ligne). Pour
   // Claude, le compte conseillé d'après le % utilisé et la remise à zéro (discussion déjà commencée : gardé sauf s'il est
@@ -710,7 +749,7 @@ function ChatViewInner({
   function send(preset?: string, answer = false, queued?: QueuedMessage): boolean {
     const content = (queued ? queued.text : (preset ?? draft.get())).trim();
     const attached = queued ? queued.files : answer ? [] : files;
-    if ((!content && attached.length === 0) || (!answer && !queued && pending.length > 0) || !chat || !target || !choice) return false;
+    if ((!content && attached.length === 0) || (!answer && !queued && pending.length > 0) || !chat || !target || !choice || !synced) return false;
     if (sendLock.current) return false;
     sendLock.current = true;
     // Antoine envoie lui-même (pas la file) : la pause de la file est levée.
@@ -848,7 +887,7 @@ function ChatViewInner({
     const g = answers.given.get(id);
     if (!g) return undefined;
     const { entry, ...rest } = g;
-    return entry ? { ...rest, onRetry: () => retry(entry) } : rest;
+    return entry && rest.state === 'failed' ? { ...rest, onRetry: () => retry(entry) } : rest;
   }
   const onAnswer = useCallback((message: string) => void sendRef.current(message, true), []);
 
@@ -859,11 +898,13 @@ function ChatViewInner({
       ? 'Le Master écrit : attends la fin de sa réponse.'
       : !chat || enginesLoading
         ? 'Recherche de ton IA…'
-        : !target || !choice
-          ? master
-            ? 'Aucune IA prête : connecte-en une dans Réglages.'
-            : 'Aucune IA Claude disponible : vérifie ton serveur dans Réglages.'
-          : null;
+        : !synced
+          ? 'Actualisation de la discussion…'
+          : !target || !choice
+            ? master
+              ? 'Aucune IA prête : connecte-en une dans Réglages.'
+              : 'Aucune IA Claude disponible : vérifie ton serveur dans Réglages.'
+            : null;
 
   const answerProps = useMemo(() => ({ blocked: answerBlocked, onAnswer }), [answerBlocked, onAnswer]);
 
@@ -872,13 +913,13 @@ function ChatViewInner({
   const lastStatus = lastReply?.status ?? null;
   const cancelledId = lastReply?.status === 'cancelled' ? lastReply.id : null;
   useEffect(() => {
-    if (!cancelledId || cancelHandled.current === cancelledId) return;
+    if (!synced || !cancelledId || cancelHandled.current === cancelledId) return;
     cancelHandled.current = cancelledId;
     const timer = setTimeout(() => setPaused(true), 0);
     return () => clearTimeout(timer);
-  }, [cancelledId]);
+  }, [cancelledId, synced]);
 
-  const ready = !!chat && chat.id === chatId && !enginesLoading && !!target && !!choice;
+  const ready = synced && !!chat && chat.id === chatId && !enginesLoading && !!target && !!choice;
   const next = nextToSend(queue, { active: !!active, sending, paused, lastStatus, ready });
   // Départ automatique : un seul message à la fois, par le même chemin que l'envoi d'Antoine (sendLock en garde-fou).
   useEffect(() => {
@@ -988,9 +1029,12 @@ function ChatViewInner({
                     label="Supprimer la discussion"
                     onConfirm={async () => {
                       try {
+                        gone.current = true;
                         await deleteChat(chat.id);
+                        screenCache.set(chatSnapshotKey(chat.id), null, cacheTicket);
                         router.replace('/atelier/discussions');
                       } catch (e) {
+                        gone.current = false;
                         setError(errorMessage(e));
                       }
                     }}
@@ -1027,7 +1071,7 @@ function ChatViewInner({
             if (m.kind === 'event') return <AutoNoteMemo key={key} message={m} />;
             if (reactionOnly.has(m.id)) return null;
             // Jamais sur un message automatique, une session de travail, ni pendant une réponse (voir canEditMessage).
-            const canEdit = !local && !readOnly && !!chat && !!target && !!choice && !active && !sending && canEditMessage(chat, m, messages);
+            const canEdit = synced && !local && !readOnly && !!chat && !!target && !!choice && !active && !sending && canEditMessage(chat, m, messages);
             const editing = canEdit && editingId === m.id;
             return (
               <MessageEntrance key={key} known={known} ids={[key, m.id]} mine={m.role === 'user'}>
@@ -1054,10 +1098,11 @@ function ChatViewInner({
                   reaction={reactions.get(m.id)}
                   answer={readOnly || !questionById.has(m.id) ? undefined : answerProps}
                   given={givenFor(m.id)}
-                  previews={optimistic.previews}
+                  previews={m.attachments?.length ? optimistic.previews : undefined}
+                  hidden={!screenActive && m.status === 'running'}
                   failed={local?.state === 'failed'}
-                  onRetry={local ? () => retry(local) : undefined}
-                  onDiscard={local ? () => discard(local) : undefined}
+                  onRetry={local?.state === 'failed' ? () => retry(local) : undefined}
+                  onDiscard={local?.state === 'failed' ? () => discard(local) : undefined}
                 />
               </MessageEntrance>
             );
@@ -1074,7 +1119,7 @@ function ChatViewInner({
               <Pressable
                 role="button"
                 aria-label={fresh ? 'Nouveau message, descendre en bas' : 'Descendre en bas'}
-                onPress={() => goToEnd(true)}
+                onPress={() => goToEnd(!reducedMotion)}
                 style={({ pressed }) => [
                   styles.jump,
                   { backgroundColor: theme.backgroundElement, borderColor: theme.border },
@@ -1124,7 +1169,7 @@ function ChatViewInner({
               active={!!active}
               sending={sending}
               hasFiles={files.length > 0}
-              ready={pending.length === 0 && (!!target || !!active || sending)}
+              ready={pending.length === 0 && ((synced && !!target) || !!active || sending)}
               disabled={!chat}
               files={files}
               pending={pending}
@@ -1188,6 +1233,15 @@ function ChatViewInner({
 const ReportCardMemo = memo(ReportCard);
 const AutoNoteMemo = memo(AutoNote);
 
+/** Comme la comparaison par défaut, sauf la réponse donnée : l'objet est recréé à chaque fois, son contenu compte. */
+function sameBubble<P extends { given?: GivenAnswer }>(a: P, b: P): boolean {
+  return (Object.keys(b) as (keyof P)[]).every((k) =>
+    k === 'given'
+      ? a.given?.choice === b.given?.choice && a.given?.state === b.given?.state && a.given?.error === b.given?.error
+      : Object.is(a[k], b[k]),
+  );
+}
+
 /** Une bulle ne se redessine que si son message ou ses réglages changent : pendant qu'une réponse s'écrit, seule la dernière bouge. */
 const Bubble = memo(function Bubble({
   message,
@@ -1201,12 +1255,15 @@ const Bubble = memo(function Bubble({
   answer,
   given,
   previews,
+  hidden,
   failed,
   onRetry,
   onDiscard,
   onEdit,
   edit,
 }: {
+  /** Réponse en cours sur un écran caché : l'écriture lettre par lettre attend. */
+  hidden?: boolean;
   message: ChatMessage;
   /** Présent seulement si ce message d'Antoine peut être modifié. */
   onEdit?: (messageId: string) => void;
@@ -1244,7 +1301,7 @@ const Bubble = memo(function Bubble({
   const copyText = messageCopyText(message);
   const mine = message.role === 'user';
   const status = message.status;
-  const { content, revealing } = useRevealedText(message.content ?? '', !mine && status === 'running');
+  const { content, revealing } = useRevealedText(message.content ?? '', !mine && status === 'running', !hidden);
   const writing = status === 'running' || revealing;
   // Tant que rien n'est écrit, trois points animés tiennent la place de la première ligne.
   let waiting: string | null = null;
@@ -1369,7 +1426,7 @@ const Bubble = memo(function Bubble({
       </View>
     </Pressable>
   );
-});
+}, sameBubble);
 
 /** Texte de l'IA : les blocs de code (et surtout les prompts pour Claude Code) ont un bouton Copier. */
 function MessageContent({ text, writing }: { text: string; writing: boolean }) {

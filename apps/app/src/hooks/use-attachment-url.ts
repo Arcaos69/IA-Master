@@ -35,27 +35,26 @@ export function useAttachmentUrl(path: string, preview?: string, enabled = true)
   return fetched?.path === path ? fetched.url : null;
 }
 
-/** Dimensions déjà lues, par adresse : la photo ne change pas de taille au deuxième affichage. */
+/** Dimensions déjà lues, par pièce jointe (l'adresse signée change) : la place est réservée dès le deuxième affichage. */
 const sizes = new Map<string, { width: number; height: number }>();
 
-/** Dimensions d'une image (null tant qu'elles sont inconnues). */
-export function useImageSize(uri: string | null): { width: number; height: number } | null {
-  const [read, setRead] = useState<{ uri: string; width: number; height: number } | null>(null);
+/** Dimensions d'une image (null tant qu'elles sont inconnues). `key` : chemin de la pièce jointe. */
+export function useImageSize(uri: string | null, key: string): { width: number; height: number } | null {
+  const [read, setRead] = useState<{ key: string; width: number; height: number } | null>(null);
   useEffect(() => {
-    if (!uri || sizes.has(uri)) return;
+    if (!uri || sizes.has(key)) return;
     let live = true;
     Image.getSize(
       uri,
       (width, height) => {
-        sizes.set(uri, { width, height });
-        if (live) setRead({ uri, width, height });
+        sizes.set(key, { width, height });
+        if (live) setRead({ key, width, height });
       },
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [uri]);
-  if (!uri) return null;
-  return sizes.get(uri) ?? (read?.uri === uri ? read : null);
+  }, [uri, key]);
+  return sizes.get(key) ?? (read?.key === key ? read : null);
 }

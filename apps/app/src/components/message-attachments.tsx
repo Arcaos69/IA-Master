@@ -84,7 +84,7 @@ function SinglePhoto({
   onPress: () => void;
 }) {
   const url = useAttachmentUrl(photo.path, preview);
-  const dims = useImageSize(url);
+  const dims = useImageSize(url, photo.path);
   const size = photoSize(dims?.width, dims?.height, maxWidth);
   return <Photo uri={url} name={photo.name} width={size.width} height={size.height} label={`Ouvrir la photo ${photo.name}`} onPress={onPress} />;
 }
