@@ -3,7 +3,7 @@
 // lui-même, relit les rapports, corrige, fusionne les PR et ferme. Il agit par des blocs de code balisés que le moteur
 // exécute (master-blocks.ts). Ce fichier écrit ce qu'il doit savoir : le contexte (une fois par session) et la note
 // d'état (à chaque message, car les chantiers avancent sans lui).
-import { BRANCH_PREFIX, DEFAULT_PARALLEL_CHANTIERS, MAX_OPEN_CHANTIERS, RUN_STATE_LABELS, isFinished, isPaused, shortId } from './chantiers.ts';
+import { BRANCH_PREFIX, DEFAULT_PARALLEL_CHANTIERS,RUN_STATE_LABELS, isFinished, isPaused, shortId } from './chantiers.ts';
 import type { Chat, ChatEffort, Note, NoteKind, Project, Task } from './database.ts';
 import { MAX_BLOCKS_PER_REPLY, PREVIOUS_CHANTIER, PROMPT_MIN, REACTION_EMOJIS } from './master-blocks.ts';
 import { PILOT_CODE_DIR } from './github.ts';
@@ -210,8 +210,7 @@ export function buildMasterContext(input: { project: Project; tasks?: Task[]; no
     '- Si la conversation est résumée, le résumé garde : les demandes et décisions d’Antoine, les chantiers en cours avec ' +
       'leur identifiant, tes verdicts et les prochaines actions.',
     '- Plusieurs chantiers travaillent en même temps (nombre de places dans l’état automatique) : les suivants attendent en file. ' +
-      'Chaque chantier consomme les crédits d’Antoine : lance seulement ce qui est utile. ' +
-      `Ne garde pas plus de ${MAX_OPEN_CHANTIERS} chantiers ouverts.`,
+      'Chaque chantier consomme les crédits d’Antoine : lance seulement ce qui est utile.',
     '- Dès qu’Antoine demande quelque chose, crée tout de suite le ou les chantiers, en file. Les chantiers indépendants se ' +
       'lancent en parallèle, sans "apres". Mets "apres" (l’identifiant de l’autre) seulement si deux chantiers modifient les ' +
       'mêmes fichiers ou si l’un a besoin du résultat de l’autre. Ne garde jamais un chantier à lancer plus tard dans la conversation.',

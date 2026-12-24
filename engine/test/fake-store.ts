@@ -90,6 +90,7 @@ export function memoryStore(engineId = 'engine-1') {
           .filter((t) => t.engine_id === engineId && states.includes(t.run_state) && (!updatedSince || t.updated_at >= updatedSince))
           .map(cloneTask),
       ),
+    taskSummaries: (ids) => Promise.resolve(ids.filter((id) => tasks.has(id)).map((id) => cloneTask(tasks.get(id)!))),
     taskStates: (ids) => Promise.resolve(Object.fromEntries(ids.filter((id) => tasks.has(id)).map((id) => [id, tasks.get(id)!.run_state]))),
     pausedTaskIds: (ids) => Promise.resolve(new Set(ids.filter((id) => !!tasks.get(id)?.paused_at))),
     createTask: (t: NewTask) => Promise.resolve(cloneTask(addTask({ ...t, status: 'in_progress', run_state: 'queued', attempt: 0 }))),

@@ -48,8 +48,6 @@ export const DEFAULT_PARALLEL_CHANTIERS = 2;
 export const PARALLEL_CHANTIERS_CEILING = 8;
 /** Places de base d'une grande machine, ouvertes sans mesure. Au-delà, chaque place se gagne (chantierSlots). */
 export const BASE_CHANTIERS = 3;
-/** Chantiers non terminés par projet : au-delà, le Master doit d'abord en finir (garde-fou contre un emballement). */
-export const MAX_OPEN_CHANTIERS = 12;
 
 // ---------------------------------------------------------------------------
 // Passages permis (machine d'états)
@@ -78,7 +76,7 @@ export function isFinished(state: RunState): boolean {
   return state === 'merged' || state === 'closed' || state === 'cancelled';
 }
 
-/** Le chantier occupe une place ou attend son tour (il occupe une place ou compte dans le plafond). */
+/** Le chantier occupe une place ou attend son tour (il n'est pas terminé). */
 export function isOpen(state: RunState): boolean {
   return !isFinished(state);
 }

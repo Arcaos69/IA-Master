@@ -11,7 +11,6 @@ import {
   findChantier,
   isFinished,
   type MasterBlock,
-  MAX_OPEN_CHANTIERS,
   noteText,
   parseMasterBlocks,
   parseRepoUrl,
@@ -37,7 +36,7 @@ export type ActionDeps = {
   newId?: () => string;
 };
 
-/** Chantiers qui comptent dans le plafond : ceux qui travaillent, attendent ou ont besoin d'une décision (pas les anciennes parties). */
+/** Chantiers ouverts : ceux qui travaillent, attendent ou ont besoin d'une décision (pas les anciennes parties). */
 const ACTIVE: readonly RunState[] = ['queued', 'running', 'reported', 'merging', 'failed'];
 /** Après autant de réponses de suite dont des actions échouent, le moteur n'en renvoie plus tout seul au Master. */
 const MAX_FAILING_TURNS = 3;
@@ -101,9 +100,6 @@ async function createChantier(deps: ActionDeps, projectId: string, block: Extrac
     after = r.task;
   }
   const active = tasks.filter((t) => ACTIVE.includes(t.run_state));
-  if (active.length >= MAX_OPEN_CHANTIERS) {
-    return refused('chantier', `Il y a déjà ${active.length} chantiers ouverts (${MAX_OPEN_CHANTIERS} au maximum) : termine ou ferme-en avant d’en lancer un autre.`);
-  }
   const twin = active.find((t) => t.title.trim().toLowerCase() === block.titre.trim().toLowerCase());
   if (twin) {
     return refused('chantier', `Un chantier ${label(twin)} est déjà ouvert (${RUN_STATE_LABELS[twin.run_state].toLowerCase()}) : utilise « corriger » pour le relancer, ou choisis un autre titre.`, twin.id);

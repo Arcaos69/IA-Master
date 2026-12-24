@@ -422,10 +422,11 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
    * ou fermé, et ne bloquent pas les suivants. Si X est abandonné ou a échoué, le chantier reste en file avec l'explication
    * et le Master est prévenu une seule fois. Renvoie les chantiers qui peuvent démarrer.
    */
-  async function withoutWaiting(queued: readonly TaskSummary[]): Promise<{ ready: TaskSummary[]; waiting: TaskSummary[]; deps: ReadonlyMap<string, Task | null> }> {
+  async function withoutWaiting(queued: readonly TaskSummary[]): Promise<{ ready: TaskSummary[]; waiting: TaskSummary[]; deps: ReadonlyMap<string, TaskSummary | null> }> {
     const ids = [...new Set(queued.map((t) => t.depends_on).filter((id): id is string => !!id))];
-    const deps = new Map<string, Task | null>();
-    for (const id of ids) deps.set(id, await store.task(id));
+    // Lecture groupée et légère : la file peut être longue, et elle est relue toutes les 10 s.
+    const found = new Map((await store.taskSummaries(ids)).map((t) => [t.id, t]));
+    const deps = new Map<string, TaskSummary | null>(ids.map((id) => [id, found.get(id) ?? null]));
     const { ready, waiting, abandoned } = splitByDependency(queued, deps);
     const stuck = new Set(abandoned.map((a) => a.task.id));
     for (const id of [...dependencyTold]) if (!stuck.has(id)) dependencyTold.delete(id);
@@ -457,10 +458,10 @@ export function createChantierManager(deps: ManagerDeps): ChantierManager {
    * rapport : Antoine est prévenu (le texte est posé en « attention » du chantier rapporté, ce qui déclenche la
    * notification « À toi de jouer » existante) et le Master est réveillé une fois. Zéro appel d'IA tant que rien n'est bloqué.
    */
-  async function stalledQueueTick(waiting: readonly TaskSummary[], waited: ReadonlyMap<string, Task | null>): Promise<void> {
+  async function stalledQueueTick(waiting: readonly TaskSummary[], waited: ReadonlyMap<string, TaskSummary | null>): Promise<void> {
     if (waiting.length === 0 || running.size > 0 || watches.size > 0) return;
     const stallMs = deps.stallMs ?? STALL_MS;
-    const pool = [...waiting, ...[...waited.values()].filter((t): t is Task => !!t)].filter(
+    const pool = [...waiting, ...[...waited.values()].filter((t): t is TaskSummary => !!t)].filter(
       (t) => !(t.run_state === 'reported' && (stallAlerted.has(stallKey(t)) || t.attention.startsWith(STALLED_QUEUE_PREFIX))),
     );
     const found = findStalledQueue(pool, now(), stallMs);

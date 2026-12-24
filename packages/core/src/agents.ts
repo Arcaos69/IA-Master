@@ -2,7 +2,6 @@
 // tâches (chantiers) et les messages (sessions de travail, conversation du Master) en capacité, cartes, colonnes,
 // totaux de tokens et frise chronologique. Rien n'est inventé : une information absente reste null.
 import {
-  MAX_OPEN_CHANTIERS,
   DEFAULT_PARALLEL_CHANTIERS,
   RUN_STATE_LABELS,
   abandonedDependencyMessage,
@@ -146,7 +145,7 @@ export function wallTopBrick(rows: readonly WallRow[]): string | null {
 // Capacité
 // ---------------------------------------------------------------------------
 
-/** Les mêmes états que le moteur compte pour le plafond de 12 (master-actions.ts, ACTIVE) : un brouillon n'est pas ouvert. */
+/** Les mêmes états que le moteur tient pour ouverts (master-actions.ts, ACTIVE) : un brouillon n'est pas ouvert. */
 const COUNTED_OPEN: readonly RunState[] = ['queued', 'running', 'reported', 'merging', 'failed'];
 
 export type Capacity = {
@@ -157,35 +156,21 @@ export type Capacity = {
   queued: number;
   /** Chantiers ouverts (en file, en cours, à relire, en fusion, en échec), tous projets confondus. */
   open: number;
-  /** Plus grand nombre de chantiers ouverts dans un seul projet : c'est lui que le plafond de 12 limite. */
-  busiestProject: number;
-  maxOpen: number;
 };
 
 export function summarizeCapacity(
-  tasks: readonly Pick<Task, 'run_state' | 'project_id'>[],
+  tasks: readonly Pick<Task, 'run_state'>[],
   maxParallel: number = DEFAULT_PARALLEL_CHANTIERS,
 ): Capacity {
-  const perProject = new Map<string, number>();
   let running = 0;
   let queued = 0;
   let open = 0;
   for (const t of tasks) {
     if (t.run_state === 'running') running += 1;
     if (t.run_state === 'queued') queued += 1;
-    if (COUNTED_OPEN.includes(t.run_state)) {
-      open += 1;
-      perProject.set(t.project_id, (perProject.get(t.project_id) ?? 0) + 1);
-    }
+    if (COUNTED_OPEN.includes(t.run_state)) open += 1;
   }
-  return {
-    running,
-    maxParallel,
-    queued,
-    open,
-    busiestProject: Math.max(0, ...perProject.values()),
-    maxOpen: MAX_OPEN_CHANTIERS,
-  };
+  return { running, maxParallel, queued, open };
 }
 
 // ---------------------------------------------------------------------------
