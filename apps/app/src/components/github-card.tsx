@@ -1,11 +1,12 @@
 import { GITHUB_DEVICE_PAGE } from '@ia-master/core';
 import * as Clipboard from 'expo-clipboard';
 import { useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { Touchable } from '@/components/ui/touchable';
 import { Accent, Fonts, Radius, Spacing, Tap } from '@/constants/theme';
 import { useGithub } from '@/hooks/use-github';
 import { useGithubConnect } from '@/hooks/use-github-connect';
@@ -16,7 +17,7 @@ import { errorMessage } from '@/lib/errors';
 /** « GitHub » : relie le GitHub d'Antoine par un code à taper sur github.com (aucun mot de passe, aucune clé). */
 export function GithubCard() {
   const theme = useTheme();
-  const status = useGithub(githubStatus);
+  const status = useGithub(githubStatus, 'github-status');
   const connect = useGithubConnect(() => {
     status.reload();
   });
@@ -59,9 +60,9 @@ export function GithubCard() {
       {waiting ? (
         <View style={styles.steps}>
           <ThemedText type="small">1. Ouvre la page de GitHub où l’on tape le code :</ThemedText>
-          <Pressable role="link" onPress={() => openUrl(waiting.verification_uri || GITHUB_DEVICE_PAGE)} style={Tap}>
+          <Touchable role="link" onPress={() => openUrl(waiting.verification_uri || GITHUB_DEVICE_PAGE)} style={Tap}>
             <ThemedText type="linkPrimary">Ouvrir github.com/login/device</ThemedText>
-          </Pressable>
+          </Touchable>
           <ThemedText type="small">2. Tape ce code, puis valide :</ThemedText>
           <View style={[styles.codeBox, { borderColor: Accent.primary, backgroundColor: theme.background }]}>
             <ThemedText
@@ -85,11 +86,11 @@ export function GithubCard() {
               est valable 15 minutes.
             </ThemedText>
           </View>
-          <Pressable role="button" aria-label="Annuler la connexion à GitHub" onPress={connect.cancel} style={Tap}>
+          <Touchable role="button" aria-label="Annuler la connexion à GitHub" onPress={connect.cancel} style={Tap}>
             <ThemedText type="small" style={styles.danger}>
               Annuler
             </ThemedText>
-          </Pressable>
+          </Touchable>
         </View>
       ) : connected ? (
         <>
@@ -170,11 +171,6 @@ export function GithubCard() {
             pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne touche jamais à tes autres branches.
             Les droits demandés à GitHub comprennent la création d’automatisations (GitHub Actions).
           </ThemedText>
-          {status.loading && !status.error && (
-            <ThemedText type="small" themeColor="textSecondary">
-              Vérification…
-            </ThemedText>
-          )}
           {phase.kind === 'expired' && (
             <ThemedText type="small" style={styles.danger}>
               Le code a expiré. Appuie à nouveau sur « Connecter GitHub ».
@@ -185,11 +181,10 @@ export function GithubCard() {
               Tu as refusé l’accès sur GitHub : rien n’a été connecté. Tu peux recommencer quand tu veux.
             </ThemedText>
           )}
-          {!status.loading && (
-            <View style={styles.row}>
-              <Button label="Connecter GitHub" loading={phase.kind === 'starting'} onPress={connect.start} />
-            </View>
-          )}
+          {/* Le bouton tient sa place dès le début (roue pendant la vérification) : la carte ne saute pas. */}
+          <View style={styles.row}>
+            <Button label="Connecter GitHub" loading={status.loading || phase.kind === 'starting'} onPress={connect.start} />
+          </View>
         </>
       )}
 

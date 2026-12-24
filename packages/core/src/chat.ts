@@ -228,6 +228,70 @@ export function chatSnapshot(chat: Chat, messages: readonly ChatMessage[], older
   return { chat, messages: kept, older: Math.max(0, older) + messages.length - kept.length };
 }
 
+/** Nombre de messages gardés sur l'appareil par discussion : ce que l'écran montre à l'ouverture. */
+export const STORED_MESSAGES = 20;
+/** En caractères, par discussion : au-delà, les messages les plus anciens ne sont pas gardés. */
+export const STORED_CHAT_CHARS = 100_000;
+
+/**
+ * Ce qu'on écrit sur l'appareil d'une discussion (null : rien). Seuls les champs nommés ici sont gardés : ni contexte,
+ * ni session d'une IA, ni consommation. Une réponse pas terminée est écartée (elle paraîtrait figée). La date de mise à
+ * jour des messages est vidée : la relecture du serveur les remplace toujours.
+ */
+export function storedChatSnapshot(value: unknown): ChatSnapshot | null {
+  const v = value as ChatSnapshot | null | undefined;
+  if (!v?.chat || !Array.isArray(v.messages)) return null;
+  const c = v.chat;
+  const chat: Chat = {
+    id: c.id,
+    owner_id: '',
+    project_id: c.project_id,
+    task_id: c.task_id,
+    title: c.title,
+    engine_id: c.engine_id,
+    profile_id: c.profile_id,
+    model: c.model,
+    kind: c.kind,
+    effort: c.effort,
+    system_context: '',
+    sessions: {},
+    created_at: c.created_at,
+    updated_at: c.updated_at,
+  };
+  // En attente, en cours ou arrêt demandé : la réponse aura changé à la réouverture.
+  const finished = v.messages.filter((m) => FINISHED_STATUSES.includes(m.status));
+  const messages = finished.slice(-STORED_MESSAGES).map(
+    (m): ChatMessage => ({
+      id: m.id,
+      owner_id: '',
+      chat_id: m.chat_id,
+      role: m.role,
+      kind: m.kind,
+      content: m.content,
+      status: m.status,
+      engine_id: m.engine_id,
+      profile_id: m.profile_id,
+      model: m.model,
+      error: m.error,
+      notice: m.notice,
+      usage: null,
+      attachments: (m.attachments ?? []).map(({ path, name, type, size }) => ({ path, name, type, size })),
+      chantier_id: m.chantier_id,
+      actions: (m.actions ?? []).map(({ kind, status, message, chantier_id }) => ({ kind, status, message, chantier_id })),
+      edited_at: m.edited_at,
+      created_at: m.created_at,
+      updated_at: '',
+    }),
+  );
+  let older = v.older + finished.length - messages.length;
+  let size = JSON.stringify(messages).length;
+  while (messages.length > 0 && size > STORED_CHAT_CHARS) {
+    size -= JSON.stringify(messages.shift()).length + 1;
+    older += 1;
+  }
+  return messages.length > 0 ? { chat, messages, older } : null;
+}
+
 /** Relit une valeur du cache : elle n'est utilisée que si elle a la bonne forme et vient bien de cette discussion. */
 export function readChatSnapshot(value: unknown, chatId: string): ChatSnapshot | null {
   const v = value as Partial<ChatSnapshot> | null | undefined;

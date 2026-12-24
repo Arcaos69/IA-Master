@@ -21,6 +21,7 @@ import {
   topSmoker,
   wallTopBrick,
   type WallRow,
+  elapsedTextAt,
   formatSpan,
   formatTokens,
   fusionWall,
@@ -301,6 +302,20 @@ type FixtureTask = ReturnType<typeof fixtureTask>;
 const NOW = T0 + 100 * 60_000;
 const cardsOf = (tasks: FixtureTask[]) => buildCards({ tasks, chats: [], messages: [] }, { now: NOW });
 const stageOf = (tasks: FixtureTask[]) => buildStage(cardsOf(tasks));
+
+test('elapsedTextAt : la même phrase que des cartes reconstruites à cette heure, sans les reconstruire', () => {
+  const tasks = [
+    fixtureTask({ id: 'run', run_state: 'running', updated_at: at(20) }),
+    fixtureTask({ id: 'wait', run_state: 'queued', queued_at: at(10), updated_at: at(10) }),
+    fixtureTask({ id: 'bad', run_state: 'failed', updated_at: at(27) }),
+  ];
+  const later = NOW + 75 * 60_000;
+  const fresh = buildCards({ tasks, chats: [], messages: [] }, { now: later });
+  for (const card of cardsOf(tasks)) {
+    const expected = card.state === 'failed' ? card.elapsedText : fresh.find((c) => c.id === card.id)!.elapsedText;
+    assert.equal(elapsedTextAt(card, NOW, later), expected);
+  }
+});
 
 test('buildStage : stations, rang dans la file, chantiers qui restent des personnages', () => {
   const stage = stageOf([

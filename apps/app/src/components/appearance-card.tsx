@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useThemePreference } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
@@ -22,6 +23,7 @@ export function AppearanceCard() {
           const selected = preference === choice;
           return (
             <Pressable
+              {...WEB_PRESS}
               key={choice}
               role="radio"
               accessibilityRole="radio"
@@ -57,6 +59,6 @@ const styles = StyleSheet.create({
     borderRadius: Radius.small,
     borderWidth: 1,
   },
-  pressed: { opacity: 0.7 },
+  pressed: PRESSED.soft,
   label: { fontFamily: Fonts.medium, fontSize: 14 },
 });

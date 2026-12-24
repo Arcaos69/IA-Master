@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { chatSnapshot, chatSnapshotKey, mergeMessages, readChatSnapshot, STORED_CHAT_CHARS, STORED_MESSAGES } from './chat.ts';
+import type { Chat, ChatMessage, ChatMessageStatus } from './database.ts';
 import { createScreenCache, SCREEN_CACHE_STORAGE_KEY, type ScreenCacheOptions } from './screen-cache.ts';
 
 test('garde les données d’un compte connecté', () => {
@@ -97,10 +99,10 @@ test('la déconnexion efface l’appareil, même dès le lancement', () => {
 
 test('un format ancien ou un contenu abîmé est ignoré', () => {
   for (const raw of [
-    '{"format":0,"owner":"a","entries":[["projects",1,[1]]]}',
-    '{"format":1,"owner":"a","entr',
+    '{"format":1,"owner":"a","entries":[["projects",1,[1]]]}',
+    '{"format":2,"owner":"a","entr',
     'null',
-    '{"format":1,"owner":"a","entries":[null,[3],["projects","hier",[1]]]}',
+    '{"format":2,"owner":"a","entries":[null,[3],["projects","hier",[1]]]}',
   ]) {
     const storage = fakeStorage();
     storage.items.set(SCREEN_CACHE_STORAGE_KEY, raw);
@@ -186,6 +188,117 @@ test('une lecture lente arrivée après un changement de compte n’est pas écr
   cache.flush();
   assert.equal(cache.get('projects'), null);
   assert.equal(storage.items.size, 0);
+});
+
+const chatOf = (id: string) =>
+  ({ id, title: 'Titre', system_context: 'contexte-interdit', sessions: { claude: 'session-interdite' } }) as unknown as Chat;
+
+function message(chatId: string, n: number, extra: Partial<ChatMessage> = {}): ChatMessage {
+  const date = new Date(n * 1000).toISOString();
+  const base = { id: `m${n}`, chat_id: chatId, role: 'assistant', kind: 'text', status: 'done', content: `réponse ${n}` };
+  return { ...base, created_at: date, updated_at: date, ...extra } as ChatMessage;
+}
+
+function discussion(id: string, messages: ChatMessage[], older = 0): [string, unknown] {
+  return [chatSnapshotKey(id), chatSnapshot(chatOf(id), messages, older)];
+}
+
+const reread = (storage: ReturnType<typeof fakeStorage>, id: string, account = 'a') =>
+  readChatSnapshot(reopen(storage, account).get(chatSnapshotKey(id)), id);
+
+test('une discussion est relue après un redémarrage, bornée aux derniers messages', () => {
+  const messages = Array.from({ length: 30 }, (_, i) => message('c', i + 1));
+  const storage = saved([discussion('c', messages, 5)]);
+  const read = reread(storage, 'c')!;
+  assert.equal(read.chat.title, 'Titre');
+  assert.equal(read.messages.length, STORED_MESSAGES);
+  assert.equal(read.messages.at(-1)!.content, 'réponse 30');
+  assert.equal(read.older, 5 + 30 - STORED_MESSAGES);
+  // La relecture du serveur remplace toujours la copie gardée, même de même date.
+  assert.equal(mergeMessages(read.messages, messages, true).at(-1)!.updated_at, messages.at(-1)!.updated_at);
+  assert.equal(reread(storage, 'c', 'b'), null);
+  assert.equal(storage.items.size, 0);
+});
+
+test('d’une discussion, seuls les champs affichés sont écrits', () => {
+  const extra = {
+    owner_id: 'compte-interdit',
+    usage: { cost_usd: 1 },
+    jeton: 'jeton-interdit',
+    attachments: [{ path: 'u/c/f.png', name: 'f.png', type: 'image/png', size: 3, url: 'url-signee', content: 'contenu-joint' }],
+    actions: [{ kind: 'question', status: 'done', message: 'Question ?', token: 'action-interdite' }],
+  } as unknown as Partial<ChatMessage>;
+  const storage = saved([discussion('c', [message('c', 1, extra)])]);
+  const raw = storage.items.get(SCREEN_CACHE_STORAGE_KEY)!;
+  for (const word of ['contexte-interdit', 'session-interdite', 'compte-interdit', 'cost_usd', 'jeton', 'url-signee', 'contenu-joint', 'action-interdite'])
+    assert.ok(!raw.includes(word), word);
+  const [read] = reread(storage, 'c')!.messages;
+  assert.equal(read.attachments[0].name, 'f.png');
+  assert.equal(read.actions[0].message, 'Question ?');
+});
+
+test('une réponse en cours n’est pas gardée', () => {
+  const statuses: ChatMessageStatus[] = ['pending', 'running', 'cancel_requested'];
+  for (const status of statuses) {
+    const storage = saved([discussion('c', [message('c', 1, { role: 'user' }), message('c', 2, { status })])]);
+    assert.deepEqual(
+      reread(storage, 'c')!.messages.map((m) => m.id),
+      ['m1'],
+    );
+  }
+  const alone = saved([discussion('c', [message('c', 1, { status: 'running' })])]);
+  assert.equal(reread(alone, 'c'), null);
+});
+
+test('seules les discussions les plus récentes sont gardées, sans chasser les autres données', () => {
+  const values: [string, unknown][] = [['projects', ['p']]];
+  for (let i = 1; i <= 12; i++) values.push(discussion(`c${i}`, [message(`c${i}`, 1)]));
+  const storage = saved(values);
+  assert.equal(reread(storage, 'c4'), null);
+  assert.ok(reread(storage, 'c5') && reread(storage, 'c12'));
+
+  // Huit grosses discussions dépassent leur part : les plus anciennes partent, les projets restent.
+  const content = 'x'.repeat(30_000);
+  const heavy: [string, unknown][] = [['projects', ['p']]];
+  for (let i = 1; i <= 8; i++) heavy.push(discussion(`c${i}`, [1, 2, 3].map((n) => message(`c${i}`, n, { content }))));
+  const full = saved(heavy, fakeStorage(), { maxChars: 100 });
+  assert.ok(full.items.get(SCREEN_CACHE_STORAGE_KEY)!.length < 500_000);
+  assert.deepEqual(reopen(full).get('projects'), ['p']);
+  assert.equal(reread(full, 'c1'), null);
+  assert.ok(reread(full, 'c8'));
+});
+
+test('une discussion trop grosse perd ses messages les plus anciens', () => {
+  const content = 'x'.repeat(STORED_CHAT_CHARS / 2);
+  const storage = saved([discussion('c', [1, 2, 3].map((n) => message('c', n, { content })))]);
+  const read = reread(storage, 'c')!;
+  assert.deepEqual(
+    read.messages.map((m) => m.id),
+    ['m3'],
+  );
+  assert.equal(read.older, 2);
+});
+
+test('une réponse qui s’écrit ne réécrit pas l’appareil', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const storage = fakeStorage();
+  const write = t.mock.method(storage, 'setItem');
+  const cache = createScreenCache({ storage });
+  cache.setOwner('a');
+  const show = (id: string, content: string, status: ChatMessageStatus) => {
+    const [key, value] = discussion(id, [message(id, 1, { role: 'user' }), message(id, 2, { content, status })]);
+    cache.set(key, value, cache.ticket());
+    t.mock.timers.tick(1_000);
+  };
+  show('c', 'Bon', 'running');
+  show('c', 'Bonjour', 'running');
+  assert.equal(write.mock.callCount(), 1);
+  show('c', 'Bonjour.', 'done');
+  assert.equal(write.mock.callCount(), 2);
+  // Rouvrir une autre discussion puis celle-ci change leur ordre : c'est écrit.
+  show('d', 'Salut', 'done');
+  show('c', 'Bonjour.', 'done');
+  assert.equal(write.mock.callCount(), 4);
 });
 
 test('les écritures sont groupées et différées', (t) => {

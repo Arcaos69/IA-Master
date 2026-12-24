@@ -4,6 +4,7 @@ import { formatEstimateAt, waitingCards, type AgentCard, type WaitInfo } from '@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { useElapsedText } from '@/components/agents-parts';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -16,12 +17,15 @@ export type WaitingProps = {
   /** Début estimé de chaque chantier (calcul local) et minute courante. */
   estimates?: ReadonlyMap<string, { startAt: number; endAt: number }>;
   clock?: number;
+  /** Heure à laquelle les cartes ont été construites, pour faire courir les durées. */
+  builtAt: number;
+  stale?: boolean;
   onOpen: (id: string) => void;
   /** Pourquoi chaque chantier en file n'a pas démarré (queueReasons). */
   reasons: ReadonlyMap<string, WaitInfo>;
 };
 
-export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, onOpen, reasons }: WaitingProps) {
+export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, builtAt, stale, onOpen, reasons }: WaitingProps) {
   const theme = useTheme();
   const waiting = useMemo(() => waitingCards(cards), [cards]);
   // File vide : rien à montrer (la colonne « En file » du Plateau dit déjà « vide »).
@@ -66,7 +70,7 @@ export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, on
                 </ThemedText>
               ) : null}
               <ThemedText type="code" themeColor="textSecondary">
-                {c.elapsedText}
+                <Elapsed card={c} builtAt={builtAt} stale={stale} />
               </ThemedText>
             </View>
           </Pressable>
@@ -74,6 +78,10 @@ export function AgentsWaiting({ cards, projectNames, multi, estimates, clock, on
       })}
     </View>
   );
+}
+
+function Elapsed({ card, builtAt, stale }: { card: AgentCard; builtAt: number; stale?: boolean }) {
+  return useElapsedText(card, builtAt, stale);
 }
 
 const styles = StyleSheet.create({

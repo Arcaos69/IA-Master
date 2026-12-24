@@ -11,6 +11,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useVoicePreferences } from '@/hooks/use-voice-preferences';
@@ -62,6 +63,7 @@ export function VoiceCard() {
 
   const option = (key: string, label: string, selected: boolean, onPress: () => void) => (
     <Pressable
+      {...WEB_PRESS}
       key={key}
       role="radio"
       accessibilityRole="radio"
@@ -110,6 +112,7 @@ export function VoiceCard() {
       </View>
 
       <Pressable
+        {...WEB_PRESS}
         role="button"
         aria-label={playing ? 'Arrêter l’écoute' : 'Écouter la voix'}
         onPress={listen}
@@ -133,6 +136,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   listen: { alignSelf: 'flex-start' },
-  pressed: { opacity: 0.7 },
+  pressed: PRESSED.soft,
   label: { fontFamily: Fonts.medium, fontSize: 14 },
 });

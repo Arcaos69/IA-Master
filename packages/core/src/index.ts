@@ -48,3 +48,4 @@ export * from './agent-style.ts';
 export * from './screen-cache.ts';
 export * from './reuse-unchanged.ts';
 export * from './grid-paint.ts';
+export * from './optimistic.ts';

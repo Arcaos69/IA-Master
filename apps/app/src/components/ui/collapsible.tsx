@@ -5,6 +5,7 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Spacing, Radius } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -15,6 +16,9 @@ export function Collapsible({ children, title }: PropsWithChildren & { title: st
   return (
     <ThemedView>
       <Pressable
+        {...WEB_PRESS}
+        role="button"
+        aria-expanded={isOpen}
         style={({ pressed }) => [styles.heading, pressed && styles.pressedHeading]}
         onPress={() => setIsOpen((value) => !value)}>
         <ThemedView type="backgroundElement" style={styles.button}>
@@ -47,9 +51,7 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
     minHeight: 44,
   },
-  pressedHeading: {
-    opacity: 0.7,
-  },
+  pressedHeading: PRESSED.soft,
   button: {
     width: Spacing.four,
     height: Spacing.four,

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Spacing } from '@/constants/theme';
 
 /**
@@ -39,6 +40,7 @@ export function ConfirmDelete({
 
   return (
     <Pressable
+      {...WEB_PRESS}
       onPress={press}
       disabled={busy}
       role="button"
@@ -58,5 +60,5 @@ export function ConfirmDelete({
 
 const styles = StyleSheet.create({
   button: { paddingVertical: Spacing.two, paddingHorizontal: Spacing.two, minHeight: 44, minWidth: 44, justifyContent: 'center' },
-  pressed: { opacity: 0.6 },
+  pressed: PRESSED.soft,
 });

@@ -6,8 +6,9 @@ import { useAsync } from '@/hooks/use-async';
 import { supabase } from '@/lib/supabase';
 
 /** Écrans à relire après un changement de focus ou d'Urgence (les onglets restent montés). */
-const listeners = new Set<() => void>();
-const changed = () => listeners.forEach((listener) => listener());
+const listeners = new Set<() => Promise<unknown>>();
+// Attendu par les enregistrements : le bouton reste en cours tant que l'écran n'a pas relu ce qui est enregistré.
+const changed = () => Promise.all([...listeners].map((listener) => listener()));
 
 function client() {
   if (!supabase) throw new Error('Supabase n’est pas configuré');
@@ -37,7 +38,7 @@ export async function saveFocus(profileId: string | null, until: Date | null): P
   const columns = { focus_profile_id: profileId, focus_until: profileId && until ? until.toISOString() : null };
   const { error } = await client().from('ai_choices').upsert(columns, { onConflict: 'owner_id' });
   if (error) throw error;
-  changed();
+  await changed();
 }
 
 /**
@@ -56,7 +57,7 @@ export async function saveUrgence(active: boolean, until: Date | null): Promise<
     throw new Error('Le mode Urgence n’est pas encore disponible : la migration de la base n’est pas appliquée.');
   }
   if (error) throw error;
-  changed();
+  await changed();
 }
 
 /** Mon choix d'IA, relu à la demande. `enabled` faux : rien n'est chargé (écrans qui n'en ont pas besoin). */
@@ -66,7 +67,7 @@ export function useAiChoice(enabled = true) {
   const { reload } = result;
   useEffect(() => {
     if (!enabled) return;
-    const listener = () => void reload();
+    const listener = () => reload();
     listeners.add(listener);
     return () => void listeners.delete(listener);
   }, [enabled, reload]);
