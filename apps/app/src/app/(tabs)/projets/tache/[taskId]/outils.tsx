@@ -11,19 +11,22 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { Link, Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useState } from 'react';
-import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, Platform, StyleSheet, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
 import { StartChatButton } from '@/components/start-chat-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Button } from '@/components/ui/button';
+import { AsyncButton, Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
+import { Skeleton } from '@/components/ui/skeleton';
 import { TextField } from '@/components/ui/text-field';
+import { Touchable } from '@/components/ui/touchable';
 import { OFFICIAL_APPS } from '@/constants/official-apps';
 import { Accent, LinkTap, Spacing, Radius, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
+import { useOptimisticSave } from '@/hooks/use-optimistic-save';
 import {
   deleteTask,
   getProject,
@@ -60,7 +63,7 @@ async function loadTaskBundle(taskId: string) {
 
 export default function TacheScreen() {
   const { taskId } = useLocalSearchParams<{ taskId: string }>();
-  const bundle = useAsync(useCallback(() => loadTaskBundle(taskId), [taskId]));
+  const bundle = useAsync(useCallback(() => loadTaskBundle(taskId), [taskId]), `outils:${taskId}`);
   const data = bundle.data;
 
   return (
@@ -69,6 +72,7 @@ export default function TacheScreen() {
       back={data ? { href: `/projets/tache/${data.task.id}`, label: 'Retour à la partie' } : undefined}>
       <Stack.Screen options={{ title: 'Autres façons de travailler' }} />
       {bundle.error && <ThemedText style={styles.error}>{bundle.error}</ThemedText>}
+      {!data && !bundle.error && <Skeleton count={3} height={160} />}
       {data && (
         <>
           <ThemedText themeColor="textSecondary">
@@ -122,7 +126,7 @@ function DeletePart({ taskId, projectId }: { taskId: string; projectId: string }
             Supprimer cette partie et ses résultats ?
           </ThemedText>
           <Button variant="secondary" label="Annuler" onPress={() => setConfirm(false)} />
-          <Button variant="outline" label="Supprimer" onPress={remove} />
+          <AsyncButton variant="outline" label="Supprimer" onPress={remove} />
         </>
       ) : (
         <Button variant="secondary" label="Supprimer cette partie" onPress={() => setConfirm(true)} />
@@ -233,10 +237,15 @@ function LaunchViaApi({ task, options, onDone }: { task: Task; options: Recommen
 function Gateway({ prompt }: { prompt: string }) {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
   async function copy() {
     await Clipboard.setStringAsync(prompt);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
   }
 
   function open(url: string) {
@@ -327,15 +336,25 @@ function PasteResult({
 }
 
 function Results({ task, runs, onChange }: { task: Task; runs: Run[]; onChange: () => void }) {
+  const [error, setError] = useState<string | null>(null);
   if (runs.length === 0) return null;
   return (
     <View style={styles.section}>
       <ThemedText type="smallBold">Résultats · {runs.length}</ThemedText>
       {task.run_state === 'draft' && (
         <View style={styles.actionsStart}>
-          <Button label="Marquer terminé" onPress={() => finishChantier(task).then(onChange)} />
+          <AsyncButton
+            label="Marquer terminé"
+            onPress={() => {
+              setError(null);
+              return finishChantier(task)
+                .then(onChange)
+                .catch((e) => setError(errorMessage(e)));
+            }}
+          />
         </View>
       )}
+      {error && <ThemedText style={styles.error}>{error}</ThemedText>}
       {runs.map((run) => (
         <RunCard key={run.id} run={run} onChange={onChange} />
       ))}
@@ -350,8 +369,12 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   const long = run.output.length > PREVIEW;
   const date = new Date(run.created_at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
 
+  // La note s'affiche dès l'appui et revient en arrière si la base la refuse.
+  const rating = useOptimisticSave<number | null>(run.rating);
+
   function rate(value: -1 | 1) {
-    rateRun(run.id, run.rating === value ? null : value).then(onChange);
+    const next = rating.value === value ? null : value;
+    rating.save(next, () => rateRun(run.id, next).then(onChange));
   }
 
   return (
@@ -362,14 +385,19 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <ThemedText selectable>{expanded || !long ? run.output : `${run.output.slice(0, PREVIEW)}…`}</ThemedText>
       <View style={styles.row}>
         {long && (
-          <Pressable role="button" onPress={() => setExpanded(!expanded)} style={Tap}>
+          <Touchable role="button" onPress={() => setExpanded(!expanded)} style={Tap}>
             <ThemedText type="linkPrimary">{expanded ? 'Réduire' : 'Tout afficher'}</ThemedText>
-          </Pressable>
+          </Touchable>
         )}
         <View style={styles.spacer} />
-        <Chip label="👍 Utile" selected={run.rating === 1} onPress={() => rate(1)} aria-label="Résultat utile" />
-        <Chip label="👎 Décevant" selected={run.rating === -1} onPress={() => rate(-1)} aria-label="Résultat décevant" />
+        <Chip label="👍 Utile" selected={rating.value === 1} onPress={() => rate(1)} aria-label="Résultat utile" />
+        <Chip label="👎 Décevant" selected={rating.value === -1} onPress={() => rate(-1)} aria-label="Résultat décevant" />
       </View>
+      {rating.error && (
+        <ThemedText type="small" style={styles.error} aria-live="polite">
+          Note non enregistrée : {rating.error}
+        </ThemedText>
+      )}
     </ThemedView>
   );
 }

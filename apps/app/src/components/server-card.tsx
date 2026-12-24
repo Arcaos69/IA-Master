@@ -8,7 +8,7 @@ import { AiCatalog } from '@/components/ai-catalog';
 import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Button } from '@/components/ui/button';
+import { AsyncButton, Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { Collapsible } from '@/components/ui/collapsible';
 import { TextField } from '@/components/ui/text-field';
@@ -216,8 +216,8 @@ function ServerItem({
       )}
       {online && (
         <View style={styles.row}>
-          <Button variant="secondary" label="Vérifier les comptes" onPress={() => act(() => sendCommand(server.id, 'refresh'))} />
-          <Button variant="secondary" label="Mettre à jour" onPress={() => act(() => sendCommand(server.id, 'update'))} />
+          <AsyncButton variant="secondary" label="Vérifier les comptes" onPress={() => act(() => sendCommand(server.id, 'refresh'))} />
+          <AsyncButton variant="secondary" label="Mettre à jour" onPress={() => act(() => sendCommand(server.id, 'update'))} />
           {[refresh, update].map(
             (c) =>
               c &&
@@ -235,7 +235,7 @@ function ServerItem({
         </ThemedText>
       )}
       {!online && (
-        <Button variant="secondary" label="Retirer ce serveur" onPress={() => act(() => deleteEngine(server.id))} />
+        <AsyncButton variant="secondary" label="Retirer ce serveur" onPress={() => act(() => deleteEngine(server.id))} />
       )}
     </View>
   );
@@ -264,7 +264,7 @@ function ApiRow({
           {profile.ready ? '✓' : '✗'} {profile.label}
         </ThemedText>
         {online && (
-          <Button
+          <AsyncButton
             variant="secondary"
             label="Retirer"
             aria-label={`Retirer ${profile.label}`}
@@ -307,7 +307,7 @@ function ProfileRow({
           {profile.ready ? '✓' : '✗'} {profile.label}
         </ThemedText>
         {online && !active && (
-          <Button
+          <AsyncButton
             variant={profile.ready ? 'secondary' : 'primary'}
             label={profile.ready ? 'Reconnecter' : 'Connecter'}
             onPress={() => act(() => sendCommand(server.id, 'login', profile.id))}
@@ -338,7 +338,7 @@ function ProfileRow({
             placeholder="Code affiché par la page officielle"
           />
           <View style={styles.row}>
-            <Button
+            <AsyncButton
               label="Valider"
               disabled={!code.trim()}
               onPress={() =>
@@ -348,7 +348,7 @@ function ProfileRow({
                 })
               }
             />
-            <Button variant="secondary" label="Annuler" onPress={() => act(() => cancelCommand(login.id))} />
+            <AsyncButton variant="secondary" label="Annuler" onPress={() => act(() => cancelCommand(login.id))} />
           </View>
         </View>
       )}
@@ -496,7 +496,7 @@ function ServerInstall() {
         erreur, annule-le (un serveur pas encore relié ne pourra plus se connecter avec) :
       </ThemedText>
       <View style={styles.row}>
-        <Button variant="secondary" label="Annuler mes scripts non utilisés" onPress={revoke} />
+        <AsyncButton variant="secondary" label="Annuler mes scripts non utilisés" onPress={revoke} />
       </View>
     </View>
   );

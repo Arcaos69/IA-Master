@@ -1,7 +1,7 @@
 import { groupByMonth, reuseUnchanged, RUN_STATE_LABELS, chantierTone, finishedDate } from '@ia-master/core';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { StateDot } from '@/components/chantier-parts';
 import { LazyCreditReportPanel } from '@/components/credit-report-lazy';
@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TextField } from '@/components/ui/text-field';
+import { Touchable } from '@/components/ui/touchable';
 import { Accent, projectColor, Radius, Spacing, Tap, Touch } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useRefreshOnReturn } from '@/hooks/use-refresh';
@@ -188,11 +189,11 @@ const HistoryRow = memo(function HistoryRow({ item }: { item: HistoryItem }) {
   const project = item.projects?.name ?? 'Projet inconnu';
   return (
     <View style={[styles.card, { borderColor: theme.border, backgroundColor: theme.backgroundElement }]}>
-      <Pressable
+      <Touchable
         role="link"
         aria-label={`${item.title}, projet ${project}, ${state}, le ${when}. Ouvrir le chantier.`}
         onPress={() => router.push(`/projets/tache/${item.id}`)}
-        style={({ pressed }) => [styles.main, pressed && styles.pressed]}>
+        style={styles.main}>
         <ThemedText type="smallBold" numberOfLines={3}>
           {item.title}
         </ThemedText>
@@ -208,17 +209,17 @@ const HistoryRow = memo(function HistoryRow({ item }: { item: HistoryItem }) {
             {state} · {when}
           </ThemedText>
         </View>
-      </Pressable>
+      </Touchable>
       {item.pr_url ? (
-        <Pressable
+        <Touchable
           role="link"
           aria-label={`Ouvrir la PR ${item.pr_number ?? ''} sur GitHub`}
           onPress={() => openUrl(item.pr_url)}
-          style={({ pressed }) => [styles.pr, pressed && styles.pressed]}>
+          style={styles.pr}>
           <ThemedText type="label" style={{ color: theme.accentText }}>
             PR{item.pr_number ? ` #${item.pr_number}` : ''}
           </ThemedText>
-        </Pressable>
+        </Touchable>
       ) : null}
     </View>
   );
@@ -235,5 +236,4 @@ const styles = StyleSheet.create({
   swatch: { width: 10, height: 10, borderRadius: 2 },
   flex: { flex: 1, minWidth: 0 },
   pr: { ...Tap, alignItems: 'flex-end' },
-  pressed: { opacity: 0.7 },
 });

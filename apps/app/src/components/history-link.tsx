@@ -1,8 +1,9 @@
 // Lien discret « Historique (N) » : tous les chantiers terminés.
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet } from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
+import { Touchable } from '@/components/ui/touchable';
 import { Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -11,7 +12,7 @@ export function HistoryLink({ count, projectId }: { count: number | null; projec
   const theme = useTheme();
   const router = useRouter();
   return (
-    <Pressable
+    <Touchable
       role="link"
       aria-label={`Ouvrir l’historique des chantiers${count === null ? '' : ` : ${count}`}`}
       onPress={() => router.push(projectId ? `/projets/historique?projet=${projectId}` : '/projets/historique')}
@@ -19,7 +20,7 @@ export function HistoryLink({ count, projectId }: { count: number | null; projec
       <ThemedText type="small" style={{ color: theme.accentText }}>
         Historique{count === null ? '' : ` (${count})`} →
       </ThemedText>
-    </Pressable>
+    </Touchable>
   );
 }
 

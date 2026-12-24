@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useTheme } from '@/hooks/use-theme';
@@ -32,6 +33,7 @@ export function NextSteps({ projectId, color }: { projectId: string; color: stri
       <ThemedText type="small" themeColor="textSecondary">
         Tenue à jour par le Master.
       </ThemedText>
+      {!notes.data && notes.loading && <Skeleton count={1} height={20} />}
       {list.length === 0 && !notes.loading && (
         <ThemedText type="small" themeColor="textSecondary">
           Rien pour l’instant.

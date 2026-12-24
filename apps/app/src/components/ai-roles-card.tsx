@@ -23,11 +23,13 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
+import { useOptimisticSave } from '@/hooks/use-optimistic-save';
 import { useTheme } from '@/hooks/use-theme';
 import { saveAiChoice, useAiChoice } from '@/lib/ai-choices';
-import { errorMessage } from '@/lib/errors';
 
 /** Couleur du badge d'après le conseil. Le mot du badge dit déjà tout : la couleur n'est qu'un renfort. */
 const LEVEL_COLOR: Record<AiLevel, string> = {
@@ -58,9 +60,12 @@ export function AiRolesCard() {
         Choisis quelle IA connectée fait ton Master, et laquelle fait tes chantiers. IA Master te conseille, mais te laisse décider.
       </ThemedText>
       {loading || saved.loading ? (
-        <ThemedText type="small" themeColor="textSecondary">
-          Recherche de tes IA…
-        </ThemedText>
+        <>
+          <ThemedText type="small" themeColor="textSecondary">
+            Recherche de tes IA…
+          </ThemedText>
+          <Skeleton count={4} height={72} />
+        </>
       ) : profiles.length === 0 ? (
         <NoAi />
       ) : (
@@ -96,27 +101,21 @@ type SectionProps = {
 };
 
 function RoleSection({ role, profiles, row, onSaved }: SectionProps) {
-  const saved = savedChoice(row, role);
+  // Le choix touché s'affiche tout de suite ; il revient en arrière si l'enregistrement échoue.
+  const choiceSave = useOptimisticSave<SavedAi | null>(savedChoice(row, role));
+  const { value: saved, error } = choiceSave;
   const resolved = resolveAi(role, profiles, saved);
   const options = aiOptions(role, profiles);
   const best = bestAi(role, profiles);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
   async function save(choice: SavedAi | null, message: string) {
-    setBusy(true);
-    setError(null);
     setDone(null);
-    try {
-      await saveAiChoice(role, choice);
+    const ok = await choiceSave.save(choice, async (value) => {
+      await saveAiChoice(role, value);
       await onSaved();
-      setDone(message);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
+    if (ok) setDone(message);
   }
 
   const groups = profiles.filter((p) => p.ready).map((p) => ({ profile: p, options: options.filter((o) => o.profile.id === p.id) }));
@@ -151,7 +150,6 @@ function RoleSection({ role, profiles, row, onSaved }: SectionProps) {
               key={`${o.profile.id}:${o.model}`}
               option={o}
               current={isCurrent(o)}
-              disabled={busy}
               onPress={() => save({ tool: o.profile.tool, profileId: o.profile.id, model: o.model }, `${aiName(o.profile, o.model)} enregistré pour ${label.toLowerCase()}.`)}
             />
           ))}
@@ -185,7 +183,6 @@ function RoleSection({ role, profiles, row, onSaved }: SectionProps) {
               <Button
                 variant="outline"
                 label={`Prendre ${aiName(best.profile, best.model)}`}
-                disabled={busy}
                 onPress={() => save({ tool: best.profile.tool, profileId: best.profile.id, model: best.model }, `${aiName(best.profile, best.model)} enregistré pour ${label.toLowerCase()}.`)}
               />
             </>
@@ -194,7 +191,7 @@ function RoleSection({ role, profiles, row, onSaved }: SectionProps) {
       )}
 
       {saved && (
-        <Button variant="secondary" label="Revenir au réglage par défaut" disabled={busy} onPress={() => save(null, 'Réglage par défaut rétabli.')} />
+        <Button variant="secondary" label="Revenir au réglage par défaut" onPress={() => save(null, 'Réglage par défaut rétabli.')} />
       )}
       {done && (
         <ThemedText type="small" style={styles.success} aria-live="polite">
@@ -206,18 +203,19 @@ function RoleSection({ role, profiles, row, onSaved }: SectionProps) {
   );
 }
 
-function OptionRow({ option, current, disabled, onPress }: { option: AiOption; current: boolean; disabled: boolean; onPress: () => void }) {
+function OptionRow({ option, current, onPress }: { option: AiOption; current: boolean; onPress: () => void }) {
   const theme = useTheme();
   const advice: AiAdvice = option.advice;
   const off = !advice.selectable;
   const name = aiName(option.profile, option.model);
   return (
     <Pressable
+      {...WEB_PRESS}
       role="radio"
       aria-checked={current}
-      aria-disabled={off || disabled}
+      aria-disabled={off}
       aria-label={`${name}. ${advice.badge}. ${advice.text}${current ? ' Choix actuel.' : ''}`}
-      disabled={off || disabled}
+      disabled={off}
       onPress={onPress}
       style={({ pressed }) => [
         styles.option,
@@ -255,7 +253,7 @@ const styles = StyleSheet.create({
   optionName: { flexShrink: 1, flexGrow: 1, flexBasis: 140 },
   badge: { borderWidth: 1, borderRadius: Radius.small, paddingHorizontal: Spacing.two, paddingVertical: Spacing.half },
   off: { opacity: 0.5 },
-  pressed: { opacity: 0.7 },
+  pressed: PRESSED.soft,
   notice: { gap: Spacing.one, padding: Spacing.two, borderRadius: Radius.medium, borderWidth: 1, borderColor: Accent.muted },
   warning: { gap: Spacing.two, padding: Spacing.two, borderRadius: Radius.medium, borderWidth: 1, borderColor: Accent.warning, alignItems: 'flex-start' },
   danger: { color: Accent.danger },

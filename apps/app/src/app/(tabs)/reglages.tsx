@@ -1,7 +1,7 @@
 import { errorMessage } from '@/lib/errors';
 import { LABELS, type AiProvider } from '@ia-master/core';
 import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AgentAppearanceCard } from '@/components/agent-appearance-card';
 import { AiRolesCard } from '@/components/ai-roles-card';
@@ -17,7 +17,9 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Chip } from '@/components/ui/chip';
+import { Skeleton } from '@/components/ui/skeleton';
 import { TextField } from '@/components/ui/text-field';
+import { Touchable } from '@/components/ui/touchable';
 import { Accent, Spacing, Radius, Tap } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useAuth } from '@/lib/auth';
@@ -71,18 +73,23 @@ export default function ReglagesScreen() {
 
 /** Abonnements déclarés : servent à la recommandation. Aucun identifiant n'est demandé. */
 function Subscriptions() {
-  const accounts = useAsync(listAccounts);
+  const accounts = useAsync(listAccounts, 'accounts');
   const [provider, setProvider] = useState<AiProvider>('anthropic');
   const [label, setLabel] = useState('Claude Pro');
+  // « add » ou l'identifiant retiré : la roue reste jusqu'à la vraie réponse.
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function act(action: () => Promise<void>) {
+  async function act(what: string, action: () => Promise<void>) {
     setError(null);
+    setBusy(what);
     try {
       await action();
       await accounts.reload();
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -96,16 +103,19 @@ function Subscriptions() {
         les apps officielles.
       </ThemedText>
 
+      {accounts.loading && <Skeleton count={1} height={44} />}
       {subscriptions.map((a) => (
         <View key={a.id} style={styles.line}>
           <ThemedText style={styles.grow}>
             {a.label} <ThemedText type="small" themeColor="textSecondary">· {LABELS.provider[a.provider]}</ThemedText>
           </ThemedText>
-          <Pressable role="button" aria-label={`Retirer ${a.label}`} style={styles.remove} onPress={() => act(() => deleteAccount(a.id))}>
-            <ThemedText type="small" style={styles.danger}>
-              Retirer
-            </ThemedText>
-          </Pressable>
+          <RemoveButton
+            label="Retirer"
+            aria-label={`Retirer ${a.label}`}
+            busy={busy === a.id}
+            disabled={busy !== null}
+            onPress={() => act(a.id, () => deleteAccount(a.id))}
+          />
         </View>
       ))}
 
@@ -126,7 +136,12 @@ function Subscriptions() {
         <View style={styles.grow}>
           <TextField label="Nom affiché" value={label} onChangeText={setLabel} maxLength={80} />
         </View>
-        <Button label="Ajouter" onPress={() => act(() => addSubscription(provider, label.trim()))} disabled={!label.trim()} />
+        <Button
+          label="Ajouter"
+          loading={busy === 'add'}
+          disabled={!label.trim() || busy !== null}
+          onPress={() => act('add', () => addSubscription(provider, label.trim()))}
+        />
       </View>
       {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
     </ThemedView>
@@ -140,25 +155,25 @@ const API_PRESETS: { provider: AiProvider; label: string; hint: string }[] = [
 
 /** Clés API : saisies une fois, chiffrées côté serveur, jamais réaffichées. */
 function ApiKeys() {
-  const accounts = useAsync(listAccounts);
+  const accounts = useAsync(listAccounts, 'accounts');
   const [preset, setPreset] = useState(API_PRESETS[0]);
   const [apiKey, setApiKey] = useState('');
   const [budget, setBudget] = useState('0');
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const keys = accounts.data?.filter((a) => a.kind === 'api_key') ?? [];
 
-  async function act(action: () => Promise<void>) {
+  async function act(what: string, action: () => Promise<void>) {
     setError(null);
-    setSaving(true);
+    setBusy(what);
     try {
       await action();
       await accounts.reload();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setSaving(false);
+      setBusy(null);
     }
   }
 
@@ -170,6 +185,7 @@ function ApiKeys() {
         jamais ici. Une API payante n’est utilisée que si tu lui donnes un budget.
       </ThemedText>
 
+      {accounts.loading && <Skeleton count={1} height={44} />}
       {keys.map((a) => (
         <View key={a.id} style={styles.line}>
           <ThemedText style={styles.grow}>
@@ -178,11 +194,13 @@ function ApiKeys() {
               · •••• {a.key_hint ?? '?'} · budget {Number(a.monthly_budget_usd)} $/mois
             </ThemedText>
           </ThemedText>
-          <Pressable role="button" aria-label={`Supprimer la clé ${a.label}`} style={styles.remove} onPress={() => act(() => deleteAccount(a.id))}>
-            <ThemedText type="small" style={styles.danger}>
-              Supprimer
-            </ThemedText>
-          </Pressable>
+          <RemoveButton
+            label="Supprimer"
+            aria-label={`Supprimer la clé ${a.label}`}
+            busy={busy === a.id}
+            disabled={busy !== null}
+            onPress={() => act(a.id, () => deleteAccount(a.id))}
+          />
         </View>
       ))}
 
@@ -209,10 +227,10 @@ function ApiKeys() {
         </View>
         <Button
           label="Enregistrer la clé"
-          loading={saving}
-          disabled={apiKey.trim().length < 8}
+          loading={busy === 'add'}
+          disabled={apiKey.trim().length < 8 || busy !== null}
           onPress={() =>
-            act(async () => {
+            act('add', async () => {
               await addApiKey({
                 provider: preset.provider,
                 label: preset.label,
@@ -226,6 +244,21 @@ function ApiKeys() {
       </View>
       {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
     </ThemedView>
+  );
+}
+
+/** Retrait discret en bout de ligne : retour à l'appui, puis roue jusqu'à la réponse. */
+function RemoveButton({ label, busy, ...rest }: { label: string; busy: boolean; disabled: boolean; onPress: () => void; 'aria-label': string }) {
+  return (
+    <Touchable role="button" aria-busy={busy || undefined} style={styles.remove} {...rest}>
+      {busy ? (
+        <ActivityIndicator color={Accent.danger} />
+      ) : (
+        <ThemedText type="small" style={styles.danger}>
+          {label}
+        </ThemedText>
+      )}
+    </Touchable>
   );
 }
 

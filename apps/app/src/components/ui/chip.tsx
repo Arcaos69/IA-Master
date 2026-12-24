@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Tap } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -15,6 +16,7 @@ export function Chip({ label, selected, onPress, 'aria-label': ariaLabel }: Prop
   const theme = useTheme();
   return (
     <Pressable
+      {...WEB_PRESS}
       role="button"
       aria-selected={selected}
       aria-label={ariaLabel}
@@ -47,6 +49,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
   },
-  pressed: { opacity: 0.7 },
+  pressed: PRESSED.soft,
   label: { fontFamily: Fonts.medium, fontSize: 14 },
 });
