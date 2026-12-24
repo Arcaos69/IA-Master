@@ -17,6 +17,38 @@ const OPEN: Task['run_state'][] = ['queued', 'running', 'reported', 'merging', '
 const LIGHT = 'id,chat_id,role,status,profile_id,model,usage,notice,kind,chantier_id,actions,created_at,updated_at';
 const FULL = `${LIGHT},content`;
 
+// La file n'a pas de limite : les chantiers ouverts se lisent par pages (Supabase rend 1000 lignes au plus), et les
+// identifiants par paquets (ils voyagent dans l'adresse de la requête, dont la longueur est limitée).
+const PAGE = 500;
+const IDS_PER_QUERY = 200;
+
+async function loadOpenTasks(): Promise<Task[]> {
+  const rows: Task[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await client()
+      .from('tasks')
+      .select('*')
+      .in('run_state', OPEN)
+      .order('created_at')
+      .order('id')
+      .range(from, from + PAGE - 1);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < PAGE) return rows;
+  }
+}
+
+/** La même lecture sur chaque paquet d'identifiants, résultats mis bout à bout (liste vide : aucune requête). */
+async function byPackets<T>(ids: string[], read: (packet: string[]) => PromiseLike<{ data: T[] | null; error: Error | null }>): Promise<T[]> {
+  const packets: string[][] = [];
+  for (let i = 0; i < ids.length; i += IDS_PER_QUERY) packets.push(ids.slice(i, i + IDS_PER_QUERY));
+  const replies = await Promise.all(packets.map(read));
+  return replies.flatMap((r) => {
+    if (r.error) throw r.error;
+    return r.data ?? [];
+  });
+}
+
 export async function loadAgentsData(): Promise<AgentInput> {
   const db = client();
   const recent = await db
@@ -27,41 +59,39 @@ export async function loadAgentsData(): Promise<AgentInput> {
     .limit(MAX_TASKS);
   if (recent.error) throw recent.error;
   // Un chantier encore ouvert mais plus ancien que les 80 derniers ne doit jamais disparaître.
-  const open = await db.from('tasks').select('*').in('run_state', OPEN);
-  if (open.error) throw open.error;
+  const open = await loadOpenTasks();
   const byId = new Map<string, Task>();
-  for (const t of [...recent.data, ...open.data]) byId.set(t.id, t);
+  for (const t of [...recent.data, ...open]) byId.set(t.id, t);
   // Les chantiers partis dans l'Historique ne sont plus au tableau : inutile de charger leurs messages. Seuls des
   // chantiers terminés sont rangés, jamais un chantier ouvert ou en échec.
   const now = Date.now();
   const tasks = [...byId.values()].filter((t) => !isArchived(t, now));
 
   const [workerChats, masterChats] = await Promise.all([
-    tasks.length ? db.from('chats').select('id,kind,task_id,project_id').eq('kind', 'worker').in('task_id', tasks.map((t) => t.id)) : null,
+    byPackets(tasks.map((t) => t.id), (ids) => db.from('chats').select('id,kind,task_id,project_id').eq('kind', 'worker').in('task_id', ids)),
     db.from('chats').select('id,kind,task_id,project_id').eq('kind', 'master'),
   ]);
-  if (workerChats?.error) throw workerChats.error;
   if (masterChats.error) throw masterChats.error;
-  const chats: AgentChat[] = [...(workerChats?.data ?? []), ...masterChats.data];
-  const workerIds = (workerChats?.data ?? []).map((c) => c.id);
+  const chats: AgentChat[] = [...workerChats, ...masterChats.data];
+  const workerIds = workerChats.map((c) => c.id);
   const masterIds = masterChats.data.map((c) => c.id);
 
   const [passes, prompts, master] = await Promise.all([
-    workerIds.length
-      ? db.from('chat_messages').select(LIGHT).in('chat_id', workerIds).eq('role', 'assistant').order('created_at', { ascending: false }).limit(1500)
-      : null,
-    workerIds.length
-      ? db.from('chat_messages').select(FULL).in('chat_id', workerIds).eq('role', 'user').order('created_at', { ascending: false }).limit(600)
-      : null,
+    byPackets(workerIds, (ids) =>
+      db.from('chat_messages').select(LIGHT).in('chat_id', ids).eq('role', 'assistant').order('created_at', { ascending: false }).limit(1500),
+    ),
+    byPackets(workerIds, (ids) =>
+      db.from('chat_messages').select(FULL).in('chat_id', ids).eq('role', 'user').order('created_at', { ascending: false }).limit(600),
+    ),
     masterIds.length
       ? db.from('chat_messages').select(FULL).in('chat_id', masterIds).order('created_at', { ascending: false }).limit(400)
       : null,
   ]);
-  for (const r of [passes, prompts, master]) if (r?.error) throw r.error;
+  if (master?.error) throw master.error;
 
   const messages = new Map<string, AgentMessage>();
-  for (const m of (passes?.data ?? []) as unknown as Omit<AgentMessage, 'content'>[]) messages.set(m.id, { ...m, content: '' });
-  for (const m of [...(prompts?.data ?? []), ...(master?.data ?? [])] as unknown as AgentMessage[]) messages.set(m.id, m);
+  for (const m of passes as unknown as Omit<AgentMessage, 'content'>[]) messages.set(m.id, { ...m, content: '' });
+  for (const m of [...prompts, ...(master?.data ?? [])] as unknown as AgentMessage[]) messages.set(m.id, m);
   return { tasks, chats, messages: [...messages.values()] };
 }
 

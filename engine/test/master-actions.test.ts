@@ -74,7 +74,7 @@ Deno.test('chantier : créé en file avec sa branche, son prompt et un identifia
   }
 });
 
-Deno.test('chantier : le 3e attend sa place, refus sans dépôt, doublon, plafond', async () => {
+Deno.test('chantier : le 3e attend sa place, refus sans dépôt, doublon, file sans limite', async () => {
   const h = harness();
   try {
     const titles = ['Un', 'Deux', 'Trois'].map((t) => `Chantier ${t}`);
@@ -87,12 +87,16 @@ Deno.test('chantier : le 3e attend sa place, refus sans dépôt, doublon, plafon
     assertEquals(twin.status, 'refused');
     assertMatch(twin.message, /déjà ouvert/);
     assertEquals(h.mem.tasks.size, 3);
-    // Plafond de 12 chantiers ouverts.
-    for (let i = 4; i <= 12; i++) await h.run(block('chantier', { titre: `Chantier numéro ${i}`, prompt: PROMPT }));
-    assertEquals(h.mem.tasks.size, 12);
-    const over = (await h.run(block('chantier', { titre: 'Un de trop', prompt: PROMPT }))).results[0];
-    assertEquals(over.status, 'refused');
-    assertMatch(over.message, /12 au maximum/);
+    // La file n'a pas de limite : bien au-delà de 12 chantiers ouverts, la création reste acceptée.
+    for (let i = 4; i <= 20; i++) {
+      const r = (await h.run(block('chantier', { titre: `Chantier numéro ${i}`, prompt: PROMPT }))).results[0];
+      assertEquals(r.status, 'queued');
+    }
+    assertEquals(h.mem.tasks.size, 20);
+    // Le doublon reste refusé dans une longue file.
+    const late = (await h.run(block('chantier', { titre: 'Chantier numéro 17', prompt: PROMPT }))).results[0];
+    assertEquals(late.status, 'refused');
+    assertMatch(late.message, /déjà ouvert/);
   } finally {
     await h.stop();
   }
@@ -107,10 +111,11 @@ Deno.test('chantier : le 3e attend sa place, refus sans dépôt, doublon, plafon
   }
 });
 
-Deno.test('anciennes parties « en attente » : elles ne comptent pas dans le plafond de chantiers', async () => {
+Deno.test('anciennes parties « en attente » : elles ne sont pas des chantiers ouverts', async () => {
   const h = harness();
   try {
-    for (let i = 0; i < 15; i++) h.mem.addTask({ id: `00000000-0000-4000-8000-9${String(i).padStart(11, '0')}`, project_id: 'p1', title: `Ancienne ${i}`, run_state: 'draft' });
+    // Même titre qu'une ancienne partie : ce n'est pas un doublon.
+    h.mem.addTask({ id: '00000000-0000-4000-8000-900000000000', project_id: 'p1', title: 'Nouveau', run_state: 'draft' });
     const r = (await h.run(block('chantier', { titre: 'Nouveau', prompt: PROMPT }))).results[0];
     assertEquals(r.status, 'done');
   } finally {

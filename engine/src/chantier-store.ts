@@ -75,7 +75,10 @@ export type NewWorkerChat = {
 export interface ChantierStore {
   project(id: string): Promise<ProjectInfo | null>;
   task(id: string): Promise<Task | null>;
+  /** Tous les chantiers du projet, terminés compris (« apres » et un identifiant peuvent viser n'importe lequel). */
   projectTasks(projectId: string): Promise<Task[]>;
+  /** Ces chantiers, sans prompt ni rapport (ceux qu'attend la file). Un identifiant inconnu est absent du résultat. */
+  taskSummaries(ids: readonly string[]): Promise<TaskSummary[]>;
   /** Chantiers en file d'attente que ce moteur peut prendre (sans moteur, ou déjà à lui). */
   queuedTasks(): Promise<TaskSummary[]>;
   /** Chantiers de ce moteur dans l'un de ces états (modifiés depuis `updatedSince` s'il est donné). */
@@ -120,6 +123,25 @@ const fail = (what: string, error: { message: string } | null): void => {
 
 const SERVER_FRESH_MS = 3 * 60_000;
 
+/** Lignes par requête (Supabase en rend 1000 au plus). Une liste plus courte ne coûte qu'une requête. */
+const PAGE = 500;
+/** Identifiants par requête : ils voyagent dans l'adresse, dont la longueur est limitée. */
+const IDS_PER_QUERY = 200;
+
+/** Lit toutes les lignes, page après page. La requête doit avoir un ordre stable. */
+async function readAll<T>(
+  what: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    fail(what, error);
+    rows.push(...(data ?? []));
+    if ((data?.length ?? 0) < PAGE) return rows;
+  }
+}
+
 export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
   return {
     async project(id) {
@@ -137,20 +159,31 @@ export function supabaseChantierStore(db: Db, engineId: string): ChantierStore {
       return data?.[0] ?? null;
     },
     async projectTasks(projectId) {
-      const { data, error } = await db.from('tasks').select('*').eq('project_id', projectId).limit(500);
-      fail('Chantiers illisibles', error);
-      return data ?? [];
+      return readAll<Task>('Chantiers illisibles', (from, to) =>
+        db.from('tasks').select('*').eq('project_id', projectId).order('created_at').order('id').range(from, to),
+      );
+    },
+    async taskSummaries(ids) {
+      const rows: TaskSummary[] = [];
+      for (let i = 0; i < ids.length; i += IDS_PER_QUERY) {
+        const { data, error } = await db.from('tasks').select(TASK_SUMMARY_COLUMNS).in('id', ids.slice(i, i + IDS_PER_QUERY));
+        fail('Chantiers attendus illisibles', error);
+        rows.push(...((data ?? []) as TaskSummary[]));
+      }
+      return rows;
     },
     async queuedTasks() {
-      const { data, error } = await db
-        .from('tasks')
-        .select(TASK_SUMMARY_COLUMNS)
-        .eq('run_state', 'queued')
-        .or(`engine_id.is.null,engine_id.eq.${engineId}`)
-        .order('queued_at')
-        .limit(50);
-      fail('File des chantiers illisible', error);
-      return data ?? [];
+      // Toute la file : sinon des chantiers en pause ou en attente, plus anciens, cacheraient un chantier prêt.
+      return readAll<TaskSummary>('File des chantiers illisible', (from, to) =>
+        db
+          .from('tasks')
+          .select(TASK_SUMMARY_COLUMNS)
+          .eq('run_state', 'queued')
+          .or(`engine_id.is.null,engine_id.eq.${engineId}`)
+          .order('queued_at')
+          .order('id')
+          .range(from, to),
+      );
     },
     async myTasks(states, updatedSince) {
       let query = db.from('tasks').select(TASK_SUMMARY_COLUMNS).eq('engine_id', engineId).in('run_state', [...states]);

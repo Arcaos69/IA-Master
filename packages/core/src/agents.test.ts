@@ -43,7 +43,7 @@ import {
   type AgentInput,
   type AgentMessage,
 } from './agents.ts';
-import { DEFAULT_PARALLEL_CHANTIERS, MAX_OPEN_CHANTIERS, shortId } from './chantiers.ts';
+import { DEFAULT_PARALLEL_CHANTIERS,shortId } from './chantiers.ts';
 import type { QuotaReading } from './database.ts';
 import { fixtureTask } from './fixtures.ts';
 import { WORKER_CONTINUE_PROMPT } from './master.ts';
@@ -95,7 +95,7 @@ test('petits formats', () => {
   assert.equal(formatTokens(1_200_000), '1,2 M');
 });
 
-test('capacité : places, file et plafond de chantiers ouverts', () => {
+test('capacité : places, file et chantiers ouverts sans maximum', () => {
   const tasks = [
     fixtureTask({ id: 'a', run_state: 'running' }),
     fixtureTask({ id: 'b', run_state: 'running' }),
@@ -110,9 +110,8 @@ test('capacité : places, file et plafond de chantiers ouverts', () => {
   assert.equal(c.maxParallel, DEFAULT_PARALLEL_CHANTIERS);
   assert.equal(c.queued, 1);
   assert.equal(c.open, 5); // 2 en cours + file + rapport + échec ; ni fusionné ni brouillon
-  assert.equal(c.busiestProject, 4);
-  assert.equal(c.maxOpen, MAX_OPEN_CHANTIERS);
-  assert.equal(summarizeCapacity([]).busiestProject, 0);
+  const many = summarizeCapacity(Array.from({ length: 150 }, (_, i) => fixtureTask({ id: `q${i}`, run_state: 'queued' })));
+  assert.deepEqual(many, { running: 0, maxParallel: DEFAULT_PARALLEL_CHANTIERS, queued: 150, open: 150 });
 });
 
 test('sumTokens : somme entrée + sortie, null sans mesure', () => {

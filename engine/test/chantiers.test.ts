@@ -1230,3 +1230,23 @@ Deno.test('chantier : une panne de la base pendant le passage ne laisse pas la r
     await h.clean();
   }
 });
+
+Deno.test('file de plus de 50 chantiers : un chantier prêt part même derrière des pauses et des attentes', async () => {
+  const h = await harness({ maxParallel: 1 });
+  const id = (i: number) => `7c000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+  try {
+    h.mem.addTask({ id: ID1, project_id: 'p1', title: 'Base', run_state: 'reported' });
+    // Plus anciens que le chantier prêt : la moitié en pause, la moitié en attente de « Base ».
+    for (let i = 0; i < 60; i++) {
+      const held = i % 2 ? { depends_on: ID1 } : { paused_at: '2026-12-09T09:00:00Z' };
+      h.queue(id(i), `Retenu ${i}`, { queued_at: '2026-12-09T09:00:00Z', ...held });
+    }
+    h.queue(ID2, 'Prêt', { queued_at: '2026-12-09T10:00:00Z' });
+    await h.run();
+    assertEquals(h.requests.length, 1);
+    assertEquals(h.mem.stateOf(ID2), 'reported');
+    assert([...h.mem.tasks.values()].filter((t) => t.title.startsWith('Retenu')).every((t) => t.run_state === 'queued'));
+  } finally {
+    await h.clean();
+  }
+});
