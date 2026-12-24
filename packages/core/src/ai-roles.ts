@@ -303,3 +303,13 @@ export function claudeAccountNote(
 export function masterAutoModelFor(tool: EngineTool | string, model: string): string {
   return tool === 'claude' && model === MASTER_MODEL ? MASTER_AUTO_MODEL : model;
 }
+
+/** Modèle d'un passage en renfort (clé « renfort » des blocs « chantier » et « corriger »). */
+export const RENFORT_MODEL = 'opus';
+
+/** Pourquoi le choix d'Antoine pour les chantiers passe devant le renfort Opus, ou null : le renfort s'applique. */
+export function renfortIgnoredReason(saved: SavedAi | null, tool: string = 'claude'): string | null {
+  if (saved?.tool === 'antigravity' || tool !== 'claude') return 'les chantiers sont sur Gemini';
+  if (saved?.model) return 'un modèle précis est choisi pour les chantiers';
+  return null;
+}

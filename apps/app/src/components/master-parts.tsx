@@ -156,6 +156,11 @@ export const ActionCard = memo(function ActionCard({ parsed, result, phase, ques
       <ThemedText type="smallBold" selectable>
         {actionTitle(parsed)}
       </ThemedText>
+      {result?.renfort ? (
+        <ThemedText type="small" themeColor="textSecondary">
+          Renfort Opus
+        </ThemedText>
+      ) : null}
       {detail ? (
         <ThemedText type="small" themeColor="textSecondary" selectable>
           {detail}

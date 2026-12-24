@@ -220,7 +220,7 @@ function MasterSettings({ project, onChanged }: { project: Project; onChanged: (
         <Pressable accessible={false} focusable={false} onPress={() => toggle('claude_kit', !values.claude_kit)} style={styles.flex}>
           <ThemedText type="smallBold">Kit Claude Code</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Sonnet travaille, Opus conseille, sous-agents Haiku et deep-worker : installé tout seul dans chaque chantier.
+            Installe les réglages Claude Code d’Antoine dans chaque chantier. Sonnet travaille seul ; Opus vient en renfort si ça bloque.
           </ThemedText>
         </Pressable>
         <Switch

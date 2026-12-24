@@ -65,6 +65,7 @@ export function memoryStore(engineId = 'engine-1') {
       depends_on: null,
       finished_at: null,
       paused_at: null,
+      renfort: false,
       created_at: stamp(),
       updated_at: stamp(),
     } as Task;

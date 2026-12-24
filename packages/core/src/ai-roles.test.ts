@@ -12,6 +12,7 @@ import {
   masterAutoModelFor,
   NO_MASTER_AI_MESSAGE,
   NO_WORKER_AI_MESSAGE,
+  renfortIgnoredReason,
   resolveAi,
   savedChoice,
   WORKER_EXCEPTION_NOTE,
@@ -210,6 +211,14 @@ test('Gemini pour les chantiers : choisi explicitement seulement, jamais par dé
   assert.ok(off.ok && off.profile.id === 'claude-1');
   assert.equal(profileAdvice('worker', geminiWorker, '').selectable, true);
   assert.equal(profileAdvice('worker', gemini, '').selectable, false);
+});
+
+test('renfort Opus : ignoré quand Antoine a choisi Gemini ou un modèle précis pour les chantiers', () => {
+  assert.equal(renfortIgnoredReason(null), null);
+  assert.equal(renfortIgnoredReason({ tool: 'claude', profileId: 'claude-1', model: null }), null);
+  assert.match(renfortIgnoredReason({ tool: 'claude', profileId: 'claude-1', model: 'haiku' }) ?? '', /modèle précis/);
+  assert.match(renfortIgnoredReason({ tool: 'antigravity', profileId: 'antigravity', model: null }) ?? '', /Gemini/);
+  assert.match(renfortIgnoredReason(null, 'antigravity') ?? '', /Gemini/);
 });
 
 test('contexte d’un chantier : Claude Code par défaut, Gemini si demandé, mêmes règles', () => {

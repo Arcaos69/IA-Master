@@ -33,6 +33,7 @@ export type TaskPatch = Partial<
     | 'queued_at'
     | 'depends_on'
     | 'paused_at'
+    | 'renfort'
   >
 >;
 
@@ -45,7 +46,7 @@ export type TaskSummary = Omit<Task, 'prompt' | 'last_report'>;
 export const TASK_SUMMARY_COLUMNS =
   'id, owner_id, project_id, title, description, kind, status, position, recommended_model_id, chosen_model_id, channel, run_state, attempt, branch, pr_number, pr_url, worker_chat_id, attention, engine_id, queued_at, depends_on, finished_at, paused_at, created_at, updated_at';
 
-export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string; depends_on?: string | null };
+export type NewTask = { id: string; project_id: string; title: string; prompt: string; branch: string; queued_at: string; depends_on?: string | null; renfort?: boolean };
 
 export type NewMessage = {
   role: 'user' | 'assistant';

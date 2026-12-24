@@ -1,5 +1,5 @@
 // Exécution des blocs d'action du Master : chaque action, ses refus, le renvoi des échecs au Master et le garde-fou.
-import { type ActionResult, type EngineProfile, isChantierBranch, type Task } from '@ia-master/core';
+import { type ActionResult, type AiChoice, type EngineProfile, isChantierBranch, type Task } from '@ia-master/core';
 import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from 'jsr:@std/assert@1';
 
 import { createChantierManager } from '../src/chantiers.ts';
@@ -569,6 +569,93 @@ Deno.test('une action qui plante devient une erreur lisible sans arrêter les su
     assertEquals(results.map((r) => r.status), ['error', 'done']);
     assertMatch(results[0].message, /Erreur technique : base indisponible/);
     assertFalse(results[0].message.includes('ghp_'), 'un secret dans une erreur est masqué');
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('renfort : demandé au départ (avec « apres » aussi), absent sans la clé', async () => {
+  const h = harness();
+  try {
+    const simple = await h.run(block('chantier', { titre: 'Simple', prompt: PROMPT }));
+    assertEquals(h.mem.tasks.get(simple.results[0].chantier_id!)!.renfort, false);
+    assertEquals(simple.results[0].renfort, undefined);
+    assertFalse(simple.results[0].message.includes('Renfort'));
+
+    const fort = await h.run(block('chantier', { titre: 'Sécurité', prompt: PROMPT, renfort: true, apres: simple.results[0].chantier_id }));
+    const task = h.mem.tasks.get(fort.results[0].chantier_id!)!;
+    assertEquals([task.renfort, task.depends_on, task.run_state], [true, simple.results[0].chantier_id, 'queued']);
+    assertEquals(fort.results[0].renfort, true);
+    assertStringIncludes(fort.results[0].message, 'Renfort Opus pour ce passage.');
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('renfort : sur une correction, puis retour au modèle normal à la correction suivante', async () => {
+  const h = harness();
+  try {
+    h.reported(ID1);
+    const fort = await h.run(block('corriger', { chantier: ID1.slice(0, 8), prompt: 'Corrige encore la connexion qui échoue.', renfort: true }));
+    assertEquals([fort.results[0].status, fort.results[0].renfort, h.mem.tasks.get(ID1)!.renfort], ['queued', true, true]);
+
+    Object.assign(h.mem.tasks.get(ID1)!, { run_state: 'reported', renfort: false });
+    const normal = await h.run(block('corriger', { chantier: ID1.slice(0, 8), prompt: 'Un petit réglage sur le titre de la page.' }));
+    assertEquals([normal.results[0].status, normal.results[0].renfort, h.mem.tasks.get(ID1)!.renfort], ['queued', undefined, false]);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('renfort : valeur non booléenne refusée avec un message clair, aucun chantier créé', async () => {
+  const h = harness();
+  try {
+    const { results } = await h.run(block('chantier', { titre: 'Mauvais', prompt: PROMPT, renfort: 'true' }));
+    assertEquals(results[0].status, 'invalid');
+    assertStringIncludes(results[0].message, '« renfort » doit être true ou false');
+    assertEquals(h.mem.tasks.size, 0);
+  } finally {
+    await h.stop();
+  }
+});
+
+Deno.test('renfort : Gemini ou modèle précis choisi par Antoine, le Master est informé que le renfort est ignoré', async () => {
+  const choices = [
+    { worker_tool: 'antigravity', worker_profile_id: 'antigravity', worker_model: null },
+    { worker_tool: 'claude', worker_profile_id: 'claude-1', worker_model: 'haiku' },
+  ];
+  for (const choice of choices) {
+    const h = harness();
+    try {
+      h.mem.store.aiChoice = () => Promise.resolve(choice as AiChoice);
+      const { results } = await h.run(block('chantier', { titre: 'Choisi', prompt: PROMPT, renfort: true }));
+      assertEquals([results[0].status, results[0].renfort], ['done', undefined]);
+      assertStringIncludes(results[0].message, 'Renfort Opus ignoré');
+    } finally {
+      await h.stop();
+    }
+  }
+});
+
+Deno.test('renfort : base sans la migration, le chantier est créé et corrigé quand même, sans renfort', async () => {
+  const h = harness();
+  try {
+    const create = h.mem.store.createTask.bind(h.mem.store);
+    h.mem.store.createTask = async (t) => {
+      if ('renfort' in t) throw new Error("Could not find the 'renfort' column of 'tasks' in the schema cache");
+      const task = await create(t);
+      delete h.mem.tasks.get(task.id)!.renfort;
+      return task;
+    };
+    const made = await h.run(block('chantier', { titre: 'Vieille base', prompt: PROMPT, renfort: true }));
+    assertEquals([made.results[0].status, made.results[0].renfort], ['done', undefined]);
+    assertStringIncludes(made.results[0].message, 'la base n’est pas à jour');
+
+    const old = h.reported(ID2);
+    delete old.renfort;
+    const fixed = await h.run(block('corriger', { chantier: ID2.slice(0, 8), prompt: 'Corrige la page de connexion.', renfort: true }));
+    assertEquals([fixed.results[0].status, fixed.results[0].renfort], ['queued', undefined]);
+    assertFalse('renfort' in h.mem.tasks.get(ID2)!, 'colonne absente : jamais écrite');
   } finally {
     await h.stop();
   }
