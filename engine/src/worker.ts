@@ -65,6 +65,8 @@ export type WorkerDeps = {
   /** Appelé dès que le compte Claude du chantier est choisi. */
   onProfile?: (taskId: string, profileId: string) => void;
   log: (message: string) => void;
+  /** Horloge (ms) ; l'heure réelle par défaut, réglable dans les tests. */
+  now?: () => number;
   /** Pause avant le second essai du fetch de la branche par défaut (ms ; 2000 par défaut, 0 dans les tests). */
   fetchRetryMs?: number;
   flushEveryMs?: number;
@@ -342,7 +344,7 @@ export async function runChantier(
     // Le compte choisi est presque au bout (5 h ou semaine) et un autre est libre : on prend l'autre dès le départ.
     try {
       await deps.refreshQuotas?.(profile.id);
-      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), Date.now(), deps.switchSettings?.(), (await deps.focus?.()) ?? null) ?? profile;
+      profile = steerClaudeAccount(deps.profiles(), profile, await deps.quotas(), (deps.now ?? Date.now)(), deps.switchSettings?.(), (await deps.focus?.()) ?? null) ?? profile;
     } catch {
       // Sans mesure lisible, le compte choisi par la charge reste le bon.
     }
@@ -384,6 +386,7 @@ export async function runChantier(
       scheduleResume: deps.scheduleResume,
       focus: deps.focus,
       endFocus: deps.endFocus,
+      now: deps.now,
     },
     signal,
   ).catch(async (e) => {
