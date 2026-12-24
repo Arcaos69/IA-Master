@@ -173,7 +173,7 @@ async function parcoursTelephone() {
   await visiter('discussions', '/atelier/discussions', texte('Nouvelle discussion'));
   await visiter('discussion', `/atelier/discussions/${ids.discussion}`, texte('Fin du message large.'));
   await verifier('choix-ia', page.getByRole('radio', { name: 'Gemini' }), () => page.getByRole('button', { name: /^IA : / }).click());
-  await visiter('agents', '/agents', texte(/Place \d+\/\d+ · File \d+ · Ouverts \d+(?![\d/])/));
+  await visiter('agents', '/agents', texte(/En cours \d+ · File \d+ · Ouverts \d+(?![\d/])/));
   await visiter('quotas', '/quotas', texte('Chiffres lus dans Claude Code'));
   await visiter('reglages', '/reglages', texte('Mon serveur IA (toujours allumé, gratuit)'));
   await visiter('autorisation', '/oauth/consent', texte('Lien d’autorisation incomplet'));
