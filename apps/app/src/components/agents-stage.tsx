@@ -7,30 +7,40 @@
 // posés sur des coordonnées entières, en 2 px, dans un seul repère (la zone, sans bordure ni marge) : ils finissent
 // exactement sur les nœuds et les personnages.
 import {
+  accountLink,
   AGENT_COLUMNS,
   afterLine,
   badgeOf,
   batteryView,
   buildStage,
+  cablePlan,
   diffStations,
   fitWall,
   formatEstimateAt,
   formatTokens,
   fusionWall,
   masterLine,
+  masterLines,
+  masterLink,
+  SCENE,
+  sceneGeo,
   showMasterWhip,
+  slotAt,
   stationGroups,
   styleForLetter,
   tokenTier,
   topSmoker,
   wallCapacity,
   wallTopBrick,
+  type AccountIndex,
   type AgentCard,
   type AgentColumnId,
   type BatterySlot,
   type BatteryView,
+  type CableWorker,
   type Capacity,
   type FittedWallRow,
+  type Pt,
   type QuotaReading,
   type Stage,
   type StageCharacter,
@@ -52,6 +62,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 
+import { createUiStore, LinksLayer, useUi, type FicheAnchor, type StagePick, type UiStore } from '@/components/agents-links-layer';
 import { HistoryLink } from '@/components/history-link';
 import { motion } from '@/components/agents-motion';
 import { MasterWhip, useWhipCrack } from '@/components/master-whip';
@@ -60,7 +71,7 @@ import { ThemedText } from '@/components/themed-text';
 import { useAgentStyles } from '@/hooks/use-agent-styles';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useScreenActive } from '@/hooks/use-screen-active';
-import { Accent, Fonts, projectColor, Spacing, Tap, Touch } from '@/constants/theme';
+import { AccountColors, Accent, Fonts, projectColor, Spacing, Tap, Touch } from '@/constants/theme';
 
 // ---------------------------------------------------------------------------
 // Couleurs et mesures : la scène suit le thème (sombre = valeurs d'origine, clair = papier).
@@ -71,6 +82,8 @@ export type StagePalette = {
   bg: string;
   el: string;
   line: string;
+  /** Traits du Master, plus discrets que les câbles. */
+  wire: string;
   ink: string;
   soft: string;
   bubble: string;
@@ -90,6 +103,7 @@ const STAGE_PALETTES: Record<'light' | 'dark', StagePalette> = {
     bg: '#16140F',
     el: '#211E18',
     line: '#3A342A',
+    wire: '#4A4335',
     ink: '#F2ECE0',
     soft: '#A39A8A',
     bubble: '#F2ECE0',
@@ -107,6 +121,7 @@ const STAGE_PALETTES: Record<'light' | 'dark', StagePalette> = {
     bg: '#F4EFE4',
     el: '#FBF8F1',
     line: '#9C8F76',
+    wire: '#C4BAA4',
     ink: '#1C1A16',
     soft: '#5F5849',
     bubble: '#1C1A16',
@@ -127,24 +142,14 @@ export function stagePalette(scheme: 'light' | 'dark'): StagePalette {
   return STAGE_PALETTES[scheme];
 }
 
-const SPR = 64; // personnage 16 × 16 à 4 px
-const SLOT_H = SPR + 52; // personnage + nom (2 lignes) + jauge
-const SLOT_W = 76;
-const SCREEN_X = 68; // le bureau (écran) est à droite du personnage
-const SCREEN_W = 48;
-const SCREEN_MID = 22; // hauteur du milieu de l'écran, depuis le haut de l'emplacement
-const TICK_Y = 32; // hauteur du milieu du personnage, depuis le haut de l'emplacement
-const GAP = 32; // espace entre le Master et la ligne de production
-const BUS = 16; // le bus horizontal, sous le Master
-const HEAD = 36; // titre + nombre de chaque station
-const WIDE_MIN = 840; // largeur de la zone à partir de laquelle les 5 stations s'alignent
-const NARROW_MAX = 440; // en dessous, les batteries passent sous le Master
+const SLOT_W = SCENE.slotW;
+const SCREEN_W = SCENE.screenW;
+const GAP = SCENE.gap; // espace entre le Master et la ligne de production
 const GOLD = '#E6B422'; // brique du monument : jaune-ocre chaud, sans dégradé
 const GOLD_HI = '#F7D56A';
 const MAX_ANIMATED = 12;
 const WALK_MS = 700;
 
-type Pt = { x: number; y: number };
 
 const STATION_LABEL = Object.fromEntries(AGENT_COLUMNS.map((c) => [c.id, c.label])) as Record<AgentColumnId, string>;
 const who = (c: Pick<AgentCard, 'account' | 'model'>) => [c.account, c.model].filter(Boolean).join(' · ') || 'compte inconnu';
@@ -309,40 +314,6 @@ function Packet({ pts, color, reduced }: { pts: Pt[]; color: string; reduced: bo
 }
 
 // ---------------------------------------------------------------------------
-// Traits droits de 2 px, coins fermés, flèche carrée alignée sur le dernier segment
-// ---------------------------------------------------------------------------
-
-function Poly({ pts, color, arrow = false, opacity = 1 }: { pts: Pt[]; color: string; arrow?: boolean; opacity?: number }) {
-  const out: ReactNode[] = [];
-  pts.slice(1).forEach((p, i) => {
-    const a = pts[i];
-    if (a.x === p.x && a.y === p.y) return;
-    const horizontal = a.y === p.y;
-    out.push(
-      <View
-        key={i}
-        style={
-          horizontal
-            ? { position: 'absolute', left: Math.min(a.x, p.x) - 1, top: a.y - 1, width: Math.abs(a.x - p.x) + 2, height: 2, borderRadius: 1, backgroundColor: color }
-            : { position: 'absolute', left: a.x - 1, top: Math.min(a.y, p.y) - 1, width: 2, height: Math.abs(a.y - p.y) + 2, borderRadius: 1, backgroundColor: color }
-        }
-      />,
-    );
-  });
-  if (arrow && pts.length > 1) {
-    const end = pts[pts.length - 1];
-    const prev = pts[pts.length - 2];
-    const dx = Math.sign(end.x - prev.x);
-    const dy = Math.sign(end.y - prev.y);
-    const left = dx !== 0 ? (dx > 0 ? end.x - 5 : end.x - 1) : end.x - 3;
-    const top = dy !== 0 ? (dy > 0 ? end.y - 5 : end.y - 1) : end.y - 3;
-    out.push(<View key="head" style={{ position: 'absolute', left, top, width: 7, height: 7, borderRadius: 3.5, backgroundColor: color }} />);
-  }
-  // l'opacité porte sur tout le tracé : les coins ne s'additionnent pas
-  return opacity < 1 ? <View style={[StyleSheet.absoluteFill, { opacity }]}>{out}</View> : <>{out}</>;
-}
-
-// ---------------------------------------------------------------------------
 // Master, bulle, batteries
 // ---------------------------------------------------------------------------
 
@@ -362,8 +333,9 @@ function Bubble({ text, idle }: { text: string; idle: boolean }) {
 
 const TONE_COLOR = { normal: Accent.success, warning: Accent.warning, danger: Accent.danger } as const;
 
-function Battery({ label, view, working, animate }: { label: string; view: BatteryView; working: boolean; animate: boolean }) {
+function Battery({ account, label, view, working, animate, store }: { account: AccountIndex; label: string; view: BatteryView; working: boolean; animate: boolean; store: UiStore }) {
   const { pal, styles } = useStage();
+  const color = AccountColors[useColorScheme()][account];
   const reduced = useReducedMotion();
   const blink = useSharedValue(1);
   const danger = view.tone === 'danger';
@@ -386,14 +358,27 @@ function Battery({ label, view, working, animate }: { label: string; view: Batte
       ? `${label} : consommation inconnue`
       : `${label} : ${view.fivePct} % utilisés sur 5 heures${view.weekPct === null ? '' : `, ${view.weekPct} % sur la semaine`}, ${view.resetText}${working ? ', travaille en ce moment' : ''}`;
   return (
-    <View accessible aria-label={text} style={styles.batteryWrap}>
-      <View style={[styles.nub, { backgroundColor: working ? Accent.primary : pal.line }]} />
-      <Animated.View style={[styles.battery, { borderColor: working ? Accent.primary : pal.line, opacity: working ? 1 : 0.9 }, blinkStyle]}>
+    <Pressable
+      accessible
+      role={working ? 'button' : undefined}
+      tabIndex={working ? 0 : -1}
+      aria-label={text}
+      onHoverIn={() => store.set({ bat: account })}
+      onHoverOut={() => store.set({ bat: null })}
+      onFocus={() => store.set({ bat: account })}
+      onBlur={() => store.set({ bat: null })}
+      onPress={() => store.set({ batPin: store.get().batPin === account ? null : account, pin: null })}
+      style={styles.batteryWrap}>
+      <View style={[styles.nub, { backgroundColor: color }]} />
+      <Animated.View style={[styles.battery, { borderColor: working ? color : pal.line, opacity: working ? 1 : 0.9 }, blinkStyle]}>
         <View style={styles.row}>
-          <ThemedText type="label" style={{ color: pal.ink }}>
-            {label}
-          </ThemedText>
-          <View style={[styles.led, { backgroundColor: working ? Accent.primary : pal.line }]} />
+          <View style={styles.accountName}>
+            <View style={[styles.swatch, { backgroundColor: color }]} />
+            <ThemedText type="label" style={{ color: pal.ink }}>
+              {label}
+            </ThemedText>
+          </View>
+          <View style={[styles.led, { backgroundColor: working ? color : pal.line }]} />
         </View>
         <View style={styles.segments}>
           {Array.from({ length: 10 }, (_, i) => (
@@ -410,7 +395,7 @@ function Battery({ label, view, working, animate }: { label: string; view: Batte
         <ThemedText style={styles.small}>{view.weekPct === null ? '7 j : inconnu' : `7 j : ${view.weekPct} %`}</ThemedText>
         {view.fivePct !== null && <ThemedText style={styles.small}>{view.resetText}</ThemedText>}
       </Animated.View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -453,105 +438,21 @@ function useStruggling(active: boolean) {
   return struggling;
 }
 
-function Screen({ working, still, tokens }: { working: boolean; still: boolean; tokens: string | null }) {
+function Screen({ working, still, tokens, color }: { working: boolean; still: boolean; tokens: string | null; color: string | null }) {
   const { pal, styles } = useStage();
   const style = motion(working && !still, (t) => ({ transform: [{ translateY: -64 * t }] }), { period: 2600, stops: [0, 1] });
   return (
     <View aria-hidden style={styles.screenBox}>
-      <View style={styles.screenGlass}>
+      <View style={[styles.screenGlass, color !== null && { borderColor: color }]}>
         <Animated.View style={style}>
           {[...CODE_LINES, ...CODE_LINES].map((w, i) => (
-            <View key={i} style={{ height: 4, width: w, marginBottom: 4, borderRadius: 2, backgroundColor: i % 3 === 0 ? Accent.primary : pal.soft, opacity: working ? 0.9 : 0.35 }} />
+            <View key={i} style={{ height: 4, width: w, marginBottom: 4, borderRadius: 2, backgroundColor: i % 3 === 0 ? (color ?? Accent.primary) : pal.soft, opacity: working ? 0.9 : 0.35 }} />
           ))}
         </Animated.View>
       </View>
       <ThemedText style={[styles.small, { color: pal.soft }]}>{tokens ?? ''}</ThemedText>
     </View>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Géométrie de la ligne de production (repère : la zone, sans bordure ni marge)
-// ---------------------------------------------------------------------------
-
-type Station = { ox: number; oy: number; h: number; nx: number; ny: number };
-type Geo = {
-  wide: boolean;
-  W: number;
-  T: number;
-  railY: number;
-  cw: number;
-  rh: number;
-  mx: number;
-  busY: number;
-  titleX: number;
-  slotX: number;
-  st: Record<AgentColumnId, Station>;
-};
-
-function computeGeo(W: number, T: number, slots: Record<AgentColumnId, number>): Geo {
-  const wide = W >= WIDE_MIN;
-  const cw = wide ? Math.floor(W / AGENT_COLUMNS.length) : W;
-  const nodeX = wide ? 20 : 24;
-  const heights = AGENT_COLUMNS.map((c) => HEAD + Math.max(1, slots[c.id]) * SLOT_H + 6);
-  const tallest = Math.max(...heights);
-  const railY = T + GAP;
-  const st = {} as Record<AgentColumnId, Station>;
-  let along = 0;
-  AGENT_COLUMNS.forEach((c, i) => {
-    const ox = wide ? i * cw : 0;
-    const oy = wide ? 0 : along;
-    st[c.id] = { ox, oy, h: wide ? tallest : heights[i], nx: ox + nodeX, ny: railY + oy + 8 };
-    along += heights[i];
-  });
-  return {
-    wide,
-    W,
-    T,
-    railY,
-    cw,
-    rh: wide ? tallest + 20 : along,
-    mx: Math.round(W / 2),
-    busY: T + BUS,
-    titleX: wide ? 32 : 38,
-    slotX: wide ? 32 : 36,
-    st,
-  };
-}
-
-/** Où pose le personnage n° `i` de la station (repère de la ligne de production). */
-const slotAt = (g: Geo, id: AgentColumnId, i: number): Pt => ({ x: g.st[id].ox + g.slotX, y: g.st[id].oy + HEAD + i * SLOT_H });
-/** Le trait Master → bus → nœud → personnage n° `i` de la station, dans le repère de la zone. */
-const linkTo = (g: Geo, id: AgentColumnId, i: number): Pt[] => {
-  const s = g.st[id];
-  const y = g.railY + s.oy + HEAD + i * SLOT_H + TICK_Y;
-  return [
-    { x: g.mx, y: g.T },
-    { x: g.mx, y: g.busY },
-    { x: s.nx, y: g.busY },
-    { x: s.nx, y },
-    { x: s.ox + g.slotX + 6, y },
-  ];
-};
-
-/** La boucle de correction : À relire → En correction → En cours, collée aux nœuds. */
-function loopPaths(g: Geo): Pt[][] {
-  const u = g.st.running;
-  const r = g.st.review;
-  const c = g.st.correction;
-  const out = (s: Station, dy: number) => ({ x: s.nx - 6, y: s.ny + dy });
-  if (g.wide) {
-    const la = g.railY + g.rh - 14;
-    const lb = g.railY + g.rh - 8;
-    return [
-      [out(r, 3), { x: r.ox + 9, y: r.ny + 3 }, { x: r.ox + 9, y: la }, { x: c.ox + 3, y: la }, { x: c.ox + 3, y: c.ny - 3 }, out(c, -3)],
-      [out(c, 3), { x: c.ox + 9, y: c.ny + 3 }, { x: c.ox + 9, y: lb }, { x: u.ox + 3, y: lb }, { x: u.ox + 3, y: u.ny - 3 }, out(u, -3)],
-    ];
-  }
-  return [
-    [out(r, 3), { x: 9, y: r.ny + 3 }, { x: 9, y: c.ny - 3 }, out(c, -3)],
-    [out(c, 3), { x: 3, y: c.ny + 3 }, { x: 3, y: u.ny - 3 }, out(u, -3)],
-  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -590,8 +491,6 @@ export type AgentsStageProps = {
 
 type ViewEl = ComponentRef<typeof View>;
 
-const LEGEND ='Un trait vermillon : le Master agit. La boucle : les corrections.';
-
 export function AgentsStage(props: AgentsStageProps) {
   const { pal, styles } = useStage();
   const { styles: agentStyles } = useAgentStyles();
@@ -620,14 +519,12 @@ export function AgentsStage(props: AgentsStageProps) {
   }, [stage.characters]);
 
   // La fiche : au survol sur grand écran, en feuille de bas d'écran (Ouvrir / Fermer) sur téléphone.
-  type Pick = { id: string; wall: boolean };
-  const [hov, setHov] = useState<Pick | null>(null);
+  // Ce qui est survolé ou choisi vit dans un petit magasin : un survol ne redessine que la fiche et les traits.
+  const [ui] = useState(createUiStore);
+  const account = AccountColors[useColorScheme()];
   // Où poser la fiche au survol : repère du Plateau (rootRef), mesuré au moment du survol.
   const rootRef = useRef<ViewEl>(null);
   const wallHeadRef = useRef<ViewEl>(null);
-  const [anchor, setAnchor] = useState<FicheAnchor | null>(null);
-  const [ficheH, setFicheH] = useState(220);
-  const [pin, setPin] = useState<Pick | null>(null);
   const smokerId = useMemo(() => topSmoker(cards), [cards]);
   const monumentId = useMemo(() => wallTopBrick(wall), [wall]);
   const maxTokens = useMemo(() => {
@@ -649,14 +546,22 @@ export function AgentsStage(props: AgentsStageProps) {
     for (const c of AGENT_COLUMNS) out[c.id] = c.id === 'running' ? Math.max(groups.running.length, capacity.maxParallel) : groups[c.id].length;
     return out;
   }, [groups, capacity.maxParallel]);
-  const narrow = areaW !== null && areaW < NARROW_MAX;
-  const g = ready ? computeGeo(areaW, topH, slotCount) : null;
+  const counts = useMemo(() => Object.fromEntries(AGENT_COLUMNS.map((c) => [c.id, groups[c.id].length])) as Record<AgentColumnId, number>, [groups]);
+  const narrow = areaW !== null && areaW < SCENE.narrowMax;
+  const g = ready ? sceneGeo(areaW, topH, slotCount) : null;
   const wide = g ? g.wide : windowWide;
 
   const batteryViews = slots.map((s) => (s.profileId ? batteryView(readings, s.profileId, quotaNow) : batteryView([], 'inconnu', quotaNow)));
   // Une batterie s'allume seulement pour un chantier qui travaille avec le compte du passage en cours.
-  const workerSlot = (profileId: string) => slots.findIndex((s) => s.profileId === profileId);
   const lit = slots.map((s) => stage.workers.some((w) => s.profileId !== null && w.profileId === s.profileId));
+  // Le compte de chaque chantier au travail ; un compte inconnu n'en a pas : ni étiquette ni câble.
+  const links = new Map(stage.workers.map((w) => [w.id, accountLink(w.profileId, slots)]));
+  const cableWorkers: CableWorker[] = stage.workers.flatMap((w) => {
+    const slot = links.get(w.id)?.slot ?? null;
+    const index = groups[w.station].findIndex((c) => c.id === w.id);
+    return slot === null || index < 0 ? [] : [{ id: w.id, account: slot, station: w.station, index }];
+  });
+  const plan = g ? cablePlan(g, masterW, cableWorkers) : null;
 
   // Le Master prend la pose de ce dont parle sa bulle.
   const focus = line.focus ? stage.characters.find((c) => c.id === line.focus)?.card : undefined;
@@ -667,32 +572,30 @@ export function AgentsStage(props: AgentsStageProps) {
   const whip = showMasterWhip({ pose: masterPose, running: groups.running.length, workers: stage.workers.length });
   const crack = useWhipCrack(whip && focused && !reduced);
 
-  const hasLoop = groups.review.length + groups.correction.length > 0;
   const showSheet = !wide;
-  const pick = showSheet ? pin : hov;
-  const pickedCard = pick ? (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id) : undefined;
   const endOf = (id: string) => {
     const e = props.estimates?.get(id);
     return e && props.clock !== undefined ? formatEstimateAt(e.endAt, props.clock) : null;
   };
-  const fiche = pickedCard && pick ? ficheOf(pickedCard, pick.wall, { smoker: !pick.wall && pickedCard.id === smokerId, monument: pick.wall && pickedCard.id === monumentId }, info.get(pickedCard.projectId)?.name, pickedCard.dependsOn ? afterOf(pickedCard.dependsOn, cards) : null, endOf(pickedCard.id)) : null;
+  const ficheFor = (pick: StagePick): Fiche | null => {
+    const card = (pick.wall ? wall.flatMap((r) => r.bricks) : stage.characters.map((c) => c.card)).find((c) => c.id === pick.id);
+    return card
+      ? ficheOf(card, pick.wall, { smoker: !pick.wall && card.id === smokerId, monument: pick.wall && card.id === monumentId }, info.get(card.projectId)?.name, card.dependsOn ? afterOf(card.dependsOn, cards) : null, endOf(card.id))
+      : null;
+  };
   const onHover = (id: string | null, isWall: boolean, el?: ViewEl | null) => {
-    setHov(id ? { id, wall: isWall } : null);
-    if (!id) {
-      setAnchor(null);
-      return;
-    }
-    if (showSheet || !el || !rootRef.current) return;
+    ui.set(id ? { hov: { id, wall: isWall }, bat: null } : { hov: null, anchor: null });
+    if (!id || showSheet || !el || !rootRef.current) return;
     const root = rootRef.current;
     root.measureInWindow((rx, ry, rw, rh) => {
       el.measureInWindow((x, y, w, h) => {
-        const put = (wallTop: number) => setAnchor({ wall: isWall, x: x - rx, y: y - ry, w, h, rootW: rw, rootH: rh, wallTop });
+        const put = (wallTop: number) => ui.set({ anchor: { wall: isWall, x: x - rx, y: y - ry, w, h, rootW: rw, rootH: rh, wallTop } });
         if (isWall && wallHeadRef.current) wallHeadRef.current.measureInWindow((_hx, hy) => put(hy - ry));
         else put(y - ry);
       });
     });
   };
-  const onPick = (id: string, isWall: boolean) => (showSheet ? setPin({ id, wall: isWall }) : onOpen(id));
+  const onPick = (id: string, isWall: boolean) => (showSheet ? ui.set({ pin: { id, wall: isWall }, batPin: null }) : onOpen(id));
 
   return (
     <View ref={rootRef}>
@@ -731,7 +634,7 @@ export function AgentsStage(props: AgentsStageProps) {
                   {whip && <MasterWhip frame={crack.frame} ink={pal.ink} left={24 + (MASTER_WHIP_HAND[0] + 5) * 1.25} top={(MASTER_WHIP_HAND[1] + 5) * 1.25} />}
                 </View>
               );
-              const bat = (i: 0 | 1) => <Battery label={slots[i].label} view={batteryViews[i]} working={lit[i]} animate={focused} />;
+              const bat = (i: 0 | 1) => <Battery account={i} label={slots[i].label} view={batteryViews[i]} working={lit[i]} animate={focused} store={ui} />;
               if (narrow) {
                 return (
                   <>
@@ -774,22 +677,51 @@ export function AgentsStage(props: AgentsStageProps) {
                     <ThemedText style={[styles.stationTitle, { left: s.ox + g.titleX, top: s.oy, width: titleW, color: n > 0 ? pal.ink : pal.soft }]} numberOfLines={1}>
                       {col.label}
                     </ThemedText>
-                    <ThemedText style={[styles.small, styles.stationCount, { left: s.ox + g.titleX, top: s.oy + 16, width: titleW }]} numberOfLines={1}>
-                      {n === 0 ? 'vide' : n === 1 ? '1 chantier' : `${n} chantiers`}
-                    </ThemedText>
+                    <View style={[styles.stationCount, { left: s.ox + g.titleX, top: s.oy + 15, maxWidth: titleW }]}>
+                      <ThemedText style={styles.small} numberOfLines={1}>
+                        {n === 0 ? 'vide' : n === 1 ? '1 chantier' : `${n} chantiers`}
+                      </ThemedText>
+                      {col.id === 'correction' && n > 0 && (
+                        <ThemedText aria-label="retour en correction" style={styles.redo}>
+                          ↺ reprise
+                        </ThemedText>
+                      )}
+                    </View>
                     {n === 0 && col.id !== 'running' && !loading && (
-                      <View aria-hidden style={[styles.emptySlot, { left: s.ox + g.slotX + 14, top: s.oy + HEAD + 8 }]} />
+                      <View aria-hidden style={[styles.emptySlot, { left: s.ox + g.slotX + 14, top: s.oy + SCENE.head + 8 }]} />
                     )}
                     {(col.id === 'running' || col.id === 'correction') &&
                       Array.from({ length: slotCount[col.id] }, (_, i) => {
                         const p = slotAt(g, col.id, i);
                         const ch = members[i];
+                        const slot = ch ? links.get(ch.id)?.slot : null;
                         return (
-                          <View key={`desk${i}`} style={{ position: 'absolute', left: p.x + SCREEN_X, top: p.y + 6 }}>
-                            <Screen working={focused && !reduced && !!ch?.card.working && animated.has(ch.id)} still={struggling} tokens={ch ? tokensOf(ch.card) : null} />
+                          <View key={`desk${i}`} style={{ position: 'absolute', left: p.x + SCENE.screenX, top: p.y + SCENE.screenTop }}>
+                            <Screen
+                              working={focused && !reduced && !!ch?.card.working && animated.has(ch.id)}
+                              still={struggling}
+                              tokens={ch ? tokensOf(ch.card) : null}
+                              color={slot === 0 || slot === 1 ? account[slot] : null}
+                            />
                           </View>
                         );
                       })}
+                    {members.map((ch, i) => {
+                      const link = links.get(ch.id);
+                      if (!link) return null;
+                      const p = slotAt(g, col.id, i);
+                      return (
+                        <View
+                          key={`tag${ch.id}`}
+                          aria-hidden
+                          pointerEvents="none"
+                          style={[styles.tag, { left: p.x + SCENE.screenX, top: p.y + SCENE.tagTop, borderColor: link.slot === null ? pal.soft : account[link.slot] }]}>
+                          <ThemedText style={styles.tagText} numberOfLines={1}>
+                            {link.name}
+                          </ThemedText>
+                        </View>
+                      );
+                    })}
                     {members.map((ch, i) => {
                       const slot = slotAt(g, col.id, i);
                       const entering = events.entering.includes(ch.id);
@@ -799,6 +731,7 @@ export function AgentsStage(props: AgentsStageProps) {
                         <Walker key={ch.id} target={slot} start={origin} walking={walking} reduced={reduced}>
                           <CharacterButton
                             ch={ch}
+                            account={links.get(ch.id)?.name ?? null}
                             walking={walking && !reduced}
                             animate={focused && animated.has(ch.id)}
                             startle={ch.card.working ? crack.count : 0}
@@ -817,90 +750,37 @@ export function AgentsStage(props: AgentsStageProps) {
           </View>
 
           {/* Calque des liens, du câble et des paquets, dans le même repère que la zone */}
-          {g && (
+          {g && plan && (
             <View style={StyleSheet.absoluteFill} pointerEvents="none" aria-hidden>
-              <Poly pts={[{ x: g.mx, y: narrow ? batTop : g.T }, { x: g.mx, y: g.busY }]} color={pal.line} />
-              <Poly
-                pts={g.wide ? [{ x: g.st.queued.nx, y: g.busY }, { x: g.st.merging.nx, y: g.busY }] : [{ x: g.mx, y: g.busY }, { x: g.st.queued.nx, y: g.busY }]}
-                color={pal.line}
+              <LinksLayer
+                store={ui}
+                g={g}
+                master={masterLines(g, counts, narrow ? batTop : g.T)}
+                cables={plan.cables}
+                departures={plan.departures}
+                // Liens allumés : seulement pendant un vrai événement (lancement, rapport, correction, fusion)
+                lit={events.packets.flatMap((run) => {
+                  const ch = stage.characters.find((c) => c.id === run.id);
+                  const i = ch ? groups[ch.station].findIndex((c) => c.id === ch.id) : -1;
+                  return ch && i >= 0 ? [{ key: run.key, pts: masterLink(g, ch.station, i) }] : [];
+                })}
+                colors={{ account, wire: pal.wire, lit: pal.ink, bg: pal.bg, panel: pal.el }}
               />
-              {g.wide ? (
-                AGENT_COLUMNS.map((c) => {
-                  const s = g.st[c.id];
-                  const last = groups[c.id].length > 0 ? g.railY + s.oy + HEAD + (groups[c.id].length - 1) * SLOT_H + TICK_Y : s.ny;
-                  return <Poly key={c.id} pts={[{ x: s.nx, y: g.busY }, { x: s.nx, y: s.ny }, { x: s.nx, y: last }]} color={pal.line} />;
-                })
-              ) : (
-                <Poly
-                  pts={[
-                    { x: g.st.queued.nx, y: g.busY },
-                    { x: g.st.queued.nx, y: Math.max(g.st.merging.ny, ...AGENT_COLUMNS.map((c) => (groups[c.id].length > 0 ? g.railY + g.st[c.id].oy + HEAD + (groups[c.id].length - 1) * SLOT_H + TICK_Y : 0))) },
-                  ]}
-                  color={pal.line}
-                />
-              )}
-              {AGENT_COLUMNS.flatMap((c) =>
-                groups[c.id].map((ch, i) => {
-                  const p = linkTo(g, c.id, i);
-                  return <Poly key={`tick${ch.id}`} pts={p.slice(-2)} color={pal.line} />;
-                }),
-              )}
-
-              {/* Boucle de correction : discrète au repos, allumée seulement s'il y a un chantier à relire ou à corriger */}
-              {loopPaths(g).map((p, i) => (
-                <Poly key={`loop${i}`} pts={p} color={hasLoop ? Accent.primary : pal.line} opacity={hasLoop ? 0.55 : 1} arrow />
-              ))}
-
-              {/* Liens allumés : seulement pendant un vrai événement (lancement, rapport, correction, fusion) */}
-              {events.packets.map((run) => {
-                const ch = stage.characters.find((c) => c.id === run.id);
-                if (!ch) return null;
-                const i = groups[ch.station].findIndex((c) => c.id === ch.id);
-                return i < 0 ? null : <Poly key={`lit${run.key}`} pts={linkTo(g, ch.station, i)} color={Accent.primary} />;
-              })}
 
               {/* Les nœuds, par-dessus les traits */}
               {AGENT_COLUMNS.map((c) => {
                 const s = g.st[c.id];
                 const hot = groups[c.id].some((x) => x.card.working);
                 const n = groups[c.id].length;
-                return <View key={`node${c.id}`} style={[styles.node, { left: s.nx - 6, top: s.ny - 6, backgroundColor: hot ? Accent.primary : n > 0 ? pal.ink : pal.line }]} />;
+                return <View key={`node${c.id}`} style={[styles.node, { left: s.nx - 6, top: s.ny - 6, backgroundColor: hot ? pal.ink : n > 0 ? pal.soft : pal.wire }]} />;
               })}
-
-              {/* Câble : du compte qui travaille (passage en cours) jusqu'au bureau de la station réelle */}
-              {(() => {
-                const sideW = narrow ? (g.W - Spacing.three) / 2 : Math.max(0, (g.W - masterW - Spacing.two * 2) / 2);
-                const perStation: Partial<Record<AgentColumnId, number>> = {};
-                return stage.workers.map((w, k) => {
-                  const slot = workerSlot(w.profileId);
-                  const idx = groups[w.station].findIndex((c) => c.id === w.id);
-                  if (slot < 0 || idx < 0) return null;
-                  const nth = perStation[w.station] ?? 0;
-                  perStation[w.station] = nth + 1;
-                  const s = g.st[w.station];
-                  const bx = Math.round(slot === 0 ? sideW / 2 : g.W - sideW / 2);
-                  const cy = g.T + 4 + 4 * k;
-                  const xr = s.ox + (g.wide ? g.cw : g.W) - 5 - 8 * nth;
-                  const deskY = g.railY + s.oy + HEAD + idx * SLOT_H + SCREEN_MID;
-                  const end = s.ox + g.slotX + SCREEN_X + SCREEN_W + 2;
-                  return (
-                    <Poly
-                      key={`cable${w.id}`}
-                      color={Accent.primary}
-                      opacity={0.55}
-                      arrow
-                      pts={[{ x: bx, y: g.T }, { x: bx, y: cy }, { x: xr, y: cy }, { x: xr, y: deskY }, { x: end, y: deskY }]}
-                    />
-                  );
-                });
-              })()}
 
               {events.packets.map((run) => {
                 const ch = stage.characters.find((c) => c.id === run.id);
                 if (!ch) return null;
                 const i = groups[ch.station].findIndex((c) => c.id === ch.id);
                 if (i < 0) return null;
-                const p = linkTo(g, ch.station, i);
+                const p = masterLink(g, ch.station, i);
                 return (
                   <Packet
                     key={run.key}
@@ -920,9 +800,20 @@ export function AgentsStage(props: AgentsStageProps) {
           </ThemedText>
         )}
 
-        <ThemedText type="code" style={[styles.infoLine, { color: pal.soft }]} numberOfLines={3}>
-          {LEGEND}
-        </ThemedText>
+        <View style={styles.legend}>
+          {([0, 1] as const)
+            .filter((a) => cableWorkers.some((w) => w.account === a))
+            .map((a) => (
+              <View key={a} style={styles.legendItem}>
+                <View aria-hidden style={[styles.legendCable, { backgroundColor: account[a] }]} />
+                <ThemedText style={styles.small}>travaille avec {slots[a].label}</ThemedText>
+              </View>
+            ))}
+          <View style={styles.legendItem}>
+            <View aria-hidden style={[styles.legendWire, { backgroundColor: pal.wire }]} />
+            <ThemedText style={styles.small}>suivi par le Master</ThemedText>
+          </View>
+        </View>
 
         {/* Bas : le mur des fusions (7 derniers jours, une rangée par projet) */}
         <View ref={wallHeadRef} style={styles.wallHead}>
@@ -944,20 +835,29 @@ export function AgentsStage(props: AgentsStageProps) {
       </View>
 
       {/* La fiche, rendue en dernier : opaque, au-dessus de tout, jamais coupée */}
-      {fiche && (showSheet || anchor) && (
-        <FicheView
-          fiche={fiche}
-          sheet={showSheet}
-          place={showSheet || !anchor ? null : ficheSpot(anchor, ficheH)}
-          onHeight={setFicheH}
-          onOpen={() => {
-            setPin(null);
-            onOpen(fiche.id);
-          }}
-          onClose={() => setPin(null)}
-        />
-      )}
+      <FicheHost store={ui} sheet={showSheet} ficheFor={ficheFor} onOpen={onOpen} />
     </View>
+  );
+}
+
+function FicheHost({ store, sheet, ficheFor, onOpen }: { store: UiStore; sheet: boolean; ficheFor: (pick: StagePick) => Fiche | null; onOpen: (id: string) => void }) {
+  const pick = useUi(store, (s) => (sheet ? s.pin : s.hov));
+  const anchor = useUi(store, (s) => s.anchor);
+  const [ficheH, setFicheH] = useState(220);
+  const fiche = pick ? ficheFor(pick) : null;
+  if (!fiche || (!sheet && !anchor)) return null;
+  return (
+    <FicheView
+      fiche={fiche}
+      sheet={sheet}
+      place={sheet || !anchor ? null : ficheSpot(anchor, ficheH)}
+      onHeight={setFicheH}
+      onOpen={() => {
+        store.set({ pin: null });
+        onOpen(fiche.id);
+      }}
+      onClose={() => store.set({ pin: null })}
+    />
   );
 }
 
@@ -994,6 +894,7 @@ function Gauge({ tokens, max, small = false, color = Accent.primary }: { tokens:
 
 function CharacterButton({
   ch,
+  account,
   walking,
   animate,
   startle,
@@ -1004,6 +905,8 @@ function CharacterButton({
   smoker,
 }: {
   ch: StageCharacter;
+  /** Nom du compte avec lequel il travaille en ce moment, s'il est connu. */
+  account: string | null;
   walking: boolean;
   animate: boolean;
   /** Compteur de claquements du fouet (0 : jamais, ou personnage qui ne travaille pas) : chaque hausse = un sursaut. */
@@ -1026,7 +929,8 @@ function CharacterButton({
     jolt.value = withSequence(withTiming(-6, { duration: 90, easing: Easing.out(Easing.quad) }), withTiming(0, { duration: 220, easing: Easing.inOut(Easing.quad) }));
   }, [startle]); // eslint-disable-line react-hooks/exhaustive-deps
   const joltStyle = useAnimatedStyle(() => ({ transform: [{ translateY: jolt.value }] }));
-  const label = `${ch.card.name}, ${ch.card.stateLabel}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
+  const state = account ? `${ch.card.stateLabel.toLowerCase()} avec ${account}` : ch.card.stateLabel;
+  const label = `${ch.card.name}, ${state}${failed && ch.card.attention ? ` : ${ch.card.attention}` : ''}, ${who(ch.card)}, ${ch.card.elapsedText}${smoker ? ', le plus gourmand du moment' : ''}. Ouvrir la fiche`;
   return (
     <Pressable
       ref={ref}
@@ -1054,8 +958,6 @@ function CharacterButton({
 // La fiche : fond opaque, texte contrasté, une ligne par information
 // ---------------------------------------------------------------------------
 
-/** Rectangle de l'élément survolé et taille du Plateau, dans le repère du Plateau. `wallTop` : haut du titre du mur (brique) ou de l'élément. */
-type FicheAnchor = { wall: boolean; x: number; y: number; w: number; h: number; rootW: number; rootH: number; wallTop: number };
 type FichePlace = { left: number; width: number; top?: number; bottom?: number };
 
 const FICHE_W = 340;
@@ -1278,16 +1180,22 @@ function makeStyles(p: StagePalette) {
   week: { height: 4, borderRadius: 2, backgroundColor: p.line, overflow: 'hidden' },
   weekFill: { height: 4, borderRadius: 2, backgroundColor: p.soft },
   stationTitle: { position: 'absolute', fontFamily: Fonts.monoBold, fontSize: 11, lineHeight: 16, letterSpacing: 0 },
-  stationCount: { position: 'absolute' },
+  stationCount: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // La reprise : un mot entouré de tirets, sans rien qui ressemble à un câble.
+  redo: { fontFamily: Fonts.monoBold, fontSize: 10, lineHeight: 13, color: p.goldText, borderWidth: 1, borderStyle: 'dashed', borderColor: p.goldText, borderRadius: 4, paddingHorizontal: 3 },
+  tag: { position: 'absolute', height: SCENE.tagH, maxWidth: SCENE.tagW, backgroundColor: p.el, borderWidth: 1.5, borderRadius: 4, paddingHorizontal: 3, justifyContent: 'center' },
+  tagText: { fontFamily: Fonts.monoBold, fontSize: 10, lineHeight: 11, color: p.ink },
+  accountName: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  swatch: { width: 10, height: 10, borderRadius: 2 },
   node: { position: 'absolute', width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: p.el },
   walker: { position: 'absolute', left: 0, top: 0 },
-  character: { width: SLOT_W, height: SLOT_H, alignItems: 'center', minHeight: Touch },
+  character: { width: SLOT_W, height: SCENE.slotH, alignItems: 'center', minHeight: Touch },
   // Plus large que sa place, mais pas assez pour atteindre le rail à sa gauche.
   nameText: { width: SLOT_W + 16, maxWidth: SLOT_W + 16, flexShrink: 0, textAlign: 'center', color: p.ink, marginTop: 2 },
   gauge: { height: 12, marginTop: 2, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', gap: Spacing.one },
   gaugeWide: { width: 108, maxWidth: 108, flexShrink: 0, justifyContent: 'center' },
   crans: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
-  batRow: { flexDirection: 'row', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
+  batRow: { flexDirection: 'row', alignItems: 'flex-end', width: '100%', gap: Spacing.three, marginTop: Spacing.two },
   fiche: { backgroundColor: p.fiche, borderWidth: 2, borderColor: Accent.primary, borderRadius: 14, padding: Spacing.three, gap: Spacing.one },
   ficheFloat: { position: 'absolute', width: FICHE_W },
   ficheSheet: { position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as 'absolute', left: 0, right: 0, bottom: 0, borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0, paddingBottom: Spacing.four },
@@ -1308,7 +1216,10 @@ function makeStyles(p: StagePalette) {
   panel: { position: 'absolute', backgroundColor: p.el, borderRadius: 14, borderWidth: 1, borderBottomWidth: 3, borderColor: p.panelEdge },
   note: { textAlign: 'center', alignSelf: 'center', backgroundColor: p.el, borderColor: p.panelEdge, borderWidth: 1, borderRadius: 14, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two, overflow: 'hidden' },
   floor: { position: 'absolute', bottom: -4, width: 124, height: 30, borderRadius: 62, backgroundColor: p.grid },
-  infoLine: { minHeight: 32 },
+  legend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: Spacing.three, rowGap: Spacing.one, minHeight: 32, alignContent: 'center' },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  legendCable: { width: 18, height: 3, borderRadius: 1 },
+  legendWire: { width: 18, height: 2, borderRadius: 1 },
   wallHead: { gap: 2, minHeight: 38, borderTopWidth: 1, borderTopColor: p.panelEdge, paddingTop: Spacing.two },
   wallLine: { flexDirection: 'row' },
   wallLabel: { width: WALL_LABEL_W, height: Touch, flexDirection: 'row', alignItems: 'center', gap: Spacing.one, paddingRight: Spacing.one },

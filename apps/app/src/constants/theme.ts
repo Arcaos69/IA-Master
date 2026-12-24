@@ -73,6 +73,15 @@ export function projectColor(id: string | null | undefined): string {
   return ProjectColors.find((c) => c.id === id)?.value ?? ProjectColors[1].value;
 }
 
+/**
+ * Une couleur par compte (emplacement de batterie 1 puis 2) : vermillon et bleu, qui restent distincts pour un
+ * daltonien. Sert aux câbles et aux repères, jamais aux jauges (elles disent le niveau).
+ */
+export const AccountColors = {
+  light: ['#D9480F', '#2F6690'],
+  dark: ['#FF5A1F', '#5FA8E8'],
+} as const;
+
 export const Spacing = {
   half: 2,
   one: 4,
