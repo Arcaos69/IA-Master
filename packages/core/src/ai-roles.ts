@@ -313,3 +313,25 @@ export function renfortIgnoredReason(saved: SavedAi | null, tool: string = 'clau
   if (saved?.model) return 'un modèle précis est choisi pour les chantiers';
   return null;
 }
+
+/**
+ * Liste des IA à l'écran : groupées par profil, la conseillée en premier. Dans un groupe et entre les groupes, on classe
+ * par rang, les IA que l'on ne peut pas choisir à la fin ; à égalité, l'ordre reçu est gardé.
+ */
+export function sortAiGroups<P extends AiProfile>(options: readonly AiOption<P>[]): { profile: P; options: AiOption<P>[] }[] {
+  const groups = new Map<string, { profile: P; options: AiOption<P>[] }>();
+  for (const o of options) {
+    const group = groups.get(o.profile.id);
+    if (group) group.options.push(o);
+    else groups.set(o.profile.id, { profile: o.profile, options: [o] });
+  }
+  const score = (o: AiOption<P> | undefined) => (o?.advice.selectable ? o.advice.rank : -1);
+  const out = [...groups.values()];
+  for (const g of out) g.options.sort((a, b) => score(b) - score(a));
+  return out.sort((a, b) => score(b.options[0]) - score(a.options[0]));
+}
+
+/** Comptes d'un serveur : ceux à reconnecter d'abord, les autres dans l'ordre reçu. */
+export function sortAccounts<T extends { ready: boolean }>(profiles: readonly T[]): T[] {
+  return [...profiles].sort((a, b) => Number(a.ready) - Number(b.ready));
+}

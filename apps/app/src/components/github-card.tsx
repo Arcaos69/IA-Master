@@ -3,8 +3,8 @@ import * as Clipboard from 'expo-clipboard';
 import { useState } from 'react';
 import { ActivityIndicator, Image, StyleSheet, View } from 'react-native';
 
+import { Disclosure, Hint, SettingsBlock } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { Button } from '@/components/ui/button';
 import { Touchable } from '@/components/ui/touchable';
 import { Accent, Fonts, Radius, Spacing, Tap } from '@/constants/theme';
@@ -13,6 +13,10 @@ import { useGithubConnect } from '@/hooks/use-github-connect';
 import { useTheme } from '@/hooks/use-theme';
 import { disconnectGithub, githubStatus, openUrl } from '@/lib/github';
 import { errorMessage } from '@/lib/errors';
+
+/** Risque et limites d'accès : toujours visible, connecté ou non. */
+const SECURITY =
+  'IA Master pousse seulement sa propre branche « ia-master/… » et ouvre une PR, sans toucher à tes autres branches. Les droits demandés à GitHub comprennent la création d’automatisations (GitHub Actions).';
 
 /** « GitHub » : relie le GitHub d'Antoine par un code à taper sur github.com (aucun mot de passe, aucune clé). */
 export function GithubCard() {
@@ -54,9 +58,7 @@ export function GithubCard() {
   }
 
   return (
-    <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">GitHub</ThemedText>
-
+    <SettingsBlock title="GitHub">
       {waiting ? (
         <View style={styles.steps}>
           <ThemedText type="small">1. Ouvre la page de GitHub où l’on tape le code :</ThemedText>
@@ -122,12 +124,12 @@ export function GithubCard() {
               code.
             </ThemedText>
           ) : (
-            <ThemedText type="small" themeColor="textSecondary">
-              Tes projets peuvent afficher leurs commits, leurs PR et l’état des tests, et le Master peut lire le code.
-              Pour un chantier, IA Master pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne
-              touche jamais à tes autres branches. Les droits demandés à GitHub comprennent la création
-              d’automatisations (GitHub Actions).
-            </ThemedText>
+            <>
+              <Hint>{SECURITY}</Hint>
+              <Disclosure about="ce que permet GitHub">
+                <Hint>Tes projets peuvent afficher leurs commits, leurs PR et l’état des tests, et le Master peut lire le code.</Hint>
+              </Disclosure>
+            </>
           )}
           {(missingRepo || missingWorkflow) && (
             <View style={[styles.notice, { backgroundColor: theme.background }]}>
@@ -165,12 +167,8 @@ export function GithubCard() {
         </>
       ) : (
         <>
-          <ThemedText type="small" themeColor="textSecondary">
-            Relie ton GitHub pour voir l’avancement de chaque projet (commits, PR, tests) et laisser le Master lire
-            ton code, même privé. Aucun mot de passe : GitHub te donne un code à taper. Pour un chantier, IA Master
-            pousse seulement sa propre branche « ia-master/… » et ouvre une PR : il ne touche jamais à tes autres branches.
-            Les droits demandés à GitHub comprennent la création d’automatisations (GitHub Actions).
-          </ThemedText>
+          <Hint>Pour suivre tes projets et laisser le Master lire ton code, même privé.</Hint>
+          <Hint>{SECURITY}</Hint>
           {phase.kind === 'expired' && (
             <ThemedText type="small" style={styles.danger}>
               Le code a expiré. Appuie à nouveau sur « Connecter GitHub ».
@@ -185,18 +183,23 @@ export function GithubCard() {
           <View style={styles.row}>
             <Button label="Connecter GitHub" loading={status.loading || phase.kind === 'starting'} onPress={connect.start} />
           </View>
+          <Disclosure about="la connexion à GitHub">
+            <Hint>
+              Tu verras les commits, les PR et les tests de chaque projet. Aucun mot de passe : GitHub te donne un code à
+              taper.
+            </Hint>
+          </Disclosure>
         </>
       )}
 
       {phase.kind === 'error' && <ThemedText style={styles.danger}>{phase.message}</ThemedText>}
       {status.error && !connected && !waiting && <ThemedText style={styles.danger}>{status.error.message}</ThemedText>}
       {error && <ThemedText style={styles.danger}>{error}</ThemedText>}
-    </ThemedView>
+    </SettingsBlock>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   steps: { gap: Spacing.two },
   notice: {
     gap: Spacing.two,

@@ -1,8 +1,8 @@
 import { THEME_LABELS, THEME_PREFERENCES } from '@ia-master/core';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { SettingsBlock } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useThemePreference } from '@/hooks/use-color-scheme';
@@ -13,11 +13,7 @@ export function AppearanceCard() {
   const { preference, setPreference } = useThemePreference();
   const theme = useTheme();
   return (
-    <ThemedView type="backgroundElement" style={styles.card}>
-      <ThemedText type="smallBold">Apparence</ThemedText>
-      <ThemedText type="small" themeColor="textSecondary">
-        Automatique suit le thème clair ou sombre de ton appareil.
-      </ThemedText>
+    <SettingsBlock title="Apparence" intro="Automatique suit le thème clair ou sombre de ton appareil.">
       <View role="radiogroup" aria-label="Apparence" style={styles.row}>
         {THEME_PREFERENCES.map((choice) => {
           const selected = preference === choice;
@@ -43,12 +39,11 @@ export function AppearanceCard() {
           );
         })}
       </View>
-    </ThemedView>
+    </SettingsBlock>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { padding: Spacing.three, borderRadius: Radius.large, gap: Spacing.two },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   choice: {
     minHeight: Touch,
