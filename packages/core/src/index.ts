@@ -34,6 +34,7 @@ export * from './ai-roles.ts';
 export * from './project-delete.ts';
 export * from './project-order.ts';
 export * from './agents.ts';
+export * from './agents-links.ts';
 export * from './estimate.ts';
 export * from './quota-forecast.ts';
 export * from './credit-report.ts';
