@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { FlatList, Platform, ScrollView, StyleSheet, View, type ListRenderItem } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GridPaint } from '@/components/grid-paint';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BottomTabInset, LinkTap, MaxContentWidth, Spacing } from '@/constants/theme';
@@ -48,6 +49,7 @@ export function Screen<T = never>({ title, back, wide, children, list }: Props<T
   return (
     // Sur le web, le fond transparent laisse voir le papier quadrillé (global.css).
     <ThemedView style={[styles.container, isWeb && styles.transparent]}>
+      <GridPaint />
       {list ? (
         <FlatList
           data={list.data}
