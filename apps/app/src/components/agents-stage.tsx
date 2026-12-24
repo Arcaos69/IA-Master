@@ -600,8 +600,8 @@ export function AgentsStage(props: AgentsStageProps) {
   return (
     <View ref={rootRef}>
       <View style={styles.scene}>
-        <ThemedText type="label" style={[styles.status, { color: pal.soft }]} aria-label={`Places ${capacity.running} sur ${capacity.maxParallel}, file ${capacity.queued}, ouverts ${capacity.open}`}>
-          {`Place ${capacity.running}/${capacity.maxParallel} · File ${capacity.queued} · Ouverts ${capacity.open}`}
+        <ThemedText type="label" style={[styles.status, { color: pal.soft }]} aria-label={`En cours ${capacity.running}, file ${capacity.queued}, ouverts ${capacity.open}`}>
+          {`En cours ${capacity.running} · File ${capacity.queued} · Ouverts ${capacity.open}`}
         </ThemedText>
 
         <View
