@@ -184,7 +184,7 @@ type Index = {
   master: Map<string, AgentMessage[]>;
 };
 
-const byDate = (a: AgentMessage, b: AgentMessage) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+const byDate = (a: AgentMessage, b: AgentMessage) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id);
 
 function indexMessages(input: AgentInput): Index {
   const workerChat = new Map<string, string>();
@@ -351,12 +351,28 @@ export function elapsedTextAt(card: Pick<AgentCard, 'state' | 'elapsedMs' | 'ela
 
 export type BuildOptions = { now?: number; finishedPerColumn?: number };
 
+/** Un chantier reçu incomplet (date, texte ou tentative manquants) est complété par du vide : l'écran ne plante pas. */
+function completeTask(task: Task): Task {
+  return {
+    ...task,
+    title: task.title ?? '',
+    attention: task.attention ?? '',
+    prompt: task.prompt ?? '',
+    pr_url: task.pr_url ?? '',
+    last_report: task.last_report ?? '',
+    attempt: Number.isFinite(task.attempt) ? task.attempt : 0,
+    created_at: task.created_at ?? '',
+    updated_at: task.updated_at ?? '',
+  };
+}
+
 /** Une carte par chantier lancé (les brouillons sont laissés de côté), du plus urgent au plus récent. */
 export function buildCards(input: AgentInput, opts: BuildOptions = {}): AgentCard[] {
   const now = opts.now ?? Date.now();
   const index = indexMessages(input);
   const cards: AgentCard[] = [];
-  for (const task of input.tasks) {
+  for (const raw of input.tasks) {
+    const task = completeTask(raw);
     const worker = index.worker.get(task.id) ?? [];
     const passes = worker.filter(isPass);
     const known = input.chats.some((c) => c.kind === 'worker' && c.task_id === task.id);
@@ -893,7 +909,7 @@ export function stationGroups(characters: readonly StageCharacter[]): Record<Age
 
 /** Résumé de Claude Code dans le dernier rapport (la section « Résumé de Claude Code : »), sans le diff. Vide si pas de rapport. */
 export function reportSummary(lastReport: string, max = 2500): string {
-  const text = lastReport.trim();
+  const text = (lastReport ?? '').trim();
   if (!text) return '';
   const start = /^Résumé de Claude Code :\s*\n/m.exec(text);
   let body = text;
@@ -962,7 +978,8 @@ function reasonOf(message: string): string | null {
 }
 
 /** Frise d'un chantier, du plus ancien au plus récent, construite sur les champs du chantier et sur ses messages. */
-export function buildTimeline(task: Task, input: AgentInput): TimelineEvent[] {
+export function buildTimeline(raw: Task, input: AgentInput): TimelineEvent[] {
+  const task = completeTask(raw);
   const index = indexMessages(input);
   const worker = index.worker.get(task.id) ?? [];
   const master = index.master.get(task.project_id) ?? [];
@@ -1098,11 +1115,11 @@ export function buildTimeline(task: Task, input: AgentInput): TimelineEvent[] {
     add({ id: 'final-closed', at: task.updated_at, kind: 'closed', title: task.run_state === 'cancelled' ? 'Chantier abandonné' : 'Chantier terminé', tone: 'muted' });
   }
 
-  return events.sort((a, b) => a.at.localeCompare(b.at) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.id.localeCompare(b.id));
+  return events.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '') || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.id.localeCompare(b.id));
 }
 
 /** Prompt d'origine : le champ du chantier, ou à défaut le premier message de sa session de travail. */
 export function originalPrompt(task: Pick<Task, 'id' | 'prompt'>, input: AgentInput): string {
-  if (task.prompt.trim()) return task.prompt;
+  if (task.prompt?.trim()) return task.prompt;
   return indexMessages(input).worker.get(task.id)?.find((m) => m.role === 'user')?.content ?? '';
 }
