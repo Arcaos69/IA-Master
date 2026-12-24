@@ -1,6 +1,6 @@
 import { errorMessage } from '@/lib/errors';
 import { Link, Stack } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
@@ -17,13 +17,25 @@ import { enter } from '@/constants/motion';
 import { Accent, ProjectColors, projectColor, Radius, Spacing } from '@/constants/theme';
 import { useAsync } from '@/hooks/use-async';
 import { useRefreshOnReturn } from '@/hooks/use-refresh';
-import { createProject, listProjects } from '@/lib/data';
+import { createProject, listProjects, listTasks } from '@/lib/data';
 import { useOpenQuestions } from '@/lib/open-questions';
+import { screenCache } from '@/lib/screen-cache';
 
 export default function ProjetsScreen() {
   const projects = useAsync(listProjects, 'projects');
   // Retour sur la liste (après une suppression, par exemple) : on la relit, sans la faire disparaître.
   useRefreshOnReturn(projects.reload);
+  // Le projet à la discussion la plus récente est le plus probable : ses chantiers sont lus d'avance, une seule
+  // requête, et seulement s'ils n'ont encore jamais été vus.
+  const likely = projects.data?.[0]?.id;
+  useEffect(() => {
+    if (!likely || screenCache.get(`tasks:${likely}`) !== null) return;
+    const ticket = screenCache.ticket();
+    listTasks(likely).then(
+      (tasks) => screenCache.set(`tasks:${likely}`, tasks, ticket),
+      () => {}, // La page du projet relira et dira l'erreur.
+    );
+  }, [likely]);
   const [creating, setCreating] = useState(false);
   const { questions } = useOpenQuestions();
   const waiting = new Set(questions.map((q) => q.project_id));

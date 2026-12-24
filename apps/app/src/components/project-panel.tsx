@@ -177,6 +177,12 @@ function MasterSettings({ project, onChanged }: { project: Project; onChanged: (
   const theme = useTheme();
   const [values, setValues] = useState({ auto_merge: project.auto_merge, claude_kit: project.claude_kit });
   const [error, setError] = useState<string | null>(null);
+  // Le projet affiché peut venir de l'appareil : les interrupteurs suivent la lecture fraîche quand elle arrive.
+  const [source, setSource] = useState(project);
+  if (source.auto_merge !== project.auto_merge || source.claude_kit !== project.claude_kit) {
+    setSource(project);
+    setValues({ auto_merge: project.auto_merge, claude_kit: project.claude_kit });
+  }
 
   async function toggle(key: 'auto_merge' | 'claude_kit', value: boolean) {
     setError(null);
@@ -260,10 +266,15 @@ function EditProject({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [goal, setGoal] = useState(project.goal);
-  const [context, setContext] = useState(project.context_summary);
-  const [color, setColor] = useState(project.color);
-  const [repo, setRepo] = useState(project.repo_url);
+  // Un champ non modifié (null) suit le projet : une valeur ancienne n'écrase jamais une plus récente.
+  const [goalDraft, setGoal] = useState<string | null>(null);
+  const [contextDraft, setContext] = useState<string | null>(null);
+  const [colorDraft, setColor] = useState<string | null>(null);
+  const [repoDraft, setRepo] = useState<string | null>(null);
+  const goal = goalDraft ?? project.goal;
+  const context = contextDraft ?? project.context_summary;
+  const color = colorDraft ?? project.color;
+  const repo = repoDraft ?? project.repo_url;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

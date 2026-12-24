@@ -25,7 +25,8 @@ import { useTheme } from '@/hooks/use-theme';
 import { useAiChoice } from '@/lib/ai-choices';
 import { getOrCreateMasterChat } from '@/lib/chat';
 import { watchTasks } from '@/lib/chantiers';
-import { getProject, listTasks } from '@/lib/data';
+import { getProject, listTasks, type ProjectWithCounts } from '@/lib/data';
+import { screenCache } from '@/lib/screen-cache';
 
 /** À partir de cette largeur, les infos du projet restent à droite de la conversation ; en dessous, elles se replient. */
 const SIDE_PANEL_MIN = 1000;
@@ -60,35 +61,41 @@ export default function ProjetScreen() {
   }, [reloadProject, reloadMaster]);
 
   const error = project.error ?? master.error ?? tasks.error;
-  const list = tasks.data ?? [];
+  // Projet jamais ouvert : la liste des projets le connaît déjà, la page s'affiche sans attendre.
+  const shown = project.data ?? screenCache.get<ProjectWithCounts[]>('projects')?.find((p) => p.id === id);
 
-  if (!project.data || !master.data) {
+  if (!shown) {
     return (
       <ThemedView style={styles.center}>
-        <Stack.Screen options={{ title: project.data?.name ?? 'Projet' }} />
+        <Stack.Screen options={{ title: 'Projet' }} />
         {error ? <ThemedText style={styles.error}>{error}</ThemedText> : <ActivityIndicator color={Accent.primary} />}
       </ThemedView>
     );
   }
 
-  const chat = (
+  const chat = master.data ? (
     <ChatView
       chatId={master.data.id}
       master
-      tint={projectColor(project.data.color)}
+      tint={projectColor(shown.color)}
       emptyText={
-        project.data.repo_url
+        shown.repo_url
           ? 'Dis au Master ce que tu veux faire sur ce projet. Il découpe le travail en chantiers, lance Claude Code, relit et fusionne : tu n’as rien à copier.'
           : 'Choisis d’abord le dépôt GitHub du projet (carte « GitHub »). Ensuite, dis au Master ce que tu veux faire : il s’occupe du reste.'
       }
       compactTop={!wide && isWeb}
-      header={<MasterHeader project={project.data} chat={master.data} error={error} />}
+      header={<MasterHeader project={shown} chat={master.data} error={error} />}
     />
+  ) : (
+    // Seule la conversation attend : le reste du projet est déjà là.
+    <View style={styles.center}>
+      {error ? <ThemedText style={styles.error}>{error}</ThemedText> : <ActivityIndicator color={Accent.primary} />}
+    </View>
   );
 
   return (
     <>
-      <Stack.Screen options={{ title: project.data.name }} />
+      <Stack.Screen options={{ title: shown.name }} />
       {wide ? (
         <ThemedView style={styles.split}>
           <View style={styles.chatColumn}>{chat}</View>
@@ -96,11 +103,16 @@ export default function ProjetScreen() {
             style={[styles.side, { borderLeftColor: theme.border }]}
             contentContainerStyle={styles.sideContent}
             keyboardShouldPersistTaps="handled">
-            <ProjectPanel project={project.data} tasks={list} onProjectChanged={onProjectChanged} />
+            {/* Chantiers pas encore lus : ne pas annoncer « aucun chantier ». */}
+            {tasks.data ? (
+              <ProjectPanel project={shown} tasks={tasks.data} onProjectChanged={onProjectChanged} />
+            ) : (
+              <ActivityIndicator color={Accent.primary} />
+            )}
           </ScrollView>
         </ThemedView>
       ) : (
-        <NarrowLayout project={project.data} tasks={list} onProjectChanged={onProjectChanged}>
+        <NarrowLayout project={shown} tasks={tasks.data} onProjectChanged={onProjectChanged}>
           {chat}
         </NarrowLayout>
       )}
@@ -189,23 +201,27 @@ function NarrowLayout({
   children,
 }: {
   project: Project;
-  tasks: Task[];
+  /** null : chantiers pas encore lus. */
+  tasks: Task[] | null;
   onProjectChanged: () => void;
   children: ReactNode;
 }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
   const insets = useSafeAreaInsets();
-  const counts = countByStatus(tasks);
-  const waiting = tasks.filter((t) => chantierTone(t) === 'attention' || chantierTone(t) === 'failed').length;
+  const list = tasks ?? [];
+  const counts = countByStatus(list);
+  const waiting = list.filter((t) => chantierTone(t) === 'attention' || chantierTone(t) === 'failed').length;
   // Ce qui demande Antoine d'abord : la phrase est coupée sur un petit écran.
-  const summary = [
-    waiting ? `${waiting} à toi de jouer` : null,
-    counts.in_progress ? `${counts.in_progress} en cours` : null,
-    tasks.length ? `${counts.done}/${tasks.length} finis` : 'Aucun chantier',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const summary = tasks
+    ? [
+        waiting ? `${waiting} à toi de jouer` : null,
+        counts.in_progress ? `${counts.in_progress} en cours` : null,
+        list.length ? `${counts.done}/${list.length} finis` : 'Aucun chantier',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : 'Lecture des chantiers…';
   return (
     <ThemedView style={styles.flex}>
       <View style={[styles.bar, isWeb && { paddingTop: Spacing.six + Spacing.three + insets.top }]}>
@@ -232,7 +248,11 @@ function NarrowLayout({
       </View>
       {open && (
         <ScrollView style={styles.flex} contentContainerStyle={styles.infoScroll} keyboardShouldPersistTaps="handled">
-          <ProjectPanel project={project} tasks={tasks} onProjectChanged={onProjectChanged} />
+          {tasks ? (
+            <ProjectPanel project={project} tasks={tasks} onProjectChanged={onProjectChanged} />
+          ) : (
+            <ActivityIndicator color={Accent.primary} />
+          )}
         </ScrollView>
       )}
       <View style={[styles.flex, open && styles.hidden]}>{children}</View>

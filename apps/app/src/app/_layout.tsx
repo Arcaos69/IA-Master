@@ -76,9 +76,10 @@ function RootContent() {
 
   return (
     <>
-      {fontsReady && (
-        <ThemeProvider value={navigationTheme(colorScheme === 'dark')}>
-          <AuthProvider>
+      {/* La session se lit pendant que les polices chargent, pas après. */}
+      <AuthProvider>
+        {fontsReady && (
+          <ThemeProvider value={navigationTheme(colorScheme === 'dark')}>
             <AuthGate onSessionKnown={setSessionKnown}>
               {/* Questions du Master en attente : lues une fois pour toutes les pages. */}
               <OpenQuestionsProvider>
@@ -92,9 +93,9 @@ function RootContent() {
                 <Stack screenOptions={{ headerShown: false }} />
               </OpenQuestionsProvider>
             </AuthGate>
-          </AuthProvider>
-        </ThemeProvider>
-      )}
+          </ThemeProvider>
+        )}
+      </AuthProvider>
       {/* Par-dessus l'app, du lancement jusqu'à ce qu'elle soit prête. */}
       <OpeningScreen fontsReady={fontsReady} ready={fontsReady && sessionKnown} />
     </>
