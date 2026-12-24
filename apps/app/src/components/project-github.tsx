@@ -113,7 +113,7 @@ function ConnectPrompt({ expired }: { expired: boolean }) {
           : 'GitHub n’est pas encore relié. Connecte-le pour voir les commits, les PR et l’état des tests de ce projet.'}
       </ThemedText>
       <View style={styles.row}>
-        <Button label={expired ? 'Reconnecter GitHub' : 'Connecter GitHub'} onPress={() => router.push('/reglages')} />
+        <Button label={expired ? 'Reconnecter GitHub' : 'Connecter GitHub'} onPress={() => router.push('/reglages/github', { withAnchor: true })} />
       </View>
     </View>
   );

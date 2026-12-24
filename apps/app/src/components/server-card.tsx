@@ -15,19 +15,10 @@ import { TextField } from '@/components/ui/text-field';
 import { Accent, Spacing, Radius } from '@/constants/theme';
 import { useEngines } from '@/hooks/use-engines';
 import { useScreenActive } from '@/hooks/use-screen-active';
+import { useServerCommands } from '@/hooks/use-server-commands';
 import { deleteEngine } from '@/lib/chat';
 import { errorMessage } from '@/lib/errors';
-import {
-  cancelCommand,
-  createServerSetup,
-  latestPairing,
-  type PairingStatus,
-  revokePairings,
-  listCommands,
-  sendCommand,
-  sendLoginCode,
-  watchCommands,
-} from '@/lib/server';
+import { cancelCommand, createServerSetup, latestPairing, type PairingStatus, revokePairings, sendCommand, sendLoginCode } from '@/lib/server';
 
 function open(url: string) {
   if (Platform.OS === 'web') Linking.openURL(url);
@@ -38,11 +29,9 @@ function open(url: string) {
 export function ServerCard() {
   const { engines, isOnline, reload } = useEngines();
   const servers = engines.filter((e) => e.kind === 'server');
-  const [commands, setCommands] = useState<EngineCommand[]>([]);
-  const [error, setError] = useState<string | null>(null);
   const ids = servers.map((s) => s.id).join(',');
+  const { commands, error, tick, act } = useServerCommands(ids, reload);
 
-  const [tick, setTick] = useState(0);
   const [pairing, setPairing] = useState<PairingStatus | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -66,37 +55,6 @@ export function ServerCard() {
   // Script créé il y a plus de 12 minutes et jamais utilisé : le serveur n'a pas réussi à joindre IA Master.
   const stuck =
     !!pairing && !pairing.used_at && now - new Date(pairing.created_at).getTime() > 12 * 60_000 && !servers.some(isOnline);
-
-  useEffect(() => {
-    if (!active) return;
-    let alive = true;
-    const load = async () => {
-      try {
-        const list = await listCommands(ids ? ids.split(',') : []);
-        if (alive) setCommands(list);
-      } catch (e) {
-        if (alive) setError(errorMessage(e));
-      }
-    };
-    const first = setTimeout(load, 0);
-    const stop = watchCommands(load);
-    return () => {
-      alive = false;
-      clearTimeout(first);
-      stop();
-    };
-  }, [active, ids, tick]);
-
-  async function act(action: () => Promise<void>) {
-    setError(null);
-    try {
-      await action();
-      setTick((t) => t + 1);
-      await reload();
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
 
   return (
     <ThemedView type="backgroundElement" style={styles.card}>

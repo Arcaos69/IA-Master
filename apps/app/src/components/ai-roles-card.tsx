@@ -17,6 +17,7 @@ import {
   shortProfileLabel,
   WORKER_EXCEPTION_NOTE,
 } from '@ia-master/core';
+import { Link } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -85,7 +86,11 @@ function NoAi() {
     <View style={styles.notice} accessible role="alert">
       <ThemedText type="smallBold">Aucune IA n’est connectée pour l’instant.</ThemedText>
       <ThemedText type="small" themeColor="textSecondary">
-        Pour en ajouter : 1. Allume ton serveur IA ou ton moteur (cartes plus haut dans cette page). 2. Connecte Claude avec ton
+        Pour en ajouter : 1. Allume ton serveur IA ou ton moteur (
+        <Link href="/reglages/serveur" withAnchor>
+          <ThemedText type="linkPrimary">Serveur et comptes</ThemedText>
+        </Link>
+        ). 2. Connecte Claude avec ton
         abonnement payant, ou ajoute Groq ou OpenRouter avec une clé gratuite (bouton « Ajouter une IA » dans le choix d’IA d’une
         discussion). Elles apparaîtront ici.
       </ThemedText>

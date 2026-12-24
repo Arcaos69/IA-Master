@@ -136,7 +136,7 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
             </ThemedText>
           )}
           {canAddAi && (
-            <Link href="/reglages" onPress={() => setOpen(false)} style={styles.addAi}>
+            <Link href="/reglages/serveur" withAnchor onPress={() => setOpen(false)} style={styles.addAi}>
               <ThemedText type="linkPrimary">+ Ajouter une IA</ThemedText>
             </Link>
           )}

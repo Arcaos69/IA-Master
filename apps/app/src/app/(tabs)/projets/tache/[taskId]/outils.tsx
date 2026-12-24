@@ -183,7 +183,7 @@ function RecommendationCard({
         <ThemedText themeColor="textSecondary">Aucune IA disponible pour ce type de travail.</ThemedText>
       )}
       {!hasAccounts && (
-        <Link href="/reglages" style={LinkTap}>
+        <Link href="/reglages/serveur" withAnchor style={LinkTap}>
           <ThemedText type="linkPrimary">Déclare tes abonnements dans Réglages pour des conseils sur mesure →</ThemedText>
         </Link>
       )}

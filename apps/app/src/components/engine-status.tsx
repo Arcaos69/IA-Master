@@ -45,7 +45,7 @@ export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
         compact ? (
           <ThemedText type="small">
             Pour discuter avec Claude et Gemini ici, avec tes abonnements, installe ton serveur IA gratuit : onglet
-            Réglages, carte « Mon serveur IA ».
+            Réglages, « Serveur et comptes ».
           </ThemedText>
         ) : (
           <InstallSteps />
@@ -72,7 +72,7 @@ export function EngineStatusCard({ compact = false }: { compact?: boolean }) {
               {!compact && !online && (
                 <View style={styles.row}>
                   <ThemedText type="small" themeColor="textSecondary">
-                    {engine.kind === 'server' ? 'Voir Réglages, « Mon serveur IA ».' : 'Rallume ton PC ou relance « IA Master - moteur ».'}
+                    {engine.kind === 'server' ? 'Voir Réglages, « Serveur et comptes ».' : 'Rallume ton PC ou relance « IA Master - moteur ».'}
                   </ThemedText>
                   {engine.kind !== 'server' && (
                     <Button variant="secondary" label="Retirer ce PC" onPress={() => deleteEngine(engine.id).then(reload)} />

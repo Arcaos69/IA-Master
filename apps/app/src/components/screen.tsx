@@ -13,7 +13,7 @@ type Props<T> = {
   /** Titre affiché dans la page sur le web (sur mobile, la barre de navigation l'affiche). */
   title?: string;
   /** Lien de retour affiché au-dessus du titre sur le web. */
-  back?: { href: Href; label: string };
+  back?: { href: Href; label: string; dismiss?: boolean };
   /** Page large (tableau en colonnes) : jusqu'à 1240 px sur ordinateur. */
   wide?: boolean;
   children: ReactNode;
@@ -38,7 +38,7 @@ export function Screen<T = never>({ title, back, wide, children, list }: Props<T
   const head = (
     <>
       {isWeb && back && (
-        <Link href={back.href} style={LinkTap}>
+        <Link href={back.href} dismissTo={back.dismiss} style={LinkTap}>
           <ThemedText type="linkPrimary">← {back.label}</ThemedText>
         </Link>
       )}

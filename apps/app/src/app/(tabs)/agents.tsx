@@ -128,7 +128,7 @@ export default function AgentsScreen() {
         où ils en sont. L’écran se met à jour tout seul.
       </ThemedText>
 
-      <Pressable role="link" aria-label="Personnaliser les agents (ouvre les Réglages)" onPress={() => router.push('/reglages')} style={styles.customize}>
+      <Pressable role="link" aria-label="Personnaliser les agents (ouvre les Réglages)" onPress={() => router.push('/reglages/apparence', { withAnchor: true })} style={styles.customize}>
         <ThemedText type="small" themeColor="textSecondary">
           Personnaliser les agents →
         </ThemedText>
