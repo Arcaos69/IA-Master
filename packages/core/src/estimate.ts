@@ -170,7 +170,7 @@ function passesOf(messages: HistoryInput['messages']): Pass[] {
   const out: Pass[] = [];
   let carried = 0;
   let carriedStart: number | null = null;
-  for (const m of [...messages].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+  for (const m of [...messages].sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''))) {
     if (m.role !== 'assistant') continue;
     const start = at(m.created_at);
     const end = at(m.updated_at);
@@ -219,7 +219,7 @@ export function historySamples(input: HistoryInput, now: number): HistorySample[
       id: t.id,
       projectId: t.project_id,
       finishedAt: new Date(finished).toISOString(),
-      attempts: Math.max(1, t.attempt),
+      attempts: Math.max(1, t.attempt || 0),
       passMs: list.map((p) => p.ms).filter((ms) => ms >= MIN),
       tailMs: tail !== null && tail <= TAIL_MAX_MS ? tail : null,
       startedAt: list.length > 0 ? new Date(list[0].start).toISOString() : undefined,
@@ -687,7 +687,8 @@ export const SHIFT_MIN_MS = 10 * MIN;
  */
 export function explainShift(prev: EstimateSnapshot, next: EstimateSnapshot): string | null {
   const diff = roundTo5(next.finishAt) - roundTo5(prev.finishAt);
-  if (Math.abs(diff) <= SHIFT_MIN_MS) return null;
+  // Une heure illisible (NaN) n'explique rien : sans ce garde, l'écran note un « décalage » à chaque rendu et boucle.
+  if (!Number.isFinite(diff) || Math.abs(diff) <= SHIFT_MIN_MS) return null;
   const span = formatDuration(Math.abs(diff));
   if ((next.waiting?.length ?? 0) > (prev.waiting?.length ?? 0)) return 'Heure recalculée : un chantier attend ta décision';
   if (diff < 0) return `Avancée de ${span}`;
