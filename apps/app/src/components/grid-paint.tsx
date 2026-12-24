@@ -12,6 +12,7 @@ import {
 import { useIsFocused } from 'expo-router';
 import { useEffect, useRef } from 'react';
 
+import { GridWalker, type WallListener } from '@/components/grid-walker';
 import { Accent, ProjectColors, projectColor } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { supabase } from '@/lib/supabase';
@@ -43,11 +44,21 @@ type Effect = GridCell & { kind: 'erase' | 'wave'; born: number };
 
 /** En mémoire seulement, commun à tous les écrans. */
 const cells = new Map<string, Painted>();
+/** Prévenus à chaque case coloriée ou effacée (le mini-agent, pour qui ce sont des murs). */
+const listeners = new Set<WallListener>();
+const notify: WallListener = (cell, stroke) => listeners.forEach((listener) => listener(cell, stroke));
+const subscribe = (listener: WallListener) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
 let owner: string | undefined;
 // Déconnexion ou autre compte : on repart d'une page blanche.
 supabase?.auth.onAuthStateChange((_event, session) => {
   const next = session?.user.id;
-  if (owner !== next) cells.clear();
+  if (owner !== next) {
+    cells.clear();
+    notify(null, 'erase');
+  }
   owner = next;
 });
 
@@ -93,6 +104,13 @@ function isBackdrop(root: Element, target: EventTarget | null, x: number, y: num
   }
   for (let el: Element | null = target; el && el !== root; el = el.parentElement) if (isSolid(el)) return false;
   return true;
+}
+
+/** La case montre-t-elle le papier nu ? Un seul point, au centre. */
+function isBareCell(root: Element, cell: GridCell): boolean {
+  const x = (cell.col + 0.5) * GRID_CELL;
+  const y = (cell.row + 0.5) * GRID_CELL;
+  return isBackdrop(root, document.elementFromPoint(x, y), x, y);
 }
 
 export function GridPaint() {
@@ -201,6 +219,7 @@ function Layer() {
         }
       }
       schedule();
+      notify(cell, stroke);
     };
 
     const setHover = (cell: GridCell | null) => {
@@ -315,5 +334,10 @@ function Layer() {
     };
   }, []);
 
-  return <canvas ref={ref} aria-hidden style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }} />;
+  return (
+    <>
+      <canvas ref={ref} aria-hidden style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }} />
+      <GridWalker walls={cells} subscribe={subscribe} isBare={isBareCell} />
+    </>
+  );
 }
