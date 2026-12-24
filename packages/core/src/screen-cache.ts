@@ -3,6 +3,8 @@
  * `SCREEN_CACHE_RULES`, sur l'appareil pour que ce soit encore vrai après une fermeture complète de l'app.
  */
 
+import { storedChatSnapshot } from './chat.ts';
+
 /** Le stockage de l'appareil (`localStorage`, fourni par expo-sqlite sur téléphone). */
 export type ScreenCacheStorage = {
   getItem(key: string): string | null;
@@ -17,6 +19,11 @@ export type ScreenCacheRule = {
   maxAgeMs?: number;
   /** Ce qui a le droit d'être écrit sur l'appareil. */
   keep?: (value: unknown) => unknown;
+  /**
+   * Part à part : au plus `entries` données (les plus récentes) et `chars` caractères, comptés hors du plafond général.
+   * Elles ne chassent donc pas les autres, et partent les premières si le stockage est plein.
+   */
+  share?: { entries: number; chars: number };
 };
 
 /** Une discussion sans son contexte pour l'IA ni ses identifiants de session : les écrans n'en ont pas besoin. */
@@ -49,10 +56,12 @@ export const SCREEN_CACHE_RULES: readonly ScreenCacheRule[] = [
   { key: 'resumes' },
   { key: 'usage' },
   { key: 'ai-choice' },
+  // Les derniers messages des discussions récemment ouvertes.
+  { key: 'discussion:', keep: storedChatSnapshot, share: { entries: 8, chars: 400_000 } },
 ];
 
 /** À augmenter dès que la forme d'une donnée gardée change : l'ancien contenu est alors jeté. */
-export const SCREEN_CACHE_FORMAT = 1;
+export const SCREEN_CACHE_FORMAT = 2;
 export const SCREEN_CACHE_STORAGE_KEY = 'ia-master.ecrans';
 /** En caractères. Le stockage du navigateur en offre environ 5 millions, partagés avec la session. */
 const MAX_CHARS = 1_000_000;
@@ -74,6 +83,8 @@ export function createScreenCache(options: ScreenCacheOptions = {}) {
   // Avance à chaque changement de compte : une lecture lancée avant n'écrit plus rien.
   let epoch = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // Dernière donnée « à part » reçue, telle qu'elle serait écrite.
+  let lastShared: { key: string; json: string } | null = null;
 
   const ruleOf = (key: string) => rules.find((r) => (r.key.endsWith(':') ? key.startsWith(r.key) : key === r.key));
 
@@ -97,17 +108,34 @@ export function createScreenCache(options: ScreenCacheOptions = {}) {
     if (!storage || owner === null) return;
     let parts: string[] = [];
     let size = 0;
-    for (const [key, { value, at }] of [...entries].sort((a, b) => b[1].at - a[1].at)) {
+    // Plafond général atteint : plus aucune donnée générale, pour que les plus anciennes partent d'abord.
+    let full = false;
+    const used = new Map<ScreenCacheRule, { entries: number; chars: number }>();
+    // Les parts à part en dernier : quand le stockage est plein, c'est la fin de la liste qui part.
+    const sorted = [...entries].sort(
+      (a, b) => Number(!!ruleOf(a[0])?.share) - Number(!!ruleOf(b[0])?.share) || b[1].at - a[1].at,
+    );
+    for (const [key, { value, at }] of sorted) {
       const rule = ruleOf(key);
       if (!rule) continue;
+      const taken = used.get(rule) ?? { entries: 0, chars: 0 };
+      if (rule.share ? taken.entries >= rule.share.entries : full) continue;
       try {
         const kept = rule.keep ? rule.keep(value) : value;
         if (kept === null || kept === undefined) continue;
         const part = JSON.stringify([key, at, kept]);
-        // Une donnée énorme ne chasse pas toutes les autres.
-        if (part.length > maxChars / 2) continue;
-        if (size + part.length > maxChars) break;
-        size += part.length;
+        if (rule.share) {
+          if (taken.chars + part.length > rule.share.chars) continue;
+          used.set(rule, { entries: taken.entries + 1, chars: taken.chars + part.length });
+        } else {
+          // Une donnée énorme ne chasse pas toutes les autres.
+          if (part.length > maxChars / 2) continue;
+          if (size + part.length > maxChars) {
+            full = true;
+            continue;
+          }
+          size += part.length;
+        }
         parts.push(part);
       } catch {
         // Donnée impossible à écrire : elle reste en mémoire.
@@ -160,8 +188,16 @@ export function createScreenCache(options: ScreenCacheOptions = {}) {
     set(key: string, value: unknown, ticket: number): void {
       if (ticket !== epoch || owner === null) return;
       entries.set(key, { value, at: now() });
+      const rule = ruleOf(key);
+      if (!storage || !rule) return;
+      // Une réponse qui s'écrit change la discussion affichée, pas ce qui en est gardé : rien à réécrire.
+      if (rule.share) {
+        const json = JSON.stringify(rule.keep ? rule.keep(value) : value) ?? '';
+        if (lastShared?.key === key && lastShared.json === json) return;
+        lastShared = { key, json };
+      }
       // Écritures groupées, hors du moment où l'écran se dessine.
-      if (storage && timer === null && ruleOf(key)) timer = setTimeout(flush, WRITE_DELAY_MS);
+      if (timer === null) timer = setTimeout(flush, WRITE_DELAY_MS);
     },
     /** Compte connecté (null : personne). Tout ce qui appartenait à un autre compte est effacé. */
     setOwner(next: string | null): void {
@@ -171,6 +207,7 @@ export function createScreenCache(options: ScreenCacheOptions = {}) {
       cancel();
       owner = next;
       epoch += 1;
+      lastShared = null;
       entries.clear();
       if (next !== null) restore(next);
     },
