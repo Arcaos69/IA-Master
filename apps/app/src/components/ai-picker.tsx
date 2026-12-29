@@ -24,7 +24,7 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { OnlineDot } from '@/components/engine-status';
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
-import { Accent, Radius, Spacing, Tap } from '@/constants/theme';
+import { Accent, Radius, Spacing, Tap, Touch } from '@/constants/theme';
 import { useQuotas } from '@/hooks/use-quotas';
 import { useAiChoice } from '@/lib/ai-choices';
 import { useTheme } from '@/hooks/use-theme';
@@ -32,6 +32,13 @@ import { useTheme } from '@/hooks/use-theme';
 export const targetKey = (t: ChatTarget) => `${t.engineId}/${t.profile.id}`;
 
 type Choice = { key: string; model: string };
+
+/** Mesures de la pastille, pour savoir si le niveau de réflexion y tient. */
+const PILL_PADDING = Spacing.two;
+const LINE_GAP = 6;
+const CHEVRON_WIDTH = 10;
+/** Point « hors ligne » (OnlineDot). */
+const DOT_WIDTH = 10;
 
 type Props = {
   targets: ChatTarget[];
@@ -65,6 +72,13 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
   const modelName = model?.id ? shortModelLabel(model.label) : null;
   const pill = current && modelName && window.width < 480 ? modelName : summary;
   const offline = current && !current.online;
+  const effortName = effort ? effortShortFr(effort) : null;
+  // Largeur offerte à la pastille, et largeur qu'il faudrait au modèle suivi du niveau, mesurées à part : la réflexion
+  // n'est affichée que si elle tient en entier, sinon la pastille se resserre sur le modèle seul.
+  const [room, setRoom] = useState(0);
+  const [wanted, setWanted] = useState(0);
+  const chrome = 2 * PILL_PADDING + LINE_GAP + CHEVRON_WIDTH + (offline ? DOT_WIDTH + LINE_GAP : 0);
+  const showEffort = !!effortName && wanted > 0 && Math.ceil(wanted) + chrome + 1 <= room;
 
   const { readings, now } = useQuotas();
   const saved = useAiChoice().data;
@@ -111,7 +125,22 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
   }
 
   return (
-    <View style={[styles.wrapper, compact && styles.wrapperCompact]}>
+    <View style={[styles.wrapper, compact && styles.wrapperCompact]} onLayout={(e) => setRoom(e.nativeEvent.layout.width)}>
+      {effortName && (
+        // Copie invisible, sans contrainte de largeur : elle ne sert qu'à mesurer.
+        <View style={styles.ghost} aria-hidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+          <View style={styles.ghostRoom}>
+            <View style={styles.ghostLine} onLayout={(e) => setWanted(e.nativeEvent.layout.width)}>
+              <ThemedText type="smallBold" numberOfLines={1}>
+                {pill}
+              </ThemedText>
+              <ThemedText type="small" numberOfLines={1}>
+                {effortName}
+              </ThemedText>
+            </View>
+          </View>
+        </View>
+      )}
       {open && (
         <Animated.View
           entering={FadeIn.duration(150)}
@@ -204,21 +233,23 @@ export function AiPicker({ targets, choice, onChange, compact, canAddAi, effort 
           setWarning(null);
           setOpen((v) => !v);
         }}
-        style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-        <View style={[styles.trigger, { backgroundColor: theme.backgroundSelected }]}>
-          {offline && <OnlineDot online={false} />}
-          {/* Faute de place, la réflexion passe à la ligne (rognée) avant que le nom ne soit tronqué. */}
-          <View style={[styles.triggerLine, { height: 20 * window.fontScale }]}>
+        style={styles.touch}>
+        {({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => (
+          <View style={[styles.trigger, (open || pressed || hovered) && { backgroundColor: theme.backgroundSelected }]}>
+            {offline && <OnlineDot online={false} />}
             <ThemedText type="smallBold" numberOfLines={1} style={styles.triggerText}>
               {pill}
             </ThemedText>
-            {effort && (
+            {showEffort && (
               <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
-                {effortShortFr(effort)}
+                {effortName}
               </ThemedText>
             )}
+            <View style={styles.chevronHost} aria-hidden>
+              <View style={[styles.chevron, { borderColor: theme.textSecondary }]} />
+            </View>
           </View>
-        </View>
+        )}
       </Pressable>
     </View>
   );
@@ -281,10 +312,11 @@ function AccountList({ targets, selectedKey, onPick, readings, now, settings }: 
 
 const styles = StyleSheet.create({
   wrapper: { gap: Spacing.two, alignItems: 'flex-start' },
-  wrapperCompact: { position: 'relative', flexShrink: 1, minWidth: 0, maxWidth: '100%' },
-  // Largeur chiffrée (pas de maxWidth en %, qui se mesurerait sur le petit bouton). Alignée sur le bord gauche de la
-  // zone de saisie (le bouton « + » prend 40 px et 8 px d'écart avant ce choix).
-  panelCompact: { position: 'absolute', bottom: '100%', left: -(40 + Spacing.two), marginBottom: Spacing.two, zIndex: 20 },
+  // Prend toute la place libre de la rangée (c'est elle qu'on mesure) ; la pastille, elle, suit son contenu.
+  wrapperCompact: { position: 'relative', flex: 1, minWidth: 0 },
+  // Largeur chiffrée (pas de maxWidth en %, qui se mesurerait sur la rangée). Alignée sur le bord gauche de la zone
+  // de saisie : avant ce choix, il y a son trait (1 px), sa marge (4 px) et le bouton « + » (44 px).
+  panelCompact: { position: 'absolute', bottom: '100%', left: -(Touch + Spacing.one + 1), marginBottom: Spacing.two, zIndex: 20 },
   panel: {
     alignSelf: 'stretch',
     borderWidth: 1,
@@ -308,27 +340,22 @@ const styles = StyleSheet.create({
   warning: { marginTop: Spacing.two, borderWidth: 1, borderRadius: Radius.medium, padding: Spacing.three, gap: Spacing.two },
   warningActions: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   models: { gap: Spacing.one },
-  // Zone touchable de 44 px autour d'une pastille de 40 px.
-  touch: { ...Tap, maxWidth: '100%', marginVertical: -Spacing.half },
+  // Zone touchable de 44 px autour d'une pastille de 36 px, sans fond au repos.
+  touch: { ...Tap, maxWidth: '100%' },
   trigger: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.two,
-    minHeight: 40,
+    gap: LINE_GAP,
+    minHeight: 36,
     maxWidth: '100%',
-    paddingHorizontal: Spacing.three - Spacing.half,
-    borderRadius: 20,
-  },
-  // Une seule ligne visible (hauteur du texte « small ») : ce qui passe à la suivante est rogné.
-  triggerLine: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignContent: 'flex-start',
-    columnGap: 6,
-    overflow: 'hidden',
-    flexShrink: 1,
-    minWidth: 0,
+    paddingHorizontal: PILL_PADDING,
+    borderRadius: 18,
   },
   triggerText: { flexShrink: 1, minWidth: 0 },
+  chevronHost: { width: CHEVRON_WIDTH, height: CHEVRON_WIDTH, alignItems: 'center', justifyContent: 'center' },
+  chevron: { width: 6, height: 6, marginTop: -3, borderRightWidth: 1.5, borderBottomWidth: 1.5, transform: [{ rotate: '45deg' }] },
+  ghost: { position: 'absolute', width: 0, height: 0, overflow: 'hidden', opacity: 0 },
+  ghostRoom: { width: 1000 },
+  ghostLine: { flexDirection: 'row', alignSelf: 'flex-start', columnGap: LINE_GAP },
   pressed: { opacity: 0.7 },
 });

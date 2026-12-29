@@ -12,7 +12,7 @@ import {
 } from '@ia-master/core';
 import * as DocumentPicker from 'expo-document-picker';
 import { Link } from 'expo-router';
-import { useLayoutEffect, type RefObject, type ComponentRef } from 'react';
+import { useLayoutEffect, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -45,7 +45,9 @@ const isWeb = Platform.OS === 'web';
 const FRAME_RADIUS = 26;
 /** Le champ grandit avec le texte jusqu'à cette part de la hauteur de l'écran, puis défile. */
 const MAX_HEIGHT_RATIO = 0.4;
-const MIN_INPUT_HEIGHT = 28;
+const MIN_INPUT_HEIGHT = 32;
+/** Le texte commence à l'aplomb du bord gauche de l'icône « + » (18 px de large au milieu d'une zone de 44 px). */
+const INPUT_INSET = 13;
 const SEND_LABEL = 'Envoyer (Ctrl + Entrée : mettre en file d’attente)';
 
 export type QuickAction = {
@@ -181,7 +183,9 @@ export function Composer({ inputRef, ...p }: Props) {
       )}
       <View style={[styles.frame, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         {(p.files.length > 0 || p.pending.length > 0) && (
-          <ComposerAttachments files={p.files} pending={p.pending} previews={p.previews} onRemove={p.onRemoveFile} />
+          <View style={styles.attachments}>
+            <ComposerAttachments files={p.files} pending={p.pending} previews={p.previews} onRemove={p.onRemoveFile} />
+          </View>
         )}
         <TextInput
           ref={inputRef}
@@ -192,19 +196,15 @@ export function Composer({ inputRef, ...p }: Props) {
           placeholder="Ton message…"
           placeholderTextColor={theme.textSecondary}
           multiline
+          // Web : sans cela la zone de texte du navigateur réserve deux lignes, même vide.
+          {...(isWeb ? { rows: 1 } : null)}
           style={[styles.input, { color: theme.text, maxHeight }, !isWeb && { minHeight: MIN_INPUT_HEIGHT }]}
         />
         {dictation.listening || dictation.transcribing ? (
           <View style={styles.toolbar}>
-            <Pressable
-              role="button"
-              aria-label="Annuler la dictée"
-              onPress={dictation.cancel}
-              style={({ pressed }) => [styles.touch, pressed && styles.pressed]}>
-              <View style={[styles.round, { backgroundColor: theme.backgroundSelected }]}>
-                <CrossIcon color={theme.text} />
-              </View>
-            </Pressable>
+            <IconButton label="Annuler la dictée" onPress={dictation.cancel}>
+              <CrossIcon color={theme.textSecondary} />
+            </IconButton>
             {dictation.statusText ? (
               <DictationStatus text={dictation.statusText} />
             ) : (
@@ -225,16 +225,9 @@ export function Composer({ inputRef, ...p }: Props) {
         ) : (
           <View style={styles.toolbar}>
             <View style={styles.tools}>
-              <Pressable
-                role="button"
-                aria-label="Joindre une photo ou un fichier"
-                onPress={pickFiles}
-                disabled={p.disabled || full}
-                style={({ pressed }) => [styles.touch, (p.disabled || full) && styles.off, pressed && styles.pressed]}>
-                <View style={[styles.round, { backgroundColor: theme.backgroundSelected }]}>
-                  <PlusIcon color={theme.textSecondary} />
-                </View>
-              </Pressable>
+              <IconButton label="Joindre une photo ou un fichier" onPress={pickFiles} disabled={p.disabled || full}>
+                <PlusIcon color={theme.textSecondary} />
+              </IconButton>
               <View style={styles.choice}>
                 {noTarget ? (
                   <ThemedText type="small" themeColor="textSecondary" style={styles.noAi}>
@@ -250,15 +243,9 @@ export function Composer({ inputRef, ...p }: Props) {
             </View>
             <View style={styles.actions}>
               {(isWeb || dictation.supported) && (
-                <Pressable
-                  role="button"
-                  aria-label="Dicter un message"
-                  onPress={dictation.start}
-                  style={({ pressed }) => [styles.touch, !dictation.supported && styles.off, pressed && styles.pressed]}>
-                  <View style={[styles.round, { backgroundColor: theme.backgroundSelected }]}>
-                    <MicIcon color={theme.textSecondary} />
-                  </View>
-                </Pressable>
+                <IconButton label="Dicter un message" onPress={dictation.start} dimmed={!dictation.supported}>
+                  <MicIcon color={theme.textSecondary} />
+                </IconButton>
               )}
               {p.active && (
                 <Animated.View
@@ -317,6 +304,36 @@ export function Composer({ inputRef, ...p }: Props) {
   );
 }
 
+/** Icône seule, sans fond au repos : un rond discret apparaît à l'appui et au survol. */
+function IconButton({
+  label,
+  onPress,
+  disabled,
+  dimmed,
+  children,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  /** Grisé mais toujours pressable (le toucher explique pourquoi). */
+  dimmed?: boolean;
+  children: ReactNode;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      role="button"
+      aria-label={label}
+      onPress={onPress}
+      disabled={disabled}
+      style={[styles.touch, (disabled || dimmed) && styles.off]}>
+      {({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => (
+        <View style={[styles.round, !disabled && (pressed || hovered) && { backgroundColor: theme.backgroundSelected }]}>{children}</View>
+      )}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   wrap: { gap: Spacing.two },
   // La marge verticale laisse aux étiquettes leur zone touchable de 44 px (la liste rogne ce qui dépasse).
@@ -324,34 +341,35 @@ const styles = StyleSheet.create({
   frame: {
     borderWidth: 1,
     borderRadius: FRAME_RADIUS,
-    padding: Spacing.two,
-    gap: Spacing.three - Spacing.one,
+    // Avec 4 px de marge, le bouton principal (36 px dans 44) suit l'arrondi du cadre.
+    padding: Spacing.one,
+    gap: Spacing.one,
   },
+  attachments: { paddingLeft: INPUT_INSET },
   input: {
     fontSize: 16,
     fontFamily: Fonts.body,
-    paddingTop: Spacing.one,
+    paddingTop: Spacing.two + Spacing.half,
     paddingBottom: 0,
-    paddingHorizontal: Spacing.two,
+    paddingHorizontal: INPUT_INSET,
     minWidth: 0,
     ...(isWeb ? ({ outlineStyle: 'none' } as object) : null),
   },
-  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
-  tools: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.two, minWidth: 0 },
-  choice: { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
-  // Zone touchable de 44 px autour d'un rond de 40 px.
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.one },
+  tools: { flex: 1, flexDirection: 'row', alignItems: 'center', minWidth: 0 },
+  choice: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
+  // Zone touchable de 44 px autour d'un rond de 36 px ; les zones se touchent sans se chevaucher.
   touch: {
     width: Touch,
     height: Touch,
-    margin: -Spacing.half,
     alignItems: 'center',
     justifyContent: 'center',
     ...(isWeb ? ({ transitionProperty: 'opacity, transform', transitionDuration: '120ms' } as object) : null),
   },
-  round: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  round: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   main: { backgroundColor: Accent.primary },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
-  noAi: { flexShrink: 1 },
+  actions: { flexDirection: 'row', alignItems: 'center' },
+  noAi: { flexShrink: 1, paddingHorizontal: Spacing.two },
   stopSquare: { width: 12, height: 12, borderRadius: 2, backgroundColor: Accent.onPrimary },
   off: { opacity: 0.4 },
   pressed: { opacity: 0.7, transform: [{ scale: 0.92 }] },
