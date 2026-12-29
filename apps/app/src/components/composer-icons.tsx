@@ -40,8 +40,8 @@ export function CheckIcon({ color }: { color: string }) {
 const styles = StyleSheet.create({
   host: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
   turned: { transform: [{ rotate: '45deg' }] },
-  horizontal: { position: 'absolute', width: 16, height: 2, borderRadius: 1 },
-  vertical: { position: 'absolute', width: 2, height: 16, borderRadius: 1 },
+  horizontal: { position: 'absolute', width: 18, height: 2, borderRadius: 1 },
+  vertical: { position: 'absolute', width: 2, height: 18, borderRadius: 1 },
   shaft: { position: 'absolute', top: 3, width: 2, height: 15, borderRadius: 1 },
   head: { position: 'absolute', top: 4, width: 10, height: 10, borderTopWidth: 2, borderLeftWidth: 2, transform: [{ rotate: '45deg' }] },
   check: { width: 15, height: 8, marginTop: -3, borderLeftWidth: 2, borderBottomWidth: 2, transform: [{ rotate: '-45deg' }] },
