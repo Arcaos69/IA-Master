@@ -54,3 +54,4 @@ export * from './grid-snake.ts';
 export * from './optimistic.ts';
 export * from './retry-delay.ts';
 export * from './settings-summary.ts';
+export * from './angle.ts';

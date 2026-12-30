@@ -30,6 +30,9 @@ import { OpenQuestionsProvider } from '@/lib/open-questions';
 import { startNotificationOpening } from '@/lib/push';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
+// Protection générale : une erreur d'affichage non rattrapée plus bas montre un écran au lieu de fermer l'application.
+export { ErrorScreen as ErrorBoundary } from '@/components/error-screen';
+
 /** En-têtes et fonds de navigation aux couleurs de l'atelier. */
 function navigationTheme(dark: boolean): Theme {
   const base = dark ? DarkTheme : DefaultTheme;

@@ -34,6 +34,9 @@ import { useQuotas } from '@/hooks/use-quotas';
 import { useRefreshOnReturn } from '@/hooks/use-refresh';
 import { countHistory } from '@/lib/historique';
 
+// Une erreur d'affichage reste dans cet onglet : les autres restent utilisables.
+export { ErrorScreen as ErrorBoundary } from '@/components/error-screen';
+
 /** Largeur de fenêtre à partir de laquelle « En attente » passe à côté du Plateau (le Plateau garde alors plus de 840 px). */
 const BESIDE_MIN = 1280;
 
