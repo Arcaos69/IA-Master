@@ -1,6 +1,7 @@
 // Conversation vocale : écoute → envoi → attente → lecture → écoute, en boucle, sans toucher l'écran.
 // Tout est gratuit et sur l'appareil : la dictée existante écoute (useDictation), la synthèse vocale lit (voice-speech).
-// Fin de phrase : ~1,5 s sans nouveau mot (web, Android) ou sans voix au niveau du micro (PC, Whisper) — voir @ia-master/core.
+// Fin de phrase : ~2 s sans nouveau mot, plus après un mot de liaison (web, Android), ou ~1,5 s sans voix au niveau du
+// micro (PC, Whisper) — voir @ia-master/core.
 // Le micro est coupé pendant l'envoi, l'attente et la lecture. Tout se coupe à la fermeture de l'écran.
 import {
   cleanForSpeech,
@@ -9,9 +10,9 @@ import {
   INITIAL_VOICE_STATE,
   micShouldBeOpen,
   pickVoice,
+  shouldSendUtterance,
   SPOKEN_ERROR_TEXT,
   takeSpeechChunks,
-  VOICE_END_SILENCE_MS,
   VOICE_SPEED_RATES,
   voicePhaseLabel,
   voiceReducer,
@@ -61,7 +62,8 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
 
   const desktop = Platform.OS === 'web' && desktopVersion() !== null;
   const liveRef = useRef('');
-  const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Instants des premiers et des derniers mots de la phrase en cours. */
+  const heardAt = useRef({ first: 0, last: 0 });
   const restarts = useRef<number[]>([]);
   const latest = useRef({ messages, onSend, sendError });
   useEffect(() => {
@@ -88,11 +90,6 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
     return () => {
       alive = false;
     };
-  }, []);
-
-  const clearSilence = useCallback(() => {
-    if (silenceTimer.current) clearTimeout(silenceTimer.current);
-    silenceTimer.current = null;
   }, []);
 
   const resetSpeaker = useCallback(() => {
@@ -155,7 +152,6 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
 
   // Envoi de la phrase reconnue, par le chemin du bouton Envoyer.
   const commit = useCallback(() => {
-    clearSilence();
     const spoken = liveRef.current.replace(/\s+/g, ' ').trim();
     if (!spoken) return;
     if (go({ type: 'utterance', text: spoken }).phase !== 'sending') return;
@@ -175,20 +171,22 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
       setNotice('Je n’ai pas pu envoyer ton message pour l’instant. Réessaie dans un instant.');
       go({ type: 'send-failed' });
     }
-  }, [clearSilence, go, resetSpeaker]);
+  }, [go, resetSpeaker]);
 
   const onText = useCallback(
     (text: string) => {
       if (!micShouldBeOpen(stateRef.current)) return;
+      if (text !== liveRef.current) {
+        const now = Date.now();
+        if (!liveRef.current.trim()) heardAt.current.first = now;
+        heardAt.current.last = now;
+      }
       liveRef.current = text;
       setLive(text);
-      clearSilence();
-      if (!text.trim()) return;
       // PC : le texte n'arrive qu'à la fin de la transcription, on l'envoie tout de suite.
-      if (desktop) commit();
-      else silenceTimer.current = setTimeout(commit, VOICE_END_SILENCE_MS);
+      if (desktop && text.trim()) commit();
     },
-    [clearSilence, commit, desktop],
+    [commit, desktop],
   );
 
   const onError = useCallback(
@@ -202,22 +200,18 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
     [go],
   );
 
-  const dictation = useDictation({ text: '', onChangeText: onText, onError });
-  const { start: startMic, detach: detachMic, stop: stopMic, level, listening, transcribing, supported } = dictation;
+  // `text: live` : si l'écoute est relancée au milieu d'une phrase, les mots déjà reconnus sont gardés.
+  const dictation = useDictation({ text: live, onChangeText: onText, onError });
+  const { start: startMic, detach: detachMic, stop: stopMic, level, listening, transcribing, supported, activity } = dictation;
 
   // Le micro : ouvert seulement en écoute (hors pause), fermé le reste du temps.
   useEffect(() => {
     if (!micShouldBeOpen(state) || fatal) {
       detachMic();
-      clearSilence();
       return;
     }
     if (listening || transcribing) return;
-    // Android et PC : le moteur s'arrête seul. Une phrase reconnue en cours part tout de suite.
-    if (liveRef.current.trim() && !desktop) {
-      commit();
-      return;
-    }
+    // Le moteur s'est arrêté seul : on le relance. Une phrase en cours attend son délai de silence, comme d'habitude.
     const timer = setTimeout(() => {
       const now = Date.now();
       restarts.current = restarts.current.filter((t) => now - t < RESTART_WINDOW_MS);
@@ -231,7 +225,19 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
       startMic();
     }, 350);
     return () => clearTimeout(timer);
-  }, [state, fatal, listening, transcribing, desktop, startMic, detachMic, clearSilence, commit, go]);
+  }, [state, fatal, listening, transcribing, startMic, detachMic, go]);
+
+  // Envoi quand l'utilisateur a fini de parler (web et téléphone).
+  const pending = !desktop && micShouldBeOpen(state) && live.trim() !== '';
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => {
+      const { first, last } = heardAt.current;
+      const check = { now: Date.now(), text: liveRef.current, firstAt: first, textAt: last, ...activity() };
+      if (shouldSendUtterance(check)) commit();
+    }, 200);
+    return () => clearInterval(timer);
+  }, [pending, activity, commit]);
 
   // PC : la fin de phrase se lit sur le niveau du micro ; puis l'enregistrement part en transcription.
   useEffect(() => {
@@ -304,29 +310,23 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
       setFatal(false);
       setNotice(null);
       restarts.current = [];
+      // Une phrase gardée après une panne : le délai de silence repart de maintenant.
+      heardAt.current = { first: Date.now(), last: Date.now() };
       go({ type: 'resume' });
     } else {
-      clearSilence();
       liveRef.current = '';
       setLive('');
       go({ type: 'pause' });
     }
-  }, [clearSilence, go]);
+  }, [go]);
 
-  // Fermeture de l'écran : plus de voix, plus de micro, plus de minuterie.
-  useEffect(
-    () => () => {
-      cancelSpeech();
-      if (silenceTimer.current) clearTimeout(silenceTimer.current);
-    },
-    [],
-  );
+  // Fermeture de l'écran : plus de voix (le micro et les minuteries se coupent avec leurs effets).
+  useEffect(() => () => cancelSpeech(), []);
 
   const stopAll = useCallback(() => {
     cancelSpeech();
-    clearSilence();
     detachMic();
-  }, [clearSilence, detachMic]);
+  }, [detachMic]);
 
   const label = voicePhaseLabel(state);
   return {
@@ -339,6 +339,10 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
     said,
     reply,
     notice,
+    /** Le micro ou le service a échoué : le bouton micro sert à réessayer. */
+    failed: fatal,
+    /** Envoie la phrase reconnue sans attendre le silence. */
+    sendNow: commit,
     level,
     togglePause,
     interrupt,

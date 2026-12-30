@@ -3,14 +3,22 @@
 // Reconnaissance : celle du téléphone (service Google) par expo-speech-recognition. Le module est chargé avec un
 // require protégé : dans Expo Go (module natif absent), `supported` vaut false et rien ne plante au démarrage.
 import {
+  addResult,
+  closeSegment,
   dictationFailureText,
+  EMPTY_TRANSCRIPT,
   isNoSpeechCode,
   speechErrorFailure,
+  transcriptText,
+  VOICE_LOUD_RMS,
+  type Transcript,
+  type VoiceActivity,
 } from '@ia-master/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
 import { appendDictation, type LevelRef } from './dictation.ts';
+import { askMicAccess } from './mic-permission.ts';
 
 export { appendDictation, type LevelRef };
 
@@ -19,6 +27,7 @@ type SpeechModule = {
   start: (options: Record<string, unknown>) => void;
   stop: () => void;
   abort: () => void;
+  getPermissionsAsync: () => Promise<{ granted: boolean }>;
   requestPermissionsAsync: () => Promise<{ granted: boolean }>;
   isRecognitionAvailable: () => boolean;
   addListener: (event: string, listener: (event: never) => void) => Subscription;
@@ -46,6 +55,20 @@ function canListenContinuously(): boolean {
   return Platform.OS === 'ios' || (typeof Platform.Version === 'number' && Platform.Version >= 33);
 }
 
+/** Mots que la reconnaissance écorche sans indice. */
+const CONTEXT_WORDS = [
+  'IA Master', 'Claude', 'Gemini', 'chantier', 'Supabase', 'Vercel', 'GitHub', 'Expo', 'Android', 'Opus', 'Sonnet',
+];
+
+/**
+ * Écoute courte (Android 12 et moins) : on demande au service de tolérer les hésitations. En mode continu, les segments
+ * ne dépendent pas de ces délais, on n'y touche pas.
+ */
+const SHORT_SESSION_OPTIONS = {
+  EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2000,
+  EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 2000,
+};
+
 type ResultEvent = { isFinal: boolean; results: { transcript: string }[] };
 type ErrorEvent = { error: string };
 type VolumeEvent = { value: number };
@@ -67,8 +90,8 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     active: false,
     wanted: false,
     base: '',
-    committed: '',
-    interim: '',
+    heard: EMPTY_TRANSCRIPT as Transcript,
+    lastLoudAt: 0,
     lastStart: 0,
     quickEnds: 0,
     failed: false,
@@ -85,7 +108,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
 
   const show = useCallback(() => {
     const st = s.current;
-    latest.current.onChangeText(appendDictation(st.base, [st.committed, st.interim].join(' ')));
+    latest.current.onChangeText(appendDictation(st.base, transcriptText(st.heard)));
   }, []);
 
   const unsubscribe = useCallback(() => {
@@ -101,6 +124,8 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     const st = s.current;
     st.active = false;
     st.wanted = false;
+    st.speaking = false;
+    st.lastLoudAt = 0;
     st.session += 1;
     unsubscribe();
     level.current = 0;
@@ -111,13 +136,15 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     const st = s.current;
     if (!speech) return false;
     st.lastStart = Date.now();
-    st.interim = '';
+    const continuous = canListenContinuously();
     try {
       speech.start({
         lang: 'fr-FR',
         interimResults: true,
         maxAlternatives: 1,
-        continuous: canListenContinuously(),
+        continuous,
+        contextualStrings: CONTEXT_WORDS,
+        ...(!continuous && Platform.OS === 'android' ? { androidIntentOptions: SHORT_SESSION_OPTIONS } : {}),
         volumeChangeEventOptions: { enabled: true, intervalMillis: 90 },
       });
       return true;
@@ -137,17 +164,12 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     st.active = true; // verrou pendant la demande d'autorisation
     st.base = latest.current.text; // pour que ✕ rende le brouillon d'avant, même pendant la demande
     const id = ++st.session;
-    let granted = false;
-    try {
-      // La permission RECORD_AUDIO se demande ici, au premier appui, pas au lancement de l'application.
-      granted = (await speech.requestPermissionsAsync()).granted;
-    } catch {
-      granted = false;
-    }
+    // La permission RECORD_AUDIO se demande ici, au premier appui, pas au lancement de l'application.
+    const access = await askMicAccess(speech);
     if (st.session !== id) return; // détaché ou annulé pendant la demande
-    if (!granted) {
+    if (access !== 'granted') {
       release();
-      latest.current.onError(dictationFailureText('denied-phone'));
+      if (access === 'denied') latest.current.onError(dictationFailureText('denied-phone'));
       return;
     }
     let available = false;
@@ -164,8 +186,8 @@ export function useDictation({ text, onChangeText, onError }: Options) {
 
     Object.assign(st, {
       wanted: true,
-      committed: '',
-      interim: '',
+      heard: EMPTY_TRANSCRIPT,
+      lastLoudAt: 0,
       quickEnds: 0,
       failed: false,
       speaking: false,
@@ -176,15 +198,10 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     st.subs = [
       on('result', (e: ResultEvent) => {
         if (st.session !== id) return;
-        const said = (e.results[0]?.transcript ?? '').trim();
         st.lastResult = Date.now();
-        if (e.isFinal) {
-          // Certains services répètent la dernière phrase : on ne l'ajoute pas deux fois de suite.
-          if (said && !st.committed.endsWith(said)) st.committed = [st.committed, said].join(' ').trim();
-          st.interim = '';
-        } else {
-          st.interim = said;
-        }
+        st.heard = addResult(st.heard, e.results[0]?.transcript ?? '', e.isFinal);
+        // Segment confirmé : la parole signalée est terminée, même sans « speechend ».
+        if (e.isFinal) st.speaking = false;
         show();
       }),
       on('speechstart', () => {
@@ -196,6 +213,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
       on('volumechange', (e: VolumeEvent) => {
         if (st.session !== id) return;
         st.lastVolume = Date.now();
+        if (e.value >= VOICE_LOUD_RMS) st.lastLoudAt = st.lastVolume;
         // Le module donne une valeur de -2 à 10 (en dessous de 0 : inaudible) ; l'onde attend 0 à 1.
         level.current = Math.min(1, Math.max(0.04, e.value / 8));
       }),
@@ -206,7 +224,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
           st.failed = true;
           st.wanted = false;
           latest.current.onError(dictationFailureText(failure));
-        } else if (isNoSpeechCode(e.error) && !st.wanted && !st.committed && !st.interim) {
+        } else if (isNoSpeechCode(e.error) && !st.wanted && !transcriptText(st.heard)) {
           st.failed = true;
           latest.current.onError(dictationFailureText('silence'));
         }
@@ -215,21 +233,18 @@ export function useDictation({ text, onChangeText, onError }: Options) {
       on('end', () => {
         if (st.session !== id) return;
         // Les mots non confirmés à la fin de la session restent dans le brouillon.
-        if (st.interim) {
-          st.committed = [st.committed, st.interim].join(' ').trim();
-          st.interim = '';
-        }
+        st.heard = closeSegment(st.heard);
         st.speaking = false;
         if (st.wanted) {
           // Fin après une phrase ou un silence : on relance, sauf si le service s'arrête en boucle aussitôt.
           st.quickEnds = Date.now() - st.lastStart < 1000 ? st.quickEnds + 1 : 0;
           if (st.quickEnds < 3 && begin()) return;
-          if (!st.committed && st.quickEnds >= 3) {
+          if (!st.heard.committed && st.quickEnds >= 3) {
             st.failed = true;
             latest.current.onError(dictationFailureText('no-service'));
           }
         }
-        const silent = !st.failed && !st.committed;
+        const silent = !st.failed && !st.heard.committed;
         show();
         release();
         if (silent) latest.current.onError(dictationFailureText('silence'));
@@ -296,9 +311,12 @@ export function useDictation({ text, onChangeText, onError }: Options) {
 
   useEffect(() => detach, [detach]);
 
+  /** Signes de parole en cours, pour ne pas envoyer pendant que l'utilisateur parle encore. */
+  const activity = useCallback((): VoiceActivity => ({ speaking: s.current.speaking, lastLoudAt: s.current.lastLoudAt }), []);
+
   // Pas de phase de transcription sur téléphone : le texte arrive en direct.
   const transcribing = false as boolean;
   const statusText = null as string | null;
 
-  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach };
+  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach, activity };
 }

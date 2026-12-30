@@ -1,6 +1,7 @@
 // Conversation vocale : écran plein écran par-dessus la discussion. On parle, l'appli envoie à la fin de la phrase,
 // lit la réponse à voix haute, puis écoute de nouveau. Tous les échanges restent écrits dans la discussion.
 // Fermer l'écran (Quitter, retour, appli en arrière-plan) coupe le micro et la voix.
+import { shouldCloseVoice } from '@ia-master/core';
 import { useEffect } from 'react';
 import { AppState, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,6 +11,7 @@ import { CloseIcon, PauseMicIcon, VoiceOrb } from '@/components/voice-parts';
 import { Accent, MaxContentWidth, Radius, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useVoiceConversation, type VoiceMessage } from '@/hooks/use-voice-conversation';
+import { isMicPromptOpen, onMicPromptSettled } from '@/lib/mic-permission';
 import { speechOutputAvailable } from '@/lib/voice-speech';
 
 type Props = {
@@ -43,14 +45,23 @@ function VoiceScreen({ messages, onSend, sendError, onClose }: Props) {
   };
 
   // Rien ne tourne en arrière-plan : si l'appli quitte l'écran, la conversation se ferme.
+  // La demande d'autorisation du micro met aussi l'activité en pause : le micro n'est pas encore ouvert, on attend
+  // la réponse, puis on ferme si l'appli n'est pas revenue à l'écran.
   useEffect(() => {
+    const leave = () => {
+      stopAll();
+      onClose();
+    };
     const sub = AppState.addEventListener('change', (next) => {
-      if (next !== 'active') {
-        stopAll();
-        onClose();
-      }
+      if (shouldCloseVoice(next, isMicPromptOpen())) leave();
     });
-    return () => sub.remove();
+    const unsubscribe = onMicPromptSettled((active) => {
+      if (!active) leave();
+    });
+    return () => {
+      sub.remove();
+      unsubscribe();
+    };
   }, [stopAll, onClose]);
 
   const orb = Math.round(Math.max(110, Math.min(width * 0.42, height * 0.24, 200)));
@@ -59,6 +70,8 @@ function VoiceScreen({ messages, onSend, sendError, onClose }: Props) {
   const hint = speaking ? 'Touche l’écran pour interrompre' : null;
   const youText = state.phase === 'listening' ? voice.live : voice.said;
   const youLabel = state.phase === 'listening' ? 'Tu dis' : 'Tu as dit';
+  const canSend = !unavailable && state.phase === 'listening' && !state.paused && voice.live.trim() !== '';
+  const resumeText = voice.failed ? 'Réessayer' : 'Reprendre';
 
   return (
     <View
@@ -127,6 +140,18 @@ function VoiceScreen({ messages, onSend, sendError, onClose }: Props) {
         ) : null}
       </Pressable>
 
+      {canSend ? (
+        <Pressable
+          role="button"
+          aria-label="Envoyer maintenant"
+          onPress={voice.sendNow}
+          style={[styles.send, { backgroundColor: Accent.primary }]}>
+          <ThemedText type="smallBold" style={{ color: Accent.onPrimary }}>
+            Envoyer maintenant
+          </ThemedText>
+        </Pressable>
+      ) : null}
+
       <View style={styles.actions}>
         {!unavailable ? (
           <View style={styles.action}>
@@ -142,7 +167,7 @@ function VoiceScreen({ messages, onSend, sendError, onClose }: Props) {
               <PauseMicIcon color={state.paused ? Accent.onPrimary : theme.text} paused={state.paused} />
             </Pressable>
             <ThemedText type="small" themeColor="textSecondary">
-              {state.paused ? 'Reprendre' : 'Pause'}
+              {state.paused ? resumeText : 'Pause'}
             </ThemedText>
           </View>
         ) : null}
@@ -176,6 +201,13 @@ const styles = StyleSheet.create({
   notice: { textAlign: 'center', paddingHorizontal: Spacing.two },
   actions: { flexDirection: 'row', justifyContent: 'center', gap: Spacing.five, paddingTop: Spacing.three },
   action: { alignItems: 'center', gap: Spacing.one },
+  send: {
+    minHeight: Touch,
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.four,
+    borderRadius: Radius.large,
+    marginTop: Spacing.two,
+  },
   round: {
     width: 64,
     height: 64,
