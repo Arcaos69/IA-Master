@@ -1,5 +1,6 @@
 import {
   AGENT_OUTLINE,
+  angleDeg,
   DEFAULT_MASTER_STYLE,
   DEFAULT_WORKER_STYLE,
   resolveAgentLook,
@@ -348,9 +349,9 @@ function Prop({ box, u, line, pose, phase, smoking }: { box: Box; u: number; lin
     if (pose === 'queued') {
       // Le sablier attend, puis se retourne d'un geste.
       const flip = Math.max(0, (t - 0.8) / 0.2);
-      return { transform: [{ rotate: `${flip * flip * (3 - 2 * flip) * 180}deg` }] };
+      return { transform: [{ rotate: angleDeg(flip * flip * (3 - 2 * flip) * 180) }] };
     }
-    if (pose === 'fixing') return { transform: [{ rotate: `${Math.sin(a) * 22}deg` }] };
+    if (pose === 'fixing') return { transform: [{ rotate: angleDeg(Math.sin(a) * 22) }] };
     if (pose === 'review') return { transform: [{ translateX: Math.sin(a) * 2.5 * u }, { translateY: Math.cos(a) * 1.5 * u }] };
     if (pose === 'merging') return { transform: [{ translateY: Math.sin(a * 2) * 0.8 * u }] };
     return { transform: [] };
@@ -442,7 +443,7 @@ function Effects({ box, u, line, pose, phase }: { box: Box; u: number; line: num
   const first = motion(
     phase.run,
     (p) => {
-      if (pose === 'merged') return { opacity: 1, transform: [{ translateY: p * 9 * u }, { rotate: `${p * 14}deg` }] };
+      if (pose === 'merged') return { opacity: 1, transform: [{ translateY: p * 9 * u }, { rotate: angleDeg(p * 14) }] };
       if (pose === 'idle') return { opacity: 0.6 + 0.4 * Math.cos(p * Math.PI * 2), transform: [{ translateY: -Math.sin(p * Math.PI) * 4 * u }] };
       if (pose === 'review') return { opacity: 0.55 + 0.45 * Math.cos(p * Math.PI * 2), transform: [] };
       return { opacity: 1, transform: [] };
@@ -569,7 +570,7 @@ function Figure({ pose, px = 4, digit = null, letter = null, band = null, master
         tilt = Math.sin(a) * 2.5;
       } else if (pose === 'merged') y = -Math.abs(Math.sin(a)) * 7;
       else if (pose === 'working') y = Math.abs(Math.sin(a)) * 0.6;
-      return { transform: [{ translateY: y * u }, { rotate: `${tilt}deg` }] };
+      return { transform: [{ translateY: y * u }, { rotate: angleDeg(tilt) }] };
     },
     phase,
   );

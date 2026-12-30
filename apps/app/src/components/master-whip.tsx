@@ -1,6 +1,7 @@
 // Le fouet du Master (clin d'œil du Plateau) : dessiné avec des vues arrondies, tenu dans sa main droite et débordant
 // vers la ligne de production. Trois images : fouet levé (repos), fouet tendu, claquement avec son éclat. Aucune violence
 // montrée.
+import { angleDeg } from '@ia-master/core';
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -27,7 +28,7 @@ export function MasterWhip({ frame, ink, left, top }: { frame: WhipFrame; ink: s
     angle.value = withTiming(ANGLE[frame], { duration: 110 });
   }, [angle, frame]);
   // La boîte est nulle : la rotation se fait autour de la main.
-  const swing = useAnimatedStyle(() => ({ transform: [{ rotate: `${angle.value}deg` }] }));
+  const swing = useAnimatedStyle(() => ({ transform: [{ rotate: angleDeg(angle.value) }] }));
   return (
     <View
       aria-hidden
