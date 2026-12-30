@@ -23,6 +23,8 @@ npx expo install --fix      # fix incompatible package versions
 
 Run lint and typecheck before declaring any task done.
 
+Sur la machine des chantiers, `hermesc` ne s'exécute pas et laisse un fichier parasite : pour vérifier l'export Android, utiliser `npx expo export --platform android --output-dir dist-analyse/android --no-bytecode`, même si la mission donne la commande sans cette option.
+
 ## Navigation & Routing
 
 - Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.

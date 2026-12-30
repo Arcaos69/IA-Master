@@ -7,6 +7,7 @@ import {
   isSilentAudio,
   micFailureKind,
   transcribingText,
+  type VoiceActivity,
 } from '@ia-master/core';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { Platform } from 'react-native';
@@ -378,8 +379,11 @@ export function useDictation({ text, onChangeText, onError }: Options) {
 
   useEffect(() => detach, [detach]);
 
+  /** Web et PC : seul le texte reconnu décide de la fin de phrase (voir dictation.native.ts pour le téléphone). */
+  const activity = useCallback((): VoiceActivity => ({ speaking: false, lastLoudAt: 0 }), []);
+
   /** Texte de la rangée pendant la transcription (ou le téléchargement du modèle) ; null sinon. */
   const statusText = transcribing ? transcribingText(progress) : null;
 
-  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach };
+  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach, activity };
 }
