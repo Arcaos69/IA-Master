@@ -68,6 +68,7 @@ function VoiceScreen({ messages, onSend, sendError, onClose }: Props) {
   const speaking = state.phase === 'speaking';
   const unavailable = !voice.supported || !speechOk;
   const hint = speaking ? 'Touche l’écran pour interrompre' : null;
+  // Pendant la relecture, `said` porte le texte du téléphone, puis le texte envoyé.
   const youText = state.phase === 'listening' ? voice.live : voice.said;
   const youLabel = state.phase === 'listening' ? 'Tu dis' : 'Tu as dit';
   const canSend = !unavailable && state.phase === 'listening' && !state.paused && voice.live.trim() !== '';

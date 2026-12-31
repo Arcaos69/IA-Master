@@ -2,6 +2,8 @@
 // petite machine à états (écoute → envoi → attente → lecture → écoute) et préférences de voix.
 // Fonctions pures : le micro, la synthèse et le stockage restent dans l'application.
 
+import { TRANSCRIPTION_WAIT_LABEL } from './transcription.ts';
+
 /** Silence qui suit de la parole avant de considérer la phrase terminée. */
 export const VOICE_END_SILENCE_MS = 1500;
 /** Niveau du micro (0 à 1, comme dans la dictée) au-dessus duquel on considère que quelqu'un parle. */
@@ -62,8 +64,8 @@ export function createEndpointDetector(
   };
 }
 
-/** Les temps de la boucle : écoute → envoi → attente de la réponse → lecture → écoute. */
-export type VoicePhase = 'listening' | 'sending' | 'waiting' | 'speaking';
+/** Les temps de la boucle : écoute → (relecture de la phrase) → envoi → attente de la réponse → lecture → écoute. */
+export type VoicePhase = 'listening' | 'reviewing' | 'sending' | 'waiting' | 'speaking';
 
 export interface VoiceState {
   phase: VoicePhase;
@@ -74,6 +76,8 @@ export interface VoiceState {
 export type VoiceEvent =
   /** Une phrase a été reconnue (texte vide : rien n'est envoyé). */
   | { type: 'utterance'; text: string }
+  /** La phrase est finie, sa transcription améliorée est attendue : micro coupé. */
+  | { type: 'review' }
   /** Le message est parti dans la discussion. */
   | { type: 'sent' }
   /** L'envoi a échoué ou a été refusé : retour à l'écoute. */
@@ -93,12 +97,16 @@ export const INITIAL_VOICE_STATE: VoiceState = { phase: 'listening', paused: fal
 export function voiceReducer(state: VoiceState, event: VoiceEvent): VoiceState {
   switch (event.type) {
     case 'utterance':
-      if (state.phase !== 'listening' || state.paused) return state;
+      if ((state.phase !== 'listening' && state.phase !== 'reviewing') || state.paused) return state;
       return event.text.trim() ? { ...state, phase: 'sending' } : state;
+    case 'review':
+      return state.phase === 'listening' && !state.paused ? { ...state, phase: 'reviewing' } : state;
     case 'sent':
       return state.phase === 'sending' ? { ...state, phase: 'waiting' } : state;
     case 'send-failed':
-      return state.phase === 'sending' || state.phase === 'waiting' ? { ...state, phase: 'listening' } : state;
+      return state.phase === 'reviewing' || state.phase === 'sending' || state.phase === 'waiting'
+        ? { ...state, phase: 'listening' }
+        : state;
     case 'speak-start':
       return state.phase === 'waiting' || state.phase === 'listening' ? { ...state, phase: 'speaking' } : state;
     case 'speak-end':
@@ -106,7 +114,8 @@ export function voiceReducer(state: VoiceState, event: VoiceEvent): VoiceState {
     case 'interrupt':
       return state.phase === 'speaking' ? { ...state, phase: 'listening' } : state;
     case 'pause':
-      return { ...state, paused: true };
+      // En pause pendant la relecture : la phrase est abandonnée.
+      return { phase: state.phase === 'reviewing' ? 'listening' : state.phase, paused: true };
     case 'resume':
       return { ...state, paused: false };
   }
@@ -123,6 +132,8 @@ export function voicePhaseLabel(state: VoiceState): string {
   switch (state.phase) {
     case 'listening':
       return 'Je t’écoute';
+    case 'reviewing':
+      return TRANSCRIPTION_WAIT_LABEL;
     case 'sending':
       return 'J’envoie…';
     case 'waiting':
@@ -144,9 +155,11 @@ export interface VoicePreferences {
   /** Identifiant de la voix choisie, ou null pour « la meilleure voix française ». */
   voice: string | null;
   speed: VoiceSpeed;
+  /** Android : relire la voix avec Whisper chez Groq. Coupé, aucun audio n'est enregistré ni envoyé. */
+  enhanced: boolean;
 }
 
-export const DEFAULT_VOICE_PREFERENCES: VoicePreferences = { voice: null, speed: 'normal' };
+export const DEFAULT_VOICE_PREFERENCES: VoicePreferences = { voice: null, speed: 'normal', enhanced: true };
 
 /** Clé du stockage local (localStorage). */
 export const VOICE_STORAGE_KEY = 'ia-master:voix';
@@ -160,14 +173,14 @@ export function parseVoicePreferences(raw: unknown): VoicePreferences {
     const o = data as Record<string, unknown>;
     const speed = VOICE_SPEEDS.find((s) => s === o.speed) ?? DEFAULT_VOICE_PREFERENCES.speed;
     const voice = typeof o.voice === 'string' && o.voice ? o.voice : null;
-    return { voice, speed };
+    return { voice, speed, enhanced: o.enhanced !== false };
   } catch {
     return { ...DEFAULT_VOICE_PREFERENCES };
   }
 }
 
 export function serializeVoicePreferences(prefs: VoicePreferences): string {
-  return JSON.stringify({ voice: prefs.voice, speed: prefs.speed });
+  return JSON.stringify({ voice: prefs.voice, speed: prefs.speed, enhanced: prefs.enhanced });
 }
 
 /** Une voix de l'appareil, vue de la même façon sur le web et sur Android. */

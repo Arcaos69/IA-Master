@@ -5,9 +5,11 @@ import {
   frenchVoices,
   pickVoice,
   type DeviceVoice,
+  type TranscriptionStatus,
 } from '@ia-master/core';
+import { Link } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 
 import { ExpandButton, Hint, SettingsBlock, SettingsRow } from '@/components/settings-ui';
 import { ThemedText } from '@/components/themed-text';
@@ -15,9 +17,65 @@ import { PRESSED, WEB_PRESS } from '@/constants/motion';
 import { Accent, Fonts, Radius, Spacing, Touch } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useVoicePreferences } from '@/hooks/use-voice-preferences';
+import { canRecordSpeech } from '@/lib/dictation';
+import { refreshTranscriptionStatus } from '@/lib/transcription';
 import { cancelSpeech, listDeviceVoices, speakNow, speechOutputAvailable } from '@/lib/voice-speech';
 
 const SAMPLE = 'Bonjour, voici ma voix. Je lirai mes réponses comme ça.';
+
+const ENHANCED_STATE: Record<TranscriptionStatus['state'], string> = {
+  ready: 'Active',
+  no_key: 'Clé Groq à ajouter',
+  key_refused: 'Groq refuse la clé : à remplacer',
+  old_engine: 'Indisponible : moteur à mettre à jour',
+  offline: 'En attente : moteur hors ligne',
+};
+
+/** Android : la phrase est relue par Whisper chez Groq ; le téléphone garde le direct et le secours. */
+function EnhancedRecognitionRow() {
+  const { prefs, update } = useVoicePreferences();
+  const [capable] = useState(canRecordSpeech);
+  const [status, setStatus] = useState<TranscriptionStatus['state'] | null>(null);
+
+  useEffect(() => {
+    if (!capable) return;
+    let alive = true;
+    void refreshTranscriptionStatus(0).then((s) => alive && setStatus(s.state));
+    return () => {
+      alive = false;
+    };
+  }, [capable]);
+
+  const detail = !capable
+    ? 'Non disponible sur cet appareil'
+    : !prefs.enhanced
+      ? 'Désactivée'
+      : status
+        ? ENHANCED_STATE[status]
+        : 'Vérification…';
+
+  return (
+    <SettingsRow
+      title="Reconnaissance améliorée (Groq)"
+      detail={detail}
+      action={
+        <Switch
+          aria-label="Reconnaissance améliorée (Groq)"
+          value={capable && prefs.enhanced}
+          disabled={!capable}
+          trackColor={{ true: Accent.primary }}
+          onValueChange={(enhanced) => update({ enhanced })}
+        />
+      }>
+      <Hint>Ta voix est envoyée à Groq pour être transcrite.</Hint>
+      {capable && prefs.enhanced && (status === 'no_key' || status === 'key_refused') ? (
+        <Link href="/reglages/serveur" withAnchor>
+          <ThemedText type="linkPrimary">{status === 'no_key' ? 'Ajouter la clé Groq →' : 'Remplacer la clé Groq →'}</ThemedText>
+        </Link>
+      ) : null}
+    </SettingsRow>
+  );
+}
 
 /** Réglages › Conversation vocale : voix française de l'appareil et vitesse de lecture. Tout reste sur l'appareil. */
 export function VoiceCard() {
@@ -44,8 +102,10 @@ export function VoiceCard() {
     return (
       <SettingsBlock
         title="Conversation vocale"
-        intro="Cet appareil ne sait pas lire à voix haute : la conversation vocale n’est pas disponible ici."
-      />
+        intro="Cet appareil ne sait pas lire à voix haute : la conversation vocale n’est pas disponible ici.">
+        {/* La dictée reste possible : la reconnaissance améliorée se règle quand même. */}
+        {Platform.OS === 'android' ? <EnhancedRecognitionRow /> : null}
+      </SettingsBlock>
     );
   }
 
@@ -122,6 +182,8 @@ export function VoiceCard() {
           {VOICE_SPEEDS.map((s) => option(s, VOICE_SPEED_LABELS[s], prefs.speed === s, () => update({ speed: s })))}
         </View>
       </SettingsRow>
+
+      {Platform.OS === 'android' ? <EnhancedRecognitionRow /> : null}
     </SettingsBlock>
   );
 }

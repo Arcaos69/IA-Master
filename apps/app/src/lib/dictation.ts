@@ -100,7 +100,14 @@ type Options = {
   text: string;
   onChangeText: (text: string) => void;
   onError: (message: string | null) => void;
+  /** Android seulement (voir dictation.native.ts) : sans effet ici. */
+  reviewOnFinishOnly?: boolean;
 };
+
+/** La relecture par Whisper chez Groq n'existe que sur Android (dictation.native.ts). */
+export function canRecordSpeech(): boolean {
+  return false;
+}
 
 export function useDictation({ text, onChangeText, onError }: Options) {
   const [desktop] = useState(isDesktopDictation);
@@ -385,5 +392,8 @@ export function useDictation({ text, onChangeText, onError }: Options) {
   /** Texte de la rangée pendant la transcription (ou le téléchargement du modèle) ; null sinon. */
   const statusText = transcribing ? transcribingText(progress) : null;
 
-  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach, activity };
+  const canReview = useCallback(() => false, []);
+  const finish = useCallback(async (): Promise<string | null> => null, []);
+
+  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach, activity, canReview, finish };
 }

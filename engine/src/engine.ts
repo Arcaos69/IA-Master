@@ -18,6 +18,7 @@ import { createRelaunch, startResumes, supabaseResumeStore } from './resumes.ts'
 import { claudeBusy } from './runners.ts';
 import { engineIsFree } from './auto-update.ts';
 import type { Db } from './supabase.ts';
+import { startTranscriptions } from './transcription.ts';
 
 const HEARTBEAT_MS = 30_000;
 const POLL_MS = 10_000;
@@ -353,6 +354,9 @@ export function startEngine(o: {
     log,
   });
 
+  // Voix de l'app Android : à part des réponses et des chantiers, pour répondre en quelques secondes.
+  const transcriptions = startTranscriptions({ db, engineId, log });
+
   return {
     saveQuota: store.saveQuota,
     isFree: () => engineIsFree({ db, engineId, runningIds: manager.runningIds, inFlight: () => running.size }),
@@ -361,6 +365,7 @@ export function startEngine(o: {
       timers.forEach(clearInterval);
       usageTimer.stop();
       resumes.stop();
+      await transcriptions.stop();
       for (const ctrl of running.values()) ctrl.abort();
       await manager.stop();
       await db.removeChannel(channel);
