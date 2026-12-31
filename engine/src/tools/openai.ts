@@ -111,8 +111,9 @@ async function listModelIds(tool: ApiTool, key: string, fetchImpl: typeof fetch)
 
 /** Profil affiché dans l'app pour une IA dont la clé est enregistrée. */
 export async function detectApiProfile(tool: ApiTool, key: string, fetchImpl: typeof fetch = fetch): Promise<EngineProfile> {
-  const base = { id: tool, tool, label: SERVICES[tool].name };
   const check = await checkKey(tool, key, fetchImpl);
+  // Seul Groq transcrit la voix : l'app sait ainsi que ce moteur la prend en charge, et si la clé est acceptée.
+  const base = { id: tool, tool, label: SERVICES[tool].name, ...(tool === 'groq' ? { transcription: !check.refused } : {}) };
   if (check.refused) return { ...base, models: [], ready: false, detail: `${check.message} Retire cette IA puis ajoute-la à nouveau.` };
   // Service injoignable un instant : l'IA reste proposée, avec les modèles habituels.
   const models = pickModels(tool, check.ok ? await listModelIds(tool, key, fetchImpl) : null);
@@ -137,7 +138,7 @@ export function trimHistory(history: ChatTurn[], max = MAX_HISTORY_CHARS): ChatT
 }
 
 /** Attente demandée par l'en-tête « retry-after » (secondes ou date), ou null. */
-function retryAfterSeconds(header: string | null): number | null {
+export function retryAfterSeconds(header: string | null): number | null {
   if (!header?.trim()) return null;
   const seconds = Number(header);
   const wait = Number.isFinite(seconds) ? seconds : (Date.parse(header) - Date.now()) / 1000;

@@ -66,6 +66,8 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
   const heardAt = useRef({ first: 0, last: 0 });
   const restarts = useRef<number[]>([]);
   const latest = useRef({ messages, onSend, sendError });
+  /** Relecture de la phrase (Android) : branchée plus bas, une fois la dictée créée. */
+  const reviewer = useRef<{ canReview: () => boolean; finish: () => Promise<string | null> } | null>(null);
   useEffect(() => {
     latest.current = { messages, onSend, sendError };
   });
@@ -151,9 +153,7 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
   );
 
   // Envoi de la phrase reconnue, par le chemin du bouton Envoyer.
-  const commit = useCallback(() => {
-    const spoken = liveRef.current.replace(/\s+/g, ' ').trim();
-    if (!spoken) return;
+  const dispatch = useCallback((spoken: string) => {
     if (go({ type: 'utterance', text: spoken }).phase !== 'sending') return;
     liveRef.current = '';
     setLive('');
@@ -172,6 +172,24 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
       go({ type: 'send-failed' });
     }
   }, [go, resetSpeaker]);
+
+  const commit = useCallback(() => {
+    const spoken = liveRef.current.replace(/\s+/g, ' ').trim();
+    if (!spoken) return;
+    const review = reviewer.current;
+    if (!review?.canReview()) {
+      dispatch(spoken);
+      return;
+    }
+    if (go({ type: 'review' }).phase !== 'reviewing') return;
+    setSaid(spoken);
+    setNotice(null);
+    void review.finish().then((text) => {
+      // null : pause ou écran quitté. La phase vérifiée évite tout second envoi.
+      if (text === null || stateRef.current.phase !== 'reviewing') return;
+      dispatch(text.replace(/\s+/g, ' ').trim() || spoken);
+    });
+  }, [dispatch, go]);
 
   const onText = useCallback(
     (text: string) => {
@@ -192,6 +210,8 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
   const onError = useCallback(
     (message: string | null) => {
       if (message === null) return;
+      // La phrase est dite et en cours de relecture : une erreur à l'arrêt du micro ne la perd pas.
+      if (stateRef.current.phase === 'reviewing') return;
       if (message === SILENCE_TEXT) return; // rien entendu : on réécoute
       setNotice(message);
       setFatal(true);
@@ -201,11 +221,17 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
   );
 
   // `text: live` : si l'écoute est relancée au milieu d'une phrase, les mots déjà reconnus sont gardés.
-  const dictation = useDictation({ text: live, onChangeText: onText, onError });
+  const dictation = useDictation({ text: live, onChangeText: onText, onError, reviewOnFinishOnly: true });
   const { start: startMic, detach: detachMic, stop: stopMic, level, listening, transcribing, supported, activity } = dictation;
+  const { canReview, finish } = dictation;
+  useEffect(() => {
+    reviewer.current = { canReview, finish };
+  }, [canReview, finish]);
 
   // Le micro : ouvert seulement en écoute (hors pause), fermé le reste du temps.
   useEffect(() => {
+    // Relecture en cours : le micro s'arrête de lui-même, le couper ici abandonnerait la phrase.
+    if (state.phase === 'reviewing' && !fatal) return;
     if (!micShouldBeOpen(state) || fatal) {
       detachMic();
       return;
@@ -334,7 +360,7 @@ export function useVoiceConversation({ messages, onSend, sendError }: Options) {
     state,
     label,
     /** PC : transcription en cours (ou téléchargement du modèle), à montrer sous l'état. */
-    transcribingText: dictation.statusText,
+    transcribingText: state.phase === 'reviewing' ? null : dictation.statusText,
     live,
     said,
     reply,

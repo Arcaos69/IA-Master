@@ -120,8 +120,8 @@ test('préférences : lecture tolérante', () => {
   assert.deepEqual(parseVoicePreferences(undefined), DEFAULT_VOICE_PREFERENCES);
   assert.deepEqual(parseVoicePreferences('pas du json'), DEFAULT_VOICE_PREFERENCES);
   assert.deepEqual(parseVoicePreferences('{"voice":3,"speed":"turbo"}'), DEFAULT_VOICE_PREFERENCES);
-  assert.deepEqual(parseVoicePreferences('{"voice":"x","speed":"fast"}'), { voice: 'x', speed: 'fast' });
-  const p = { voice: 'abc', speed: 'slow' as const };
+  assert.deepEqual(parseVoicePreferences('{"voice":"x","speed":"fast"}'), { voice: 'x', speed: 'fast', enhanced: true });
+  const p = { voice: 'abc', speed: 'slow' as const, enhanced: false };
   assert.deepEqual(parseVoicePreferences(serializeVoicePreferences(p)), p);
 });
 
@@ -145,4 +145,18 @@ test('voix : le choix gardé est respecté, sinon la meilleure voix française',
   assert.equal(pickVoice(VOICES, 'disparue')?.id, 'fr-neural');
   assert.equal(pickVoice(VOICES, null)?.id, 'fr-neural');
   assert.equal(pickVoice([VOICES[0]!], null), null);
+});
+
+test('relecture de la phrase : micro coupé, puis un seul envoi ; la pause l’abandonne', () => {
+  const reviewing = voiceReducer(INITIAL_VOICE_STATE, { type: 'review' });
+  assert.equal(reviewing.phase, 'reviewing');
+  assert.equal(micShouldBeOpen(reviewing), false);
+  assert.equal(voicePhaseLabel(reviewing), 'Je relis ta phrase…');
+  const sending = voiceReducer(reviewing, { type: 'utterance', text: 'bonjour' });
+  assert.equal(sending.phase, 'sending');
+  assert.equal(voiceReducer(sending, { type: 'utterance', text: 'bonjour' }), sending);
+  const paused = voiceReducer(reviewing, { type: 'pause' });
+  assert.deepEqual(paused, { phase: 'listening', paused: true });
+  assert.equal(voiceReducer(paused, { type: 'utterance', text: 'trop tard' }), paused);
+  assert.equal(voiceReducer(reviewing, { type: 'send-failed' }).phase, 'listening');
 });

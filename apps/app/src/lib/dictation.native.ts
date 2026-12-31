@@ -4,13 +4,18 @@
 // require protégé : dans Expo Go (module natif absent), `supported` vaut false et rien ne plante au démarrage.
 import {
   addResult,
+  chooseTranscript,
   closeSegment,
+  correctedDraft,
   dictationFailureText,
   EMPTY_TRANSCRIPT,
   isNoSpeechCode,
   speechErrorFailure,
+  TRANSCRIPTION_DEADLINE_MS,
+  TRANSCRIPTION_WAIT_LABEL,
   transcriptText,
   VOICE_LOUD_RMS,
+  withDeadline,
   type Transcript,
   type VoiceActivity,
 } from '@ia-master/core';
@@ -19,6 +24,8 @@ import { Platform } from 'react-native';
 
 import { appendDictation, type LevelRef } from './dictation.ts';
 import { askMicAccess } from './mic-permission.ts';
+import { refreshTranscriptionStatus, transcribeOnEngine, transcriptionWorthRecording } from './transcription.ts';
+import { discardRecordings, readRecording, RECORDING_PREFIX, sweepRecordings } from './voice-recording.ts';
 
 export { appendDictation, type LevelRef };
 
@@ -30,6 +37,7 @@ type SpeechModule = {
   getPermissionsAsync: () => Promise<{ granted: boolean }>;
   requestPermissionsAsync: () => Promise<{ granted: boolean }>;
   isRecognitionAvailable: () => boolean;
+  supportsRecording?: () => boolean;
   addListener: (event: string, listener: (event: never) => void) => Subscription;
 };
 
@@ -72,16 +80,29 @@ const SHORT_SESSION_OPTIONS = {
 type ResultEvent = { isFinal: boolean; results: { transcript: string }[] };
 type ErrorEvent = { error: string };
 type VolumeEvent = { value: number };
+type AudioEvent = { uri: string | null };
+
+/** Reconnaissance améliorée : Android seulement, quand le module sait enregistrer (Android 13 et plus). */
+export function canRecordSpeech(): boolean {
+  try {
+    return Platform.OS === 'android' && !!speech?.supportsRecording?.();
+  } catch {
+    return false;
+  }
+}
 
 type Options = {
   text: string;
   onChangeText: (text: string) => void;
   onError: (message: string | null) => void;
+  /** Conversation vocale : on ne relit la phrase qu'à la demande (finish), jamais quand l'écoute s'arrête seule. */
+  reviewOnFinishOnly?: boolean;
 };
 
-export function useDictation({ text, onChangeText, onError }: Options) {
+export function useDictation({ text, onChangeText, onError, reviewOnFinishOnly = false }: Options) {
   const [supported] = useState(() => speech !== null);
   const [listening, setListening] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const level = useRef(0);
 
   const s = useRef({
@@ -100,6 +121,17 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     lastVolume: 0,
     timer: 0 as ReturnType<typeof setInterval> | 0,
     subs: [] as Subscription[],
+    /** Ce que la dictée a mis en dernier dans la zone de saisie. */
+    shown: '',
+    record: false,
+    /** Fichiers demandés au module, puis rendus par lui (null : morceau perdu). */
+    names: [] as string[],
+    files: [] as (string | null)[],
+    audioStarts: 0,
+    stoppedAt: 0,
+    review: null as AbortController | null,
+    /** Qui attend le texte final (finish) ; null reçu : annulé. */
+    waiter: null as ((text: string | null) => void) | null,
   });
   const latest = useRef({ text, onChangeText, onError });
   useEffect(() => {
@@ -108,7 +140,20 @@ export function useDictation({ text, onChangeText, onError }: Options) {
 
   const show = useCallback(() => {
     const st = s.current;
-    latest.current.onChangeText(appendDictation(st.base, transcriptText(st.heard)));
+    st.shown = appendDictation(st.base, transcriptText(st.heard));
+    latest.current.onChangeText(st.shown);
+  }, []);
+
+  const settle = useCallback((value: string | null) => {
+    const waiter = s.current.waiter;
+    s.current.waiter = null;
+    waiter?.(value);
+  }, []);
+
+  const abortReview = useCallback(() => {
+    s.current.review?.abort();
+    s.current.review = null;
+    setReviewing(false);
   }, []);
 
   const unsubscribe = useCallback(() => {
@@ -137,25 +182,100 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     if (!speech) return false;
     st.lastStart = Date.now();
     const continuous = canListenContinuously();
+    const options = {
+      lang: 'fr-FR',
+      interimResults: true,
+      maxAlternatives: 1,
+      continuous,
+      contextualStrings: CONTEXT_WORDS,
+      ...(!continuous && Platform.OS === 'android' ? { androidIntentOptions: SHORT_SESSION_OPTIONS } : {}),
+      volumeChangeEventOptions: { enabled: true, intervalMillis: 90 },
+    };
+    if (st.record) {
+      // Un fichier par redémarrage du service : un même nom écraserait le début de la phrase.
+      const outputFileName = `${RECORDING_PREFIX}${st.lastStart}-${st.names.length}.wav`;
+      st.names.push(outputFileName);
+      try {
+        speech.start({ ...options, recordingOptions: { persist: true, outputFileName } });
+        return true;
+      } catch {
+        st.record = false; // enregistrement impossible : le téléphone seul
+      }
+    }
     try {
-      speech.start({
-        lang: 'fr-FR',
-        interimResults: true,
-        maxAlternatives: 1,
-        continuous,
-        contextualStrings: CONTEXT_WORDS,
-        ...(!continuous && Platform.OS === 'android' ? { androidIntentOptions: SHORT_SESSION_OPTIONS } : {}),
-        volumeChangeEventOptions: { enabled: true, intervalMillis: 90 },
-      });
+      speech.start(options);
       return true;
     } catch {
       return false;
     }
   }, []);
 
+  /** Relit la phrase avec Whisper ; au-delà du délai ou en cas d'échec, le texte du téléphone reste. */
+  const review = useCallback(
+    async (base: string, phone: string, shown: string, names: string[], files: string[]) => {
+      const st = s.current;
+      const abort = new AbortController();
+      st.review = abort;
+      setReviewing(true);
+      const left = TRANSCRIPTION_DEADLINE_MS - (st.stoppedAt ? Date.now() - st.stoppedAt : 0);
+      const whisper = await withDeadline(
+        async (signal) => {
+          const wav = await readRecording(files);
+          discardRecordings(names, files);
+          return wav && !signal.aborted ? transcribeOnEngine(wav, signal) : null;
+        },
+        left,
+        abort.signal,
+      );
+      // Délai dépassé ou annulation avant la fin de la lecture : l'audio ne reste pas dans le cache.
+      discardRecordings(names, files);
+      if (st.review !== abort) return; // annulée ou remplacée : une réponse tardive ne change rien
+      st.review = null;
+      setReviewing(false);
+      if (st.waiter) {
+        settle(appendDictation(base, chooseTranscript(phone, whisper)));
+      } else if (whisper) {
+        const next = correctedDraft(latest.current.text, shown, appendDictation(base, whisper));
+        if (next !== null) latest.current.onChangeText(next);
+      }
+    },
+    [settle],
+  );
+
+  /** Fin de la dictée. `complete` : le service a signalé la fin, les enregistrements sont entiers. */
+  const conclude = useCallback(
+    (complete: boolean) => {
+      const st = s.current;
+      const phone = transcriptText(st.heard);
+      const { base, names, files, record, audioStarts } = st;
+      show();
+      release();
+      const whole = files.filter((uri): uri is string => !!uri);
+      const eligible =
+        complete &&
+        record &&
+        !!phone.trim() && // aucun mot reconnu : pas de Whisper sur du silence
+        (!reviewOnFinishOnly || !!st.waiter) &&
+        whole.length > 0 &&
+        whole.length === files.length &&
+        files.length >= audioStarts &&
+        transcriptionWorthRecording();
+      if (eligible) {
+        void review(base, phone, st.shown, names, whole);
+        return;
+      }
+      setReviewing(false);
+      if (record) discardRecordings(names, files);
+      settle(st.shown);
+    },
+    [release, review, reviewOnFinishOnly, settle, show],
+  );
+
   const start = useCallback(async () => {
     const st = s.current;
     if (st.active) return;
+    abortReview();
+    settle(null);
     if (!speech) {
       latest.current.onError(dictationFailureText('no-service'));
       return;
@@ -193,9 +313,24 @@ export function useDictation({ text, onChangeText, onError }: Options) {
       speaking: false,
       lastResult: 0,
       lastVolume: 0,
+      record: canRecordSpeech() && transcriptionWorthRecording(),
+      names: [],
+      files: [],
+      audioStarts: 0,
+      stoppedAt: 0,
     });
+    if (canRecordSpeech()) sweepRecordings();
+    // L'état du moteur sera connu à la fin de la phrase : repli sans attente s'il ne peut pas transcrire.
+    if (st.record) void refreshTranscriptionStatus(10_000);
 
     st.subs = [
+      on('audiostart', () => {
+        if (st.session === id && st.record) st.audioStarts += 1;
+      }),
+      // Le fichier n'est complet qu'à « audioend », émis avant « end ».
+      on('audioend', (e: AudioEvent) => {
+        if (st.session === id && st.record) st.files.push(e.uri);
+      }),
       on('result', (e: ResultEvent) => {
         if (st.session !== id) return;
         st.lastResult = Date.now();
@@ -245,8 +380,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
           }
         }
         const silent = !st.failed && !st.heard.committed;
-        show();
-        release();
+        conclude(true);
         if (silent) latest.current.onError(dictationFailureText('silence'));
       }),
     ];
@@ -264,7 +398,7 @@ export function useDictation({ text, onChangeText, onError }: Options) {
       return;
     }
     setListening(true);
-  }, [begin, release, show]);
+  }, [abortReview, begin, conclude, release, settle, show]);
 
   /** Arrête l'écoute et garde le texte (les derniers mots arrivent juste après). */
   const stop = useCallback(() => {
@@ -273,6 +407,8 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     st.wanted = false;
     setListening(false);
     level.current = 0;
+    st.stoppedAt = Date.now();
+    if (st.record && !reviewOnFinishOnly && transcriptText(st.heard) && transcriptionWorthRecording()) setReviewing(true);
     const id = st.session;
     try {
       speech?.stop();
@@ -281,42 +417,60 @@ export function useDictation({ text, onChangeText, onError }: Options) {
     }
     // Garde-fou : si le service ne signale jamais la fin, on libère quand même.
     setTimeout(() => {
-      if (st.session === id && st.active) {
-        show();
-        release();
-      }
+      if (st.session === id && st.active) conclude(false);
     }, 5000);
-  }, [release, show]);
+  }, [conclude, reviewOnFinishOnly]);
 
   /** Coupe tout sans toucher au brouillon (envoi pendant la dictée, fermeture de l'écran). */
   const detach = useCallback(() => {
-    const wasActive = s.current.active;
+    const st = s.current;
+    const wasActive = st.active;
+    const { names, files, record } = st;
+    abortReview();
     release();
+    settle(null);
     if (!wasActive) return;
     try {
       speech?.abort();
     } catch {
       // déjà arrêtée
     }
-  }, [release]);
+    // Le module finit d'écrire après l'abandon : on efface un instant plus tard.
+    if (record) setTimeout(() => discardRecordings(names, files), 1500);
+  }, [abortReview, release, settle]);
 
-  /** Abandonne la dictée : le brouillon redevient ce qu'il était avant. */
+  /** Abandonne la dictée : le brouillon redevient ce qu'il était avant, sauf s'il a été modifié après l'arrêt. */
   const cancel = useCallback(() => {
     const st = s.current;
     const base = st.base;
-    const wasActive = st.active;
+    const restore = st.wanted || ((st.active || st.review !== null) && latest.current.text === st.shown);
     detach();
-    if (wasActive) latest.current.onChangeText(base);
+    if (restore) latest.current.onChangeText(base);
   }, [detach]);
+
+  /** La phrase en cours est-elle enregistrée et peut-elle être relue ? */
+  const canReview = useCallback(() => {
+    const st = s.current;
+    return st.active && st.wanted && st.record && transcriptionWorthRecording();
+  }, []);
+
+  /** Arrête l'écoute et rend le texte à utiliser (Whisper, sinon téléphone). null : annulé. */
+  const finish = useCallback((): Promise<string | null> => {
+    if (!s.current.wanted) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      s.current.waiter = resolve;
+      stop();
+    });
+  }, [stop]);
 
   useEffect(() => detach, [detach]);
 
   /** Signes de parole en cours, pour ne pas envoyer pendant que l'utilisateur parle encore. */
   const activity = useCallback((): VoiceActivity => ({ speaking: s.current.speaking, lastLoudAt: s.current.lastLoudAt }), []);
 
-  // Pas de phase de transcription sur téléphone : le texte arrive en direct.
-  const transcribing = false as boolean;
-  const statusText = null as string | null;
+  // Le texte arrive en direct ; la seule attente est la relecture par Whisper.
+  const transcribing = reviewing;
+  const statusText = reviewing ? TRANSCRIPTION_WAIT_LABEL : null;
 
-  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach, activity };
+  return { supported, listening, transcribing, statusText, level, start, stop, cancel, detach, activity, canReview, finish };
 }

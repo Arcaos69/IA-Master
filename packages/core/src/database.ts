@@ -138,6 +138,8 @@ export type EngineProfile = {
    * IA_MASTER_AGY_WORKER_ARGS). Absent ou faux : Gemini ne peut pas faire de chantier. Aucune incidence sur Claude.
    */
   worker_ready?: boolean;
+  /** Groq seulement : ce moteur transcrit la voix (vrai), ou sa clé est refusée (faux). Absent : ancien moteur. */
+  transcription?: boolean;
 };
 
 export type Engine = {
@@ -333,6 +335,24 @@ export type EngineCommand = {
   message: string | null;
 } & Timestamps;
 
+export type TranscriptionStatusValue = 'pending' | 'running' | 'done' | 'error' | 'cancelled';
+/** bad_key : Groq refuse la clé ; failed : toute autre panne. */
+export type TranscriptionErrorCode = 'no_key' | 'bad_key' | 'too_large' | 'rate_limit' | 'timeout' | 'failed';
+
+/** Voix à transcrire par un moteur ; l'audio est effacé dès le traitement, la ligne dès la lecture du texte. */
+export type TranscriptionRequest = {
+  id: string;
+  owner_id: string;
+  engine_id: string;
+  /** Chemin dans l'espace de stockage privé « transcriptions ». */
+  audio_path: string;
+  status: TranscriptionStatusValue;
+  text: string | null;
+  error_code: TranscriptionErrorCode | null;
+  /** Secondes à attendre après une limite atteinte. */
+  retry_after: number | null;
+} & Timestamps;
+
 /** Code d'appairage d'un serveur (seule son empreinte est gardée). */
 export type EnginePairing = {
   id: string;
@@ -501,6 +521,7 @@ export type Database = {
       reprises_programmees: TableDef<ScheduledResume, InsertOf<ScheduledResume, 'chat_id' | 'profile_id' | 'prevue_a'>>;
       engine_commands: TableDef<EngineCommand, InsertOf<EngineCommand, 'engine_id' | 'kind'>>;
       engine_pairings: TableDef<EnginePairing, Record<never, never>>;
+      transcription_requests: TableDef<TranscriptionRequest, InsertOf<TranscriptionRequest, 'engine_id' | 'audio_path'>>;
       push_subscriptions: TableDef<PushSubscriptionRow, Record<never, never>>;
       fcm_tokens: TableDef<FcmTokenRow, Record<never, never>>;
       notification_prefs: TableDef<
